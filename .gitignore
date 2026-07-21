@@ -1,0 +1,9 @@
+.DS_Store
+node_modules/
+dist/
+.output/
+.wxt/
+
+# The Immersive Translate CRX is a proprietary local research sample.
+research/proprietary/*
+!research/proprietary/README.md
