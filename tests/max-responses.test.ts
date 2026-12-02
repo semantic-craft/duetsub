@@ -346,6 +346,29 @@ describe('Max response inbox', () => {
     ).toEqual([ENGLISH.id]);
   });
 
+  it('does not promote metadata whose fallback matches the previous active manifest', () => {
+    const previousUrl = 'https://media.example.invalid/title/dash.mpd';
+    const inbox = recordMaxResponse(EMPTY_MAX_RESPONSE_INBOX, {
+      responseId: 'previous-fallback',
+      requestStartedAtMs: 1,
+      kind: 'playback-info',
+      url: 'https://api.example.invalid/playbackInfo',
+      raw: JSON.stringify({
+        manifest: { url: 'https://media.example.invalid/title/primary.mpd' },
+        fallback: { manifest: { url: previousUrl } },
+      }),
+      generation: CURRENT_GENERATION,
+      contentIdentity: EPISODE_ONE,
+    });
+
+    expect(retainMaxResponsesForGeneration(
+      inbox,
+      { contentGeneration: 2, clockGeneration: 1 },
+      EPISODE_TWO,
+      previousUrl,
+    )).toEqual([]);
+  });
+
   it('rebinds same-content mapping metadata across a clock reset but drops old VTT', () => {
     const withPlayback = recordMaxResponse(EMPTY_MAX_RESPONSE_INBOX, {
       responseId: 'same-content-playback',

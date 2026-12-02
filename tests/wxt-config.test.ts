@@ -43,6 +43,14 @@ describe('release-channel manifest', () => {
       'https://*.media.dssott.com/*',
     );
   });
+
+  it('grants access to exactly the two Max playback origins', async () => {
+    const value = await manifest(env('production'));
+
+    expect(value.permissions).toEqual(['storage', 'webRequest']);
+    expect(value.host_permissions?.filter((pattern) => pattern.includes('hbomax.com')))
+      .toEqual(['https://play.hbomax.com/*', 'https://www.hbomax.com/*']);
+  });
 });
 
 function env(mode: string): ConfigEnv {

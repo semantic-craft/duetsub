@@ -16,6 +16,7 @@ export default defineConfig({
       'https://www.primevideo.com/*',
       'https://*.amazon.pv-cdn.net/*',
       'https://play.hbomax.com/*',
+      'https://www.hbomax.com/*',
       'https://www.youtube.com/*',
       'https://www.disneyplus.com/*',
     ],

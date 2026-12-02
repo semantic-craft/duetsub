@@ -144,6 +144,7 @@ class PlaybackController {
   readonly #restoredPlayerPosition: string | undefined;
 
   #state: PlaybackLifecycleState = INITIAL_PLAYBACK_LIFECYCLE;
+  #netflixWatchTitle: { contentGeneration: number; title: string } | undefined;
   #topCues: readonly Cue[] = [];
   #bottomCues: readonly Cue[] = [];
   #topLanguage = DEFAULT_LANGUAGE_PAIR_PREFERENCE.top;
@@ -1436,10 +1437,19 @@ class PlaybackController {
   }
 
   #syncCompanion(playbackTimeMs: number, forceTick = false): void {
+    let title = readCompanionTitle(this.#siteId);
+    if (this.#siteId === 'netflix' && this.#state.contentIdentity !== undefined) {
+      const { contentGeneration } = this.#state;
+      if (title && !/^netflix$/i.test(title)) {
+        this.#netflixWatchTitle = { contentGeneration, title };
+      } else if (this.#netflixWatchTitle?.contentGeneration === contentGeneration) {
+        title = this.#netflixWatchTitle.title;
+      }
+    }
     this.#companion.syncSnapshot({
       enabled: this.#state.enabled,
       siteId: this.#siteId,
-      title: readCompanionTitle(this.#siteId),
+      title,
       episodeKey: resolveCompanionEpisodeKey(
         this.#siteId,
         this.#state.contentIdentity,

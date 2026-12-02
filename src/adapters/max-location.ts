@@ -12,7 +12,7 @@ export function readMaxContentIdentity(
   }
   if (
     url.protocol !== 'https:' ||
-    url.hostname !== 'play.hbomax.com' ||
+    (url.hostname !== 'play.hbomax.com' && url.hostname !== 'www.hbomax.com') ||
     url.port !== '' ||
     url.username !== '' ||
     url.password !== '' ||

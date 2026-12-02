@@ -6,6 +6,10 @@ import {
   type MaxSubtitleResponseKind,
 } from '../core/messages';
 import { readMaxContentIdentity } from '../adapters/max-location';
+import {
+  readMaxPlaybackManifestUrls,
+  sameMaxManifestUrl,
+} from '../adapters/max-track-mapping';
 
 interface MaxObservationTarget {
   readonly kind: MaxSubtitleResponseKind;
@@ -16,14 +20,19 @@ interface MaxObservation extends MaxObservationTarget {
   readonly requestStartedAtMs: number;
 }
 
+interface PrefetchedPlaybackInfo {
+  readonly target: MaxObservation;
+  readonly raw: string;
+  readonly manifestUrls: readonly string[];
+}
+
 const xhrTargets = new WeakMap<XMLHttpRequest, MaxObservationTarget>();
 const MAX_REPLAYABLE_METADATA = 4;
 
 export function startMaxMainHook(): void {
   const replayableMetadata = new Map<string, MaxSubtitleResponseMessage>();
-  const forward = (target: MaxObservation, raw: string) => {
-    const message = observedResponseMessage(target, raw);
-    if (message === undefined) return;
+  const prefetched: PrefetchedPlaybackInfo[] = [];
+  const publish = (message: MaxSubtitleResponseMessage) => {
     if (message.kind !== 'vtt') {
       const key = `${message.contentIdentity}\u0000${message.kind}`;
       replayableMetadata.delete(key);
@@ -35,6 +44,30 @@ export function startMaxMainHook(): void {
       }
     }
     postDuetSubMessage(message);
+  };
+  const forward = (target: MaxObservation, raw: string) => {
+    if (raw.length === 0 || raw.length > 5_000_000) return;
+    const contentIdentity = readMaxContentIdentity(window.location.href);
+    if (contentIdentity === undefined) {
+      if (target.kind === 'playback-info') {
+        const manifestUrls = readMaxPlaybackManifestUrls(raw);
+        if (manifestUrls.length > 0) {
+          prefetched.push({ target, raw, manifestUrls });
+          if (prefetched.length > MAX_REPLAYABLE_METADATA) prefetched.shift();
+        }
+      }
+      return;
+    }
+    if (target.kind === 'manifest') {
+      const index = prefetched.findLastIndex(({ manifestUrls }) =>
+        manifestUrls.some((url) => sameMaxManifestUrl(url, target.url)),
+      );
+      if (index >= 0) {
+        const [info] = prefetched.splice(index, 1);
+        publish(observedResponseMessage(info.target, info.raw, contentIdentity));
+      }
+    }
+    publish(observedResponseMessage(target, raw, contentIdentity));
   };
 
   patchFetch(forward);
@@ -192,10 +225,8 @@ function readXhrBody(xhr: XMLHttpRequest): string | Promise<string> | undefined 
 function observedResponseMessage(
   target: MaxObservation,
   raw: string,
-): MaxSubtitleResponseMessage | undefined {
-  if (raw.length === 0 || raw.length > 5_000_000) return undefined;
-  const contentIdentity = readMaxContentIdentity(window.location.href);
-  if (contentIdentity === undefined) return undefined;
+  contentIdentity: string,
+): MaxSubtitleResponseMessage {
   return maxSubtitleResponseMessage(
     crypto.randomUUID(),
     target.kind,

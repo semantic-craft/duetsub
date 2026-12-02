@@ -661,11 +661,16 @@ export function requestNetflixCadmiumSeek(
 
 export function readCompanionTitle(
   siteId: SiteId,
-  doc?: Pick<Document, 'title'>,
+  doc: Pick<Document, 'title'> & {
+    querySelector?(selector: string): { textContent: string | null } | null;
+  } | undefined = typeof document === 'undefined' ? undefined : document,
 ): string {
-  const raw = (
-    doc?.title ?? (typeof document !== 'undefined' ? document.title : '')
-  ).trim();
+  const raw = (doc?.title ?? '').trim();
+  if (siteId === 'netflix' && (raw === '' || /^netflix$/i.test(raw))) {
+    const watchTitle = doc?.querySelector?.('[data-uia="video-title"]')
+      ?.textContent?.replace(/\s+/g, ' ').trim();
+    if (watchTitle) return watchTitle;
+  }
   if (raw.length === 0) return '';
 
   const stripped = stripSiteTitleSuffix(siteId, raw).trim();

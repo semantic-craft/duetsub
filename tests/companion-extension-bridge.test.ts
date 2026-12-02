@@ -1031,6 +1031,19 @@ describe('CompanionContentBridge', () => {
 });
 
 describe('PiP, metadata, and Netflix Cadmium helpers', () => {
+  it('uses the Netflix watch title when the document only contains the service name', () => {
+    const doc = {
+      title: 'Netflix',
+      querySelector: vi.fn(() => ({
+        textContent: ' 怪奇物語第 5 集：\n第 5 章：挖掘 ',
+      })),
+    };
+    expect(readCompanionTitle('netflix', doc))
+      .toBe('怪奇物語第 5 集： 第 5 章：挖掘');
+    expect(readCompanionTitle('netflix', { title: 'Dark | Netflix', querySelector: doc.querySelector }))
+      .toBe('Dark');
+  });
+
   it('enters and exits native Picture-in-Picture and clears disablePictureInPicture', async () => {
     let activePip: unknown = null;
     const video = {

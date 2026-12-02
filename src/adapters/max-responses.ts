@@ -5,7 +5,7 @@ import {
 } from '../core/lifecycle';
 import {
   mapMaxTrackResourceSelection,
-  readMaxPlaybackManifestUrl,
+  readMaxPlaybackManifestUrls,
   sameMaxManifestUrl,
   type MaxTrackMappingInput,
   type MaxTrackResourceMap,
@@ -53,11 +53,11 @@ export function retainMaxResponsesForGeneration(
       }
       return [];
     }
-    const candidateManifestUrl = manifestUrlForResponse(response);
+    const candidateManifestUrls = manifestUrlsForResponse(response);
     if (
       previousManifestUrl !== undefined &&
-      candidateManifestUrl !== undefined &&
-      !sameMaxManifestUrl(candidateManifestUrl, previousManifestUrl)
+      candidateManifestUrls.length > 0 &&
+      candidateManifestUrls.every((url) => !sameMaxManifestUrl(url, previousManifestUrl))
     ) {
       return [{ ...response, contentIdentity, generation }];
     }
@@ -123,14 +123,14 @@ export function resolveMaxTrackResourceSelection(
   return undefined;
 }
 
-function manifestUrlForResponse(
+function manifestUrlsForResponse(
   response: MaxResponseObservation,
-): string | undefined {
-  if (response.kind === 'manifest') return response.url;
+): string[] {
+  if (response.kind === 'manifest') return [response.url];
   if (response.kind === 'playback-info') {
-    return readMaxPlaybackManifestUrl(response.raw);
+    return readMaxPlaybackManifestUrls(response.raw);
   }
-  return undefined;
+  return [];
 }
 
 function sameGeneration(
