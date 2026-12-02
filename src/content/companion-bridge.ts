@@ -41,6 +41,19 @@ export interface CompanionContentPortLike {
   };
 }
 
+type CompanionPlaybackTransport =
+  | 'html-video'
+  | 'netflix-cadmium-seek'
+  | 'disney-main-player';
+
+const SITE_PLAYBACK_TRANSPORT: Readonly<Record<SiteId, CompanionPlaybackTransport>> = {
+  youtube: 'html-video',
+  max: 'html-video',
+  primevideo: 'html-video',
+  netflix: 'netflix-cadmium-seek',
+  disneyplus: 'disney-main-player',
+};
+
 export interface CompanionVideoLike {
   currentTime: number;
   readonly duration: number;
@@ -421,31 +434,45 @@ export class CompanionContentBridge {
     let appliedPaused: boolean | undefined;
     let error: string | undefined;
     try {
-      if (this.#driver.siteId === 'disneyplus') {
-        const result = await requestDisneyPlayback(command, episodeKey, this.#win);
-        appliedTimeMs = result.appliedTimeMs;
-        appliedPaused = result.paused;
-      } else if (command.action === 'toggle-play') {
-        if (video.paused) {
-          await video.play();
-        } else {
-          video.pause();
+      const transport = SITE_PLAYBACK_TRANSPORT[this.#driver.siteId];
+      switch (transport) {
+        case 'disney-main-player': {
+          const result = await requestDisneyPlayback(command, episodeKey, this.#win);
+          appliedTimeMs = result.appliedTimeMs;
+          appliedPaused = result.paused;
+          break;
         }
-      } else {
-        const currentMs = normalizeNonNegativeMs(
-          this.#driver.getPlaybackTimeMs(),
-        );
-        const rawTargetMs =
-          command.action === 'seek-relative'
-            ? currentMs + command.deltaMs
-            : command.timeMs;
-        const targetMs = clampSeekTargetMs(rawTargetMs, video.duration);
-        await this.#seekToMs(
-          video,
-          targetMs,
-          () => getInvalidation() === undefined,
-        );
-        appliedTimeMs = targetMs;
+        case 'netflix-cadmium-seek':
+        case 'html-video': {
+          if (command.action === 'toggle-play') {
+            if (video.paused) {
+              await video.play();
+            } else {
+              video.pause();
+            }
+          } else {
+            const currentMs = normalizeNonNegativeMs(
+              this.#driver.getPlaybackTimeMs(),
+            );
+            const rawTargetMs =
+              command.action === 'seek-relative'
+                ? currentMs + command.deltaMs
+                : command.timeMs;
+            const targetMs = clampSeekTargetMs(rawTargetMs, video.duration);
+            await this.#seekToMs(
+              video,
+              targetMs,
+              transport,
+              () => getInvalidation() === undefined,
+            );
+            appliedTimeMs = targetMs;
+          }
+          break;
+        }
+        default: {
+          const exhaustive: never = transport;
+          throw new Error(`unsupported-transport:${String(exhaustive)}`);
+        }
       }
     } catch (cause) {
       error = cause instanceof Error ? cause.message : String(cause);
@@ -498,13 +525,14 @@ export class CompanionContentBridge {
   async #seekToMs(
     video: CompanionVideoLike,
     targetMs: number,
+    transport: Exclude<CompanionPlaybackTransport, 'disney-main-player'>,
     canApply: () => boolean,
   ): Promise<void> {
     if (this.#driver.seekToMs !== undefined) {
       await this.#driver.seekToMs(targetMs);
       return;
     }
-    if (this.#driver.siteId === 'netflix') {
+    if (transport === 'netflix-cadmium-seek') {
       const handled = await requestNetflixCadmiumSeek(
         targetMs,
         this.#win,
