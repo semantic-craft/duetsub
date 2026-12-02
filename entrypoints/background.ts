@@ -1,4 +1,5 @@
 import { IndexedDbTranslationCache } from '../src/mt/cache';
+import { startCompanionBackgroundBridge } from '../src/background/companion-bridge';
 import { createPrimeVideoWebRequestObserver } from '../src/background/primevideo-subtitles';
 import {
   TRANSLATION_CONFIG_STORAGE_KEY,
@@ -14,6 +15,7 @@ import { isMtRequest } from '../src/mt/protocol';
 import { translateCueBatch } from '../src/mt/translator';
 
 export default defineBackground(() => {
+  startCompanionBackgroundBridge();
   const cache = new IndexedDbTranslationCache();
   const requests = new Map<string, AbortController>();
   const observePrimeVideoResponse = createPrimeVideoWebRequestObserver({

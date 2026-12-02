@@ -1,0 +1,931 @@
+import { randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createServer,
+  type IncomingMessage,
+  type Server as HttpServer,
+} from 'node:http';
+import type { Duplex } from 'node:stream';
+import { WebSocket, WebSocketServer, type RawData } from 'ws';
+
+import {
+  INITIAL_ARBITRATOR_STATE,
+  reduceArbitrator,
+  selectTabListMessage,
+  type ArbitratedTab,
+  type ArbitratorResult,
+  type ArbitratorState,
+} from '../../src/companion/arbitrator';
+import {
+  COMPANION_DEFAULT_PORT,
+  COMPANION_PROTOCOL_VERSION,
+  COMPANION_STABLE_EXTENSION_ID,
+  parseCompanionWireMessage,
+  type CommandAckMessage,
+  type CompanionCommandMessage,
+  type CompanionWireMessage,
+  type PlaybackTickMessage,
+  type SessionSnapshotMessage,
+  type TabClosedMessage,
+  type TabListMessage,
+} from '../../src/companion/protocol';
+import { createMacBrowserFocuser, type BrowserFocuser } from './browser-focus';
+import {
+  COMPANION_SESSION_FILE_VERSION,
+  removeCompanionSessionFileIfOwned,
+  writeCompanionSessionFile,
+} from './session-file';
+
+const DEFAULT_BIND_RETRY_DELAY_MS = 150;
+const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
+const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
+const DEFAULT_EXTENSION_DISCONNECT_GRACE_MS = 5_000;
+const DEFAULT_MAX_MISSED_PONGS = 2;
+const DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_COMMANDS_PER_PANE = 32;
+const DEFAULT_MAX_PANE_BUFFERED_BYTES = 1024 * 1024;
+const FORBIDDEN_RESPONSE =
+  'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n';
+
+type ClientRole = 'extension' | 'pane';
+
+export interface PaneBootstrapPayload {
+  readonly wsUrl: string;
+  readonly sessionToken: string;
+  readonly port: number;
+  readonly tabList: TabListMessage;
+  readonly activeSnapshot: SessionSnapshotMessage | null;
+  readonly activeTick: PlaybackTickMessage | null;
+}
+
+export interface CompanionHubAddress {
+  readonly host: '127.0.0.1';
+  readonly port: number;
+  readonly wsBaseUrl: string;
+}
+
+export interface CompanionHubOptions {
+  readonly sessionFilePath?: string | null;
+  readonly port?: number;
+  readonly sessionToken?: string;
+  readonly allowedExtensionOrigins?: readonly string[];
+  readonly env?: NodeJS.ProcessEnv;
+  readonly bindRetries?: number;
+  readonly bindRetryDelayMs?: number;
+  readonly heartbeatIntervalMs?: number;
+  readonly commandTimeoutMs?: number;
+  readonly extensionDisconnectGraceMs?: number;
+  readonly maxMissedPongs?: number;
+  readonly maxPayloadBytes?: number;
+  readonly maxPendingCommandsPerPane?: number;
+  readonly maxPaneBufferedBytes?: number;
+  readonly focusBrowserApp?: BrowserFocuser;
+  readonly now?: () => number;
+}
+
+export interface CompanionHubDiagnostics {
+  readonly extensionConnections: number;
+  readonly paneConnections: number;
+  readonly trackedTabs: number;
+  readonly pendingCommands: number;
+  readonly rejectedUpgrades: number;
+  readonly droppedStaleMessages: number;
+  readonly reapedZombieSockets: number;
+  readonly backpressureDroppedTicks: number;
+  readonly rateLimitedCommands: number;
+}
+
+interface Connection {
+  readonly socket: WebSocket;
+  missedPongs: number;
+}
+
+interface ExtensionConnection extends Connection {
+  readonly role: 'extension';
+  readonly routedTabs: Map<number, number>;
+  readonly peerPort?: number;
+}
+
+interface PaneConnection extends Connection {
+  readonly role: 'pane';
+  readonly pendingIds: Set<string>;
+}
+
+type ClientConnection = ExtensionConnection | PaneConnection;
+
+interface TabOwner {
+  readonly extension: ExtensionConnection;
+  readonly rawTabId: number;
+}
+
+interface PendingCommand {
+  readonly cmdId: string;
+  readonly action: CompanionCommandMessage['action'];
+  readonly pane: PaneConnection;
+  readonly extension: ExtensionConnection;
+  readonly timer: ReturnType<typeof setTimeout>;
+  phase: 'awaiting-ack' | 'focusing';
+}
+
+export class CompanionHub {
+  private readonly sessionFilePath: string | null;
+  private readonly configuredPort: number;
+  private readonly sessionToken: string;
+  private readonly allowedExtensionOrigins: ReadonlySet<string>;
+  private readonly bindRetries: number;
+  private readonly bindRetryDelayMs: number;
+  private readonly heartbeatIntervalMs: number;
+  private readonly commandTimeoutMs: number;
+  private readonly extensionDisconnectGraceMs: number;
+  private readonly maxMissedPongs: number;
+  private readonly maxPendingCommandsPerPane: number;
+  private readonly maxPaneBufferedBytes: number;
+  private readonly focusBrowserApp: BrowserFocuser;
+  private readonly now: () => number;
+
+  private readonly httpServer: HttpServer;
+  private readonly wss: WebSocketServer;
+  private readonly connections = new Map<WebSocket, ClientConnection>();
+  private readonly tabOwners = new Map<number, TabOwner>();
+  private readonly disconnectTimers = new Set<ReturnType<typeof setTimeout>>();
+  private readonly pendingCommands = new Map<string, PendingCommand>();
+  private readonly counters = {
+    rejectedUpgrades: 0,
+    droppedStaleMessages: 0,
+    reapedZombieSockets: 0,
+    backpressureDroppedTicks: 0,
+    rateLimitedCommands: 0,
+  };
+
+  private nextRoutedTabId = Number.MAX_SAFE_INTEGER;
+  private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
+  private boundPort: number | null = null;
+  private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
+  private started = false;
+
+  constructor(options: CompanionHubOptions = {}) {
+    this.sessionFilePath = options.sessionFilePath ?? null;
+    const env = options.env ?? process.env;
+    this.configuredPort =
+      options.port ??
+      parsePortEnv(env.DUETSUB_COMPANION_PORT) ??
+      COMPANION_DEFAULT_PORT;
+    this.sessionToken =
+      options.sessionToken ?? randomBytes(32).toString('hex');
+    this.allowedExtensionOrigins = resolveAllowedExtensionOrigins(options, env);
+    this.bindRetries = Math.max(0, options.bindRetries ?? 0);
+    this.bindRetryDelayMs =
+      options.bindRetryDelayMs ?? DEFAULT_BIND_RETRY_DELAY_MS;
+    this.heartbeatIntervalMs =
+      options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
+    this.commandTimeoutMs =
+      options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.extensionDisconnectGraceMs =
+      options.extensionDisconnectGraceMs ?? DEFAULT_EXTENSION_DISCONNECT_GRACE_MS;
+    this.maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS;
+    this.maxPendingCommandsPerPane =
+      options.maxPendingCommandsPerPane ?? DEFAULT_MAX_PENDING_COMMANDS_PER_PANE;
+    this.maxPaneBufferedBytes =
+      options.maxPaneBufferedBytes ?? DEFAULT_MAX_PANE_BUFFERED_BYTES;
+    this.focusBrowserApp =
+      options.focusBrowserApp ?? createMacBrowserFocuser({ env });
+    this.now = options.now ?? (() => Date.now());
+
+    this.httpServer = createServer((_req, res) => {
+      res.writeHead(404, { Connection: 'close' });
+      res.end();
+    });
+    this.wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES,
+    });
+
+    this.httpServer.on('upgrade', (req, socket, head) => {
+      this.handleUpgrade(req, socket, head);
+    });
+    this.wss.on('error', () => undefined);
+  }
+
+  async start(): Promise<CompanionHubAddress> {
+    if (this.started && this.boundPort !== null) {
+      return this.buildAddress(this.boundPort);
+    }
+
+    for (let attempt = 0; attempt <= this.bindRetries; attempt += 1) {
+      try {
+        await listenOnce(this.httpServer, this.configuredPort, '127.0.0.1');
+        break;
+      } catch (err) {
+        if (isAddrInUseError(err) && attempt < this.bindRetries) {
+          await delay(this.bindRetryDelayMs);
+          continue;
+        }
+        throw err;
+      }
+    }
+
+    this.httpServer.on('error', () => undefined);
+    const address = this.httpServer.address();
+    if (address === null || typeof address === 'string') {
+      throw new Error('Failed to resolve CompanionHub TCP address');
+    }
+    this.boundPort = address.port;
+    this.started = true;
+    if (this.sessionFilePath) {
+      const { port, sessionToken, wsUrl } = this.getBootstrapPayload();
+      try {
+        await writeCompanionSessionFile(this.sessionFilePath, {
+          version: COMPANION_SESSION_FILE_VERSION,
+          host: '127.0.0.1',
+          port,
+          pid: process.pid,
+          sessionToken,
+          wsUrl,
+          startedAtEpochMs: this.now(),
+        });
+      } catch (err) {
+        await this.stop().catch(() => undefined);
+        throw err;
+      }
+    }
+    this.startHeartbeat();
+    return this.buildAddress(this.boundPort);
+  }
+
+  async stop(): Promise<void> {
+    if (this.heartbeatTimer !== null) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+
+    for (const pending of this.pendingCommands.values()) {
+      this.releasePending(pending);
+    }
+    for (const timer of this.disconnectTimers) {
+      clearTimeout(timer);
+    }
+    this.disconnectTimers.clear();
+    this.connections.clear();
+    this.tabOwners.clear();
+    this.arbitratorState = INITIAL_ARBITRATOR_STATE;
+
+    for (const ws of this.wss.clients) {
+      ws.terminate();
+    }
+
+    if (!this.started) {
+      return;
+    }
+    this.started = false;
+    this.boundPort = null;
+
+    await new Promise<void>((resolve) => {
+      this.wss.close(() => resolve());
+    });
+    this.httpServer.closeAllConnections?.();
+    await new Promise<void>((resolve) => {
+      this.httpServer.close(() => resolve());
+    });
+    if (this.sessionFilePath) {
+      await removeCompanionSessionFileIfOwned(this.sessionFilePath, process.pid, this.sessionToken);
+    }
+  }
+
+  getAddress(): CompanionHubAddress | null {
+    if (this.boundPort === null) return null;
+    return this.buildAddress(this.boundPort);
+  }
+
+  getDiagnostics(): CompanionHubDiagnostics {
+    let extensionConnections = 0;
+    for (const connection of this.connections.values()) {
+      if (connection.role === 'extension') extensionConnections += 1;
+    }
+    return Object.freeze({
+      extensionConnections,
+      paneConnections: this.connections.size - extensionConnections,
+      trackedTabs: this.arbitratorState.tabs.size,
+      pendingCommands: this.pendingCommands.size,
+      ...this.counters,
+    });
+  }
+
+  getBootstrapPayload(): PaneBootstrapPayload {
+    const port = this.boundPort ?? this.configuredPort;
+    const activeTab = getActiveTab(this.arbitratorState);
+    return {
+      wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`,
+      sessionToken: this.sessionToken,
+      port,
+      tabList: selectTabListMessage(this.arbitratorState),
+      activeSnapshot:
+        activeTab === null ? null : toSessionSnapshotMessage(activeTab),
+      activeTick: activeTab?.lastTick ?? null,
+    };
+  }
+
+  private buildAddress(port: number): CompanionHubAddress {
+    return {
+      host: '127.0.0.1',
+      port,
+      wsBaseUrl: `ws://127.0.0.1:${port}/ws`,
+    };
+  }
+
+  private handleUpgrade(
+    req: IncomingMessage,
+    socket: Duplex,
+    head: Buffer,
+  ): void {
+    const role = this.authorizeUpgrade(req);
+    if (role === null) {
+      this.counters.rejectedUpgrades += 1;
+      rejectUpgrade(socket);
+      return;
+    }
+
+    let accepted = false;
+    this.wss.handleUpgrade(req, socket, head, (ws) => {
+      accepted = true;
+      this.handleConnection(ws, role, req.socket.remotePort);
+    });
+    if (!accepted) this.counters.rejectedUpgrades += 1;
+  }
+
+  private authorizeUpgrade(req: IncomingMessage): ClientRole | null {
+    if (!isLoopbackAddress(req.socket.remoteAddress)) {
+      return null;
+    }
+
+    let url: URL;
+    try {
+      url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    } catch {
+      return null;
+    }
+
+    if (url.pathname !== '/ws') {
+      return null;
+    }
+
+    const role = url.searchParams.get('role');
+    if (role === 'extension') {
+      const origin = req.headers.origin;
+      if (
+        typeof origin !== 'string' ||
+        !this.allowedExtensionOrigins.has(origin)
+      ) {
+        return null;
+      }
+      return 'extension';
+    }
+
+    if (role === 'pane') {
+      const token = url.searchParams.get('token');
+      if (token === null || !safeTokenEquals(token, this.sessionToken)) {
+        return null;
+      }
+      return 'pane';
+    }
+
+    return null;
+  }
+
+  private handleConnection(ws: WebSocket, role: ClientRole, peerPort?: number): void {
+    const connection: ClientConnection =
+      role === 'extension'
+        ? { role, socket: ws, missedPongs: 0, routedTabs: new Map(), peerPort }
+        : { role, socket: ws, missedPongs: 0, pendingIds: new Set() };
+    this.connections.set(ws, connection);
+
+    ws.on('error', () => undefined);
+    ws.on('pong', () => {
+      connection.missedPongs = 0;
+    });
+    ws.on('message', (data) => {
+      this.handleRawMessage(connection, data);
+    });
+    ws.on('close', () => {
+      this.handleClose(connection);
+    });
+
+    if (connection.role === 'extension') {
+      this.sendJson(ws, {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'request-sync',
+      });
+      return;
+    }
+
+    this.sendJson(ws, selectTabListMessage(this.arbitratorState));
+    const activeTab = getActiveTab(this.arbitratorState);
+    if (activeTab !== null) {
+      this.sendJson(ws, toSessionSnapshotMessage(activeTab));
+      if (activeTab.lastTick !== undefined) {
+        this.sendJson(ws, activeTab.lastTick);
+      }
+    }
+  }
+
+  private handleClose(connection: ClientConnection): void {
+    if (!this.connections.delete(connection.socket)) return;
+    if (connection.role === 'extension') {
+      this.handleExtensionClose(connection);
+    } else {
+      for (const cmdId of connection.pendingIds) {
+        const pending = this.pendingCommands.get(cmdId);
+        if (pending !== undefined) this.releasePending(pending);
+      }
+    }
+  }
+
+  private handleExtensionClose(extension: ExtensionConnection): void {
+    for (const pending of this.pendingCommands.values()) {
+      if (pending.extension !== extension) continue;
+      this.releasePending(pending);
+      this.rejectCommand(pending.pane, pending.cmdId, 'extension-disconnected');
+    }
+
+    if (extension.routedTabs.size === 0) return;
+    const timer = setTimeout(() => {
+      this.disconnectTimers.delete(timer);
+      this.expireExtensionTabs(extension);
+    }, this.extensionDisconnectGraceMs);
+    this.disconnectTimers.add(timer);
+    timer.unref?.();
+  }
+
+  private expireExtensionTabs(extension: ExtensionConnection): void {
+    const previousActiveTabId = this.arbitratorState.activeTabId;
+    for (const routedTabId of extension.routedTabs.values()) {
+      this.tabOwners.delete(routedTabId);
+      const result = reduceArbitrator(this.arbitratorState, {
+        type: 'tab-closed',
+        tabId: routedTabId,
+      });
+      this.arbitratorState = result.state;
+    }
+    extension.routedTabs.clear();
+    this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
+    if (previousActiveTabId !== this.arbitratorState.activeTabId) {
+      this.broadcastActiveTabState();
+    }
+  }
+
+  private handleRawMessage(connection: ClientConnection, data: RawData): void {
+    if (!this.connections.has(connection.socket)) return;
+    connection.missedPongs = 0;
+    const message = parseWireFrame(data);
+    if (message === undefined) return;
+
+    if (message.type === 'ping') {
+      this.sendJson(connection.socket, {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'pong',
+        sentAtEpochMs: message.sentAtEpochMs,
+      });
+      return;
+    }
+    if (message.type === 'pong') return;
+
+    if (connection.role === 'extension') {
+      switch (message.type) {
+        case 'session-snapshot':
+        case 'playback-tick':
+        case 'tab-closed':
+          this.handleExtensionTabMessage(connection, message);
+          return;
+        case 'command-ack':
+          this.handleExtensionCommandAck(connection, message);
+          return;
+      }
+    } else if (message.type === 'companion-command') {
+      this.handlePaneCommand(connection, message);
+    }
+  }
+
+  private allocateTabId(extension: ExtensionConnection, rawTabId: number): number {
+    let routedTabId = rawTabId;
+    if (this.tabOwners.has(routedTabId)) {
+      do {
+        routedTabId = this.nextRoutedTabId;
+        this.nextRoutedTabId =
+          routedTabId === 0 ? Number.MAX_SAFE_INTEGER : routedTabId - 1;
+      } while (this.tabOwners.has(routedTabId));
+    }
+    extension.routedTabs.set(rawTabId, routedTabId);
+    this.tabOwners.set(routedTabId, { extension, rawTabId });
+    return routedTabId;
+  }
+
+  private handleExtensionTabMessage(
+    extension: ExtensionConnection,
+    message: SessionSnapshotMessage | PlaybackTickMessage | TabClosedMessage,
+  ): void {
+    const rawTabId = message.tabId;
+    let routedTabId = extension.routedTabs.get(rawTabId);
+    if (routedTabId === undefined) {
+      if (message.type !== 'session-snapshot') {
+        this.counters.droppedStaleMessages += 1;
+        return;
+      }
+      routedTabId = this.allocateTabId(extension, rawTabId);
+    }
+    const routed = { ...message, tabId: routedTabId };
+    const result = reduceArbitrator(
+      this.arbitratorState,
+      routed.type === 'session-snapshot'
+        ? { type: 'snapshot', message: routed }
+        : routed.type === 'playback-tick'
+          ? { type: 'tick', message: routed }
+          : { type: 'tab-closed', tabId: routedTabId },
+    );
+    if (!result.accepted) {
+      this.counters.droppedStaleMessages += 1;
+      return;
+    }
+
+    if (routed.type === 'tab-closed') {
+      extension.routedTabs.delete(rawTabId);
+      this.tabOwners.delete(routedTabId);
+    }
+    this.arbitratorState = result.state;
+    this.broadcastArbitratorUpdate(result, routed);
+  }
+
+  private handlePaneCommand(
+    pane: PaneConnection,
+    command: CompanionCommandMessage,
+  ): void {
+    if (this.pendingCommands.has(command.cmdId)) {
+      this.rejectCommand(pane, command.cmdId, 'duplicate-cmd-id');
+      return;
+    }
+
+    if (command.action === 'pin-tab') {
+      const result = reduceArbitrator(this.arbitratorState, {
+        type: 'pin-tab',
+        tabId: command.tabId,
+      });
+      if (!result.accepted) {
+        this.rejectCommand(pane, command.cmdId, result.reason);
+        return;
+      }
+
+      this.arbitratorState = result.state;
+      this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
+      if (result.activeTabChanged) {
+        this.broadcastActiveTabState();
+      }
+      this.sendJson(pane.socket, {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: true,
+        handledAtEpochMs: this.now(),
+      });
+      return;
+    }
+
+    if (pane.pendingIds.size >= this.maxPendingCommandsPerPane) {
+      this.counters.rateLimitedCommands += 1;
+      this.rejectCommand(pane, command.cmdId, 'too-many-pending-commands');
+      return;
+    }
+
+    const targetTabId =
+      command.targetTabId ??
+      (command.action === 'focus-tab' ? command.tabId : undefined) ??
+      this.arbitratorState.activeTabId;
+
+    if (targetTabId === null) {
+      const hasExtension = [...this.connections.values()].some(
+        (connection) =>
+          connection.role === 'extension' &&
+          connection.socket.readyState === WebSocket.OPEN,
+      );
+      this.rejectCommand(
+        pane,
+        command.cmdId,
+        hasExtension ? 'no-active-tab' : 'extension-disconnected',
+      );
+      return;
+    }
+
+    const owner = this.tabOwners.get(targetTabId);
+    if (owner === undefined) {
+      this.rejectCommand(pane, command.cmdId, 'unknown-tab');
+      return;
+    }
+    const { extension, rawTabId } = owner;
+    if (
+      !this.connections.has(extension.socket) ||
+      extension.socket.readyState !== WebSocket.OPEN
+    ) {
+      this.rejectCommand(pane, command.cmdId, 'extension-disconnected');
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      const pending = this.pendingCommands.get(command.cmdId);
+      if (pending === undefined) return;
+      this.releasePending(pending);
+      this.rejectCommand(pending.pane, pending.cmdId, 'command-timeout');
+    }, this.commandTimeoutMs);
+    timer.unref?.();
+
+    pane.pendingIds.add(command.cmdId);
+    this.pendingCommands.set(command.cmdId, {
+      cmdId: command.cmdId,
+      action: command.action,
+      pane,
+      extension,
+      timer,
+      phase: 'awaiting-ack',
+    });
+
+    const forwarded: CompanionCommandMessage =
+      command.action === 'focus-tab'
+        ? { ...command, targetTabId: rawTabId, tabId: rawTabId }
+        : { ...command, targetTabId: rawTabId };
+    this.sendJson(extension.socket, forwarded);
+  }
+
+  private releasePending(pending: PendingCommand): void {
+    clearTimeout(pending.timer);
+    this.pendingCommands.delete(pending.cmdId);
+    pending.pane.pendingIds.delete(pending.cmdId);
+  }
+
+  private rejectCommand(pane: PaneConnection, cmdId: string, error: string): void {
+    this.sendJson(pane.socket, {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId,
+      ok: false,
+      handledAtEpochMs: this.now(),
+      error,
+    });
+  }
+
+  private handleExtensionCommandAck(
+    extension: ExtensionConnection,
+    ack: CommandAckMessage,
+  ): void {
+    const pending = this.pendingCommands.get(ack.cmdId);
+    if (
+      pending === undefined ||
+      pending.extension !== extension ||
+      pending.phase !== 'awaiting-ack'
+    ) {
+      this.counters.droppedStaleMessages += 1;
+      return;
+    }
+
+    if (pending.action === 'focus-tab' && ack.ok) {
+      pending.phase = 'focusing';
+      void Promise.resolve()
+        .then(() => this.focusBrowserApp({
+          browserHint: ack.browserHint,
+          peerPort: pending.extension.peerPort,
+          hubPort: this.boundPort ?? undefined,
+        }))
+        .then(() => ack, (err: unknown): CommandAckMessage => ({
+          version: COMPANION_PROTOCOL_VERSION,
+          type: 'command-ack',
+          cmdId: ack.cmdId,
+          ok: false,
+          handledAtEpochMs: this.now(),
+          error: 'browser-focus-failed: ' + (err instanceof Error ? err.message : String(err)),
+        }))
+        .then((focusAck) => {
+          if (this.pendingCommands.get(ack.cmdId) !== pending) return;
+          this.releasePending(pending);
+          this.sendJson(pending.pane.socket, focusAck);
+        });
+      return;
+    }
+
+    this.releasePending(pending);
+    this.sendJson(pending.pane.socket, ack);
+  }
+
+  private broadcastArbitratorUpdate(
+    result: Extract<ArbitratorResult, { readonly accepted: true }>,
+    source: SessionSnapshotMessage | PlaybackTickMessage | TabClosedMessage,
+  ): void {
+    if (result.tabListChanged) {
+      this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
+    }
+    if (result.activeTabChanged) {
+      this.broadcastActiveTabState();
+      return;
+    }
+    if (
+      (source.type === 'session-snapshot' || source.type === 'playback-tick') &&
+      source.tabId === this.arbitratorState.activeTabId
+    ) {
+      this.broadcastToPanes(source);
+    }
+  }
+
+  private broadcastActiveTabState(): void {
+    const activeTab = getActiveTab(this.arbitratorState);
+    if (activeTab === null) return;
+    this.broadcastToPanes(toSessionSnapshotMessage(activeTab));
+    if (activeTab.lastTick !== undefined) {
+      this.broadcastToPanes(activeTab.lastTick);
+    }
+  }
+
+  private broadcastToPanes(message: CompanionWireMessage): void {
+    let serialized: string | undefined;
+    for (const connection of this.connections.values()) {
+      if (connection.role === 'pane') {
+        serialized ??= JSON.stringify(message);
+        this.sendJson(connection.socket, message, serialized);
+      }
+    }
+  }
+
+  private sendJson(
+    ws: WebSocket,
+    message: CompanionWireMessage,
+    serialized?: string,
+  ): void {
+    if (ws.readyState !== WebSocket.OPEN) return;
+    if (
+      message.type === 'playback-tick' &&
+      this.connections.get(ws)?.role === 'pane' &&
+      ws.bufferedAmount > this.maxPaneBufferedBytes
+    ) {
+      this.counters.backpressureDroppedTicks += 1;
+      return;
+    }
+    ws.send(serialized ?? JSON.stringify(message), () => undefined);
+  }
+
+  private startHeartbeat(): void {
+    if (this.heartbeatIntervalMs <= 0) return;
+    this.heartbeatTimer = setInterval(() => {
+      const ping: CompanionWireMessage = {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'ping',
+        sentAtEpochMs: this.now(),
+      };
+      for (const connection of this.connections.values()) {
+        const ws = connection.socket;
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (connection.missedPongs >= this.maxMissedPongs) {
+          this.counters.reapedZombieSockets += 1;
+          this.handleClose(connection);
+          ws.terminate();
+          continue;
+        }
+        connection.missedPongs += 1;
+        ws.ping(undefined, undefined, () => undefined);
+        this.sendJson(ws, ping);
+      }
+    }, this.heartbeatIntervalMs);
+    this.heartbeatTimer.unref?.();
+  }
+}
+
+function getActiveTab(state: ArbitratorState): ArbitratedTab | null {
+  if (state.activeTabId === null) return null;
+  return state.tabs.get(state.activeTabId) ?? null;
+}
+
+function toSessionSnapshotMessage(tab: ArbitratedTab): SessionSnapshotMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'session-snapshot',
+    tabId: tab.tabId,
+    siteId: tab.siteId,
+    title: tab.title,
+    episodeKey: tab.episodeKey,
+    generation: tab.generation,
+    topLang: tab.topLang,
+    bottomLang: tab.bottomLang,
+    lines: tab.lines,
+  };
+}
+
+function parsePortEnv(raw: string | undefined): number | undefined {
+  if (raw === undefined) return undefined;
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return undefined;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isSafeInteger(parsed) || parsed < 0 || parsed > 65_535) {
+    return undefined;
+  }
+  return parsed;
+}
+
+function resolveAllowedExtensionOrigins(
+  options: CompanionHubOptions,
+  env: NodeJS.ProcessEnv,
+): ReadonlySet<string> {
+  const origins = new Set<string>([
+    `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`,
+  ]);
+
+  const envIds = env.DUETSUB_ALLOWED_EXTENSION_IDS ?? '';
+  for (const rawId of envIds.split(',')) {
+    const id = rawId.trim();
+    if (id.length > 0) {
+      origins.add(`chrome-extension://${id}`);
+    }
+  }
+
+  const envOrigins = env.DUETSUB_ALLOWED_ORIGINS ?? '';
+  for (const rawOrigin of envOrigins.split(',')) {
+    const origin = rawOrigin.trim();
+    if (origin.length > 0) {
+      origins.add(origin);
+    }
+  }
+
+  if (options.allowedExtensionOrigins !== undefined) {
+    for (const rawOrigin of options.allowedExtensionOrigins) {
+      const origin = rawOrigin.trim();
+      if (origin.length > 0) {
+        origins.add(origin);
+      }
+    }
+  }
+
+  return origins;
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
+  return (
+    address === '127.0.0.1' ||
+    address === '::1' ||
+    address === '::ffff:127.0.0.1'
+  );
+}
+
+function safeTokenEquals(candidate: string, expected: string): boolean {
+  const left = Buffer.from(candidate, 'utf8');
+  const right = Buffer.from(expected, 'utf8');
+  if (left.length !== right.length) {
+    return false;
+  }
+  return timingSafeEqual(left, right);
+}
+
+function rejectUpgrade(socket: Duplex): void {
+  socket.write(FORBIDDEN_RESPONSE);
+  socket.destroy();
+}
+
+function parseWireFrame(data: RawData): CompanionWireMessage | undefined {
+  try {
+    const parsed: unknown = JSON.parse(rawDataToString(data));
+    return parseCompanionWireMessage(parsed);
+  } catch {
+    return undefined;
+  }
+}
+
+function rawDataToString(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
+function listenOnce(
+  server: HttpServer,
+  port: number,
+  host: string,
+): Promise<void> {
+  return new Promise<void>((resolve, reject) => {
+    const onError = (err: Error): void => {
+      server.off('listening', onListening);
+      reject(err);
+    };
+    const onListening = (): void => {
+      server.off('error', onError);
+      resolve();
+    };
+    server.once('error', onError);
+    server.once('listening', onListening);
+    server.listen(port, host);
+  });
+}
+
+function isAddrInUseError(err: unknown): boolean {
+  return (
+    typeof err === 'object' &&
+    err !== null &&
+    'code' in err &&
+    err.code === 'EADDRINUSE'
+  );
+}
+
+function delay(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    setTimeout(resolve, ms);
+  });
+}

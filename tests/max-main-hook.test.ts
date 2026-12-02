@@ -49,6 +49,41 @@ afterEach(() => {
 });
 
 describe('Max MAIN-world response observation', () => {
+  it('binds pre-watch playback metadata only to the observed matching manifest', async () => {
+    const location = {
+      href: 'https://www.hbomax.com/show/mobland',
+      origin: 'https://www.hbomax.com',
+    };
+    const matching = JSON.stringify({
+      manifest: { format: 'dash' },
+      fallback: { manifest: { url: MANIFEST_URL }, videos: [] },
+    });
+    const unrelated = JSON.stringify({
+      manifest: { url: 'https://edge.cf.prd.media.h264.io/another/dash.mpd' },
+    });
+    const postMessage = vi.fn();
+    const fetch = vi.fn()
+      .mockResolvedValueOnce(new Response(matching))
+      .mockResolvedValueOnce(new Response(unrelated))
+      .mockResolvedValueOnce(new Response('<MPD/>'));
+    vi.stubGlobal('window', { location, fetch, postMessage, addEventListener() {} });
+    vi.stubGlobal('XMLHttpRequest', FakeXmlHttpRequest);
+
+    startMaxMainHook();
+    await window.fetch(PLAYBACK_INFO_URL);
+    await window.fetch(PLAYBACK_INFO_URL);
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect(postMessage).not.toHaveBeenCalled();
+
+    location.href = `https://www.hbomax.com${EPISODE_ONE}`;
+    await window.fetch(MANIFEST_URL);
+    await vi.waitFor(() => expect(postMessage).toHaveBeenCalledTimes(2));
+    expect(postMessage.mock.calls.map(([message]) => message)).toMatchObject([
+      { kind: 'playback-info', contentIdentity: EPISODE_ONE, raw: matching },
+      { kind: 'manifest', contentIdentity: EPISODE_ONE, url: MANIFEST_URL },
+    ]);
+  });
+
   it('binds a response to the episode active when it completes', async () => {
     const now = vi.spyOn(performance, 'now').mockReturnValue(10);
     let resolveFetch:

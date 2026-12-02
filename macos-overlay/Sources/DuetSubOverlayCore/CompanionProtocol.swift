@@ -1,0 +1,241 @@
+import Foundation
+
+public let companionProtocolVersion = 1
+
+public struct CompanionGeneration: Codable, Equatable, Comparable {
+    public let contentGeneration: Int
+    public let selectionGeneration: Int
+    public let clockGeneration: Int
+
+    public static func < (lhs: Self, rhs: Self) -> Bool {
+        (lhs.contentGeneration, lhs.selectionGeneration, lhs.clockGeneration) <
+            (rhs.contentGeneration, rhs.selectionGeneration, rhs.clockGeneration)
+    }
+}
+
+public enum SiteID: String, Codable {
+    case netflix, primevideo, max, youtube, disneyplus
+}
+
+public struct PairedSubtitleLine: Codable, Equatable {
+    public let id: String
+    public let startMs: Double
+    public let endMs: Double
+    public let topText: String
+    public let bottomText: String
+    public let machineTranslated: Bool
+}
+
+public struct SessionSnapshot: Codable, Equatable {
+    public let tabId: Int
+    public let siteId: SiteID
+    public let title: String
+    public let episodeKey: String
+    public let generation: CompanionGeneration
+    public let topLang: String
+    public let bottomLang: String
+    public let lines: [PairedSubtitleLine]
+}
+
+public struct PlaybackTick: Codable, Equatable {
+    public let tabId: Int
+    public let generation: CompanionGeneration
+    public let timeMs: Double
+    public let paused: Bool
+    public let playbackRate: Double
+    public let sentAtEpochMs: Double
+}
+
+public struct TabSummary: Codable, Equatable {
+    public let tabId: Int
+    public let siteId: SiteID
+    public let title: String
+    public let episodeKey: String
+    public let playing: Bool
+    public let hasSubtitles: Bool
+}
+
+public struct TabList: Codable, Equatable {
+    public let tabs: [TabSummary]
+    public let activeTabId: Int?
+    public let pinnedTabId: Int?
+
+    private enum CodingKeys: String, CodingKey {
+        case tabs, activeTabId, pinnedTabId
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(tabs, forKey: .tabs)
+        try container.encode(activeTabId, forKey: .activeTabId)
+        try container.encode(pinnedTabId, forKey: .pinnedTabId)
+    }
+}
+
+public struct CommandAck: Codable, Equatable {
+    public let cmdId: String
+    public let ok: Bool
+    public let appliedTimeMs: Double?
+    public let paused: Bool?
+    public let browserHint: String?
+    public let handledAtEpochMs: Double
+    public let error: String?
+}
+
+public enum CommandAction: Equatable {
+    case togglePlay
+    case seekRelative(Double)
+    case seekTo(Double)
+    case pinTab(Int?)
+    case focusTab(Int?)
+}
+
+public struct CompanionCommand: Codable, Equatable {
+    public let cmdId: String
+    public let targetTabId: Int?
+    public let expectedEpisodeKey: String?
+    public let expectedContentGeneration: Int?
+    public let action: CommandAction
+
+    private enum CodingKeys: String, CodingKey {
+        case cmdId, targetTabId, expectedEpisodeKey, expectedContentGeneration
+        case action, deltaMs, timeMs, tabId
+    }
+
+    private enum ActionName: String, Codable {
+        case togglePlay = "toggle-play"
+        case seekRelative = "seek-relative"
+        case seekTo = "seek-to"
+        case pinTab = "pin-tab"
+        case focusTab = "focus-tab"
+    }
+
+    public init(cmdId: String, targetTabId: Int?, expectedEpisodeKey: String?,
+                expectedContentGeneration: Int?, action: CommandAction) {
+        self.cmdId = cmdId
+        self.targetTabId = targetTabId
+        self.expectedEpisodeKey = expectedEpisodeKey
+        self.expectedContentGeneration = expectedContentGeneration
+        self.action = action
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        cmdId = try container.decode(String.self, forKey: .cmdId)
+        targetTabId = try container.decodeIfPresent(Int.self, forKey: .targetTabId)
+        expectedEpisodeKey = try container.decodeIfPresent(String.self, forKey: .expectedEpisodeKey)
+        expectedContentGeneration = try container.decodeIfPresent(Int.self, forKey: .expectedContentGeneration)
+        switch try container.decode(ActionName.self, forKey: .action) {
+        case .togglePlay: action = .togglePlay
+        case .seekRelative: action = .seekRelative(try container.decode(Double.self, forKey: .deltaMs))
+        case .seekTo: action = .seekTo(try container.decode(Double.self, forKey: .timeMs))
+        case .pinTab: action = .pinTab(try container.decode(Int?.self, forKey: .tabId))
+        case .focusTab: action = .focusTab(try container.decodeIfPresent(Int.self, forKey: .tabId))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(cmdId, forKey: .cmdId)
+        try container.encodeIfPresent(targetTabId, forKey: .targetTabId)
+        try container.encodeIfPresent(expectedEpisodeKey, forKey: .expectedEpisodeKey)
+        try container.encodeIfPresent(expectedContentGeneration, forKey: .expectedContentGeneration)
+        switch action {
+        case .togglePlay:
+            try container.encode(ActionName.togglePlay, forKey: .action)
+        case .seekRelative(let deltaMs):
+            try container.encode(ActionName.seekRelative, forKey: .action)
+            try container.encode(deltaMs, forKey: .deltaMs)
+        case .seekTo(let timeMs):
+            try container.encode(ActionName.seekTo, forKey: .action)
+            try container.encode(timeMs, forKey: .timeMs)
+        case .pinTab(let tabId):
+            try container.encode(ActionName.pinTab, forKey: .action)
+            try container.encode(tabId, forKey: .tabId)
+        case .focusTab(let tabId):
+            try container.encode(ActionName.focusTab, forKey: .action)
+            try container.encodeIfPresent(tabId, forKey: .tabId)
+        }
+    }
+}
+
+public enum CompanionMessage: Codable, Equatable {
+    case sessionSnapshot(SessionSnapshot)
+    case playbackTick(PlaybackTick)
+    case tabList(TabList)
+    case tabClosed(Int)
+    case companionCommand(CompanionCommand)
+    case commandAck(CommandAck)
+    case requestSync
+    case ping(Double)
+    case pong(Double)
+
+    private enum CodingKeys: String, CodingKey {
+        case version, type, tabId, sentAtEpochMs
+    }
+
+    private enum MessageType: String, Codable {
+        case sessionSnapshot = "session-snapshot"
+        case playbackTick = "playback-tick"
+        case tabList = "tab-list"
+        case tabClosed = "tab-closed"
+        case companionCommand = "companion-command"
+        case commandAck = "command-ack"
+        case requestSync = "request-sync"
+        case ping, pong
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        guard try container.decode(Int.self, forKey: .version) == companionProtocolVersion else {
+            throw DecodingError.dataCorruptedError(forKey: .version, in: container,
+                                                   debugDescription: "Unsupported companion protocol version")
+        }
+        switch try container.decode(MessageType.self, forKey: .type) {
+        case .sessionSnapshot: self = .sessionSnapshot(try SessionSnapshot(from: decoder))
+        case .playbackTick: self = .playbackTick(try PlaybackTick(from: decoder))
+        case .tabList: self = .tabList(try TabList(from: decoder))
+        case .tabClosed: self = .tabClosed(try container.decode(Int.self, forKey: .tabId))
+        case .companionCommand: self = .companionCommand(try CompanionCommand(from: decoder))
+        case .commandAck: self = .commandAck(try CommandAck(from: decoder))
+        case .requestSync: self = .requestSync
+        case .ping: self = .ping(try container.decode(Double.self, forKey: .sentAtEpochMs))
+        case .pong: self = .pong(try container.decode(Double.self, forKey: .sentAtEpochMs))
+        }
+    }
+
+    public func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        try container.encode(companionProtocolVersion, forKey: .version)
+        let type: MessageType
+        switch self {
+        case .sessionSnapshot(let message):
+            type = .sessionSnapshot
+            try message.encode(to: encoder)
+        case .playbackTick(let message):
+            type = .playbackTick
+            try message.encode(to: encoder)
+        case .tabList(let message):
+            type = .tabList
+            try message.encode(to: encoder)
+        case .tabClosed(let tabId):
+            type = .tabClosed
+            try container.encode(tabId, forKey: .tabId)
+        case .companionCommand(let message):
+            type = .companionCommand
+            try message.encode(to: encoder)
+        case .commandAck(let message):
+            type = .commandAck
+            try message.encode(to: encoder)
+        case .requestSync:
+            type = .requestSync
+        case .ping(let sentAtEpochMs):
+            type = .ping
+            try container.encode(sentAtEpochMs, forKey: .sentAtEpochMs)
+        case .pong(let sentAtEpochMs):
+            type = .pong
+            try container.encode(sentAtEpochMs, forKey: .sentAtEpochMs)
+        }
+        try container.encode(type, forKey: .type)
+    }
+}

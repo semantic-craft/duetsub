@@ -1,0 +1,1234 @@
+import { Client } from '@modelcontextprotocol/sdk/client/index.js';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket, type RawData } from 'ws';
+
+import {
+  COMPANION_PROTOCOL_VERSION,
+  COMPANION_STABLE_EXTENSION_ID,
+  parseCompanionWireMessage,
+  type CommandAckMessage,
+  type CompanionCommandMessage,
+  type CompanionWireMessage,
+  type PlaybackTickMessage,
+  type SessionSnapshotMessage,
+  type TabListMessage,
+} from '../../src/companion/protocol';
+import {
+  createMacBrowserFocuser,
+  extractOutermostAppBundlePath,
+  parseLsofPeerPid,
+  type BrowserFocusRequest,
+} from '../server/browser-focus';
+import { parsePaneBootstrapPayload } from '../ui/state';
+import {
+  CompanionHub,
+  type CompanionHubOptions,
+} from '../server/hub';
+import { resolveDefaultSessionFilePath } from '../server/session-file';
+import {
+  PANE_RESOURCE_URI,
+  createCompanionMcpServer,
+} from '../server/mcp-server';
+
+const VALID_EXTENSION_ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;
+
+function rawDataToText(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
+class TestWsClient {
+  readonly ws: WebSocket;
+  peerPort?: number;
+  private readonly queue: CompanionWireMessage[] = [];
+  private readonly waiters: Array<{
+    predicate: (msg: CompanionWireMessage) => boolean;
+    resolve: (msg: CompanionWireMessage) => void;
+    reject: (err: Error) => void;
+    timer: ReturnType<typeof setTimeout>;
+  }> = [];
+
+  private constructor(ws: WebSocket) {
+    this.ws = ws;
+    ws.once('upgrade', (response) => {
+      this.peerPort = response.socket.localPort;
+    });
+    ws.on('message', (data) => {
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
+      if (parsed === undefined) return;
+      const waiterIndex = this.waiters.findIndex((w) => w.predicate(parsed));
+      if (waiterIndex >= 0) {
+        const [waiter] = this.waiters.splice(waiterIndex, 1);
+        clearTimeout(waiter.timer);
+        waiter.resolve(parsed);
+        return;
+      }
+      this.queue.push(parsed);
+    });
+  }
+
+  static connect(
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<TestWsClient> {
+    return new Promise((resolve, reject) => {
+      const ws = new WebSocket(url, headers ? { headers } : undefined);
+      const client = new TestWsClient(ws);
+      const onOpen = (): void => {
+        ws.off('error', onError);
+        ws.off('unexpected-response', onUnexpected);
+        resolve(client);
+      };
+      const onError = (err: Error): void => {
+        ws.off('open', onOpen);
+        ws.off('unexpected-response', onUnexpected);
+        reject(err);
+      };
+      const onUnexpected = (
+        _req: unknown,
+        res: { statusCode?: number },
+      ): void => {
+        ws.off('open', onOpen);
+        ws.off('error', onError);
+        ws.terminate();
+        reject(new Error(`Unexpected HTTP status: ${res.statusCode ?? 0}`));
+      };
+      ws.once('open', onOpen);
+      ws.once('error', onError);
+      ws.once('unexpected-response', onUnexpected);
+    });
+  }
+
+  send(message: CompanionWireMessage): void {
+    this.ws.send(JSON.stringify(message));
+  }
+
+  clearQueue(): void {
+    this.queue.length = 0;
+  }
+
+  nextMessage<T extends CompanionWireMessage>(
+    predicate: (msg: CompanionWireMessage) => msg is T,
+    timeoutMs = 2_000,
+  ): Promise<T> {
+    const found = this.queue.find(predicate);
+    if (found !== undefined) {
+      this.queue.splice(this.queue.indexOf(found), 1);
+      return Promise.resolve(found);
+    }
+
+    return new Promise<T>((resolve, reject) => {
+      const timer = setTimeout(() => {
+        const idx = this.waiters.findIndex((w) => w.timer === timer);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(new Error(`Timed out waiting for WS message (${timeoutMs}ms)`));
+      }, timeoutMs);
+      this.waiters.push({
+        predicate,
+        resolve: (message) => {
+          if (predicate(message)) resolve(message);
+          else reject(new Error('Message did not match predicate'));
+        },
+        reject,
+        timer,
+      });
+    });
+  }
+
+  close(): Promise<void> {
+    for (const waiter of this.waiters.splice(0)) {
+      clearTimeout(waiter.timer);
+      waiter.reject(new Error('Client closed'));
+    }
+    if (
+      this.ws.readyState === WebSocket.CLOSED ||
+      this.ws.readyState === WebSocket.CLOSING
+    ) {
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      this.ws.once('close', () => resolve());
+      this.ws.close();
+    });
+  }
+}
+
+function expectUpgradeStatus(
+  url: string,
+  headers?: Record<string, string>,
+): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const ws = new WebSocket(url, headers ? { headers } : undefined);
+    ws.once('open', () => {
+      ws.terminate();
+      reject(new Error(`Expected HTTP rejection, but WS opened for ${url}`));
+    });
+    ws.once('unexpected-response', (_req, res) => {
+      const status = res.statusCode ?? 0;
+      ws.terminate();
+      resolve(status);
+    });
+    ws.once('error', (err) => {
+      reject(err);
+    });
+  });
+}
+
+function makeSnapshot(
+  tabId: number,
+  overrides: Partial<SessionSnapshotMessage> = {},
+): SessionSnapshotMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'session-snapshot',
+    tabId,
+    siteId: 'netflix',
+    title: `Show ${tabId}`,
+    episodeKey: `ep-${tabId}`,
+    generation: {
+      contentGeneration: 1,
+      selectionGeneration: 0,
+      clockGeneration: 0,
+    },
+    topLang: 'en',
+    bottomLang: 'zh-Hans',
+    lines: [
+      {
+        id: `line-${tabId}-0`,
+        startMs: 1_000,
+        endMs: 3_500,
+        topText: 'Hello world',
+        bottomText: '你好世界',
+        machineTranslated: false,
+      },
+      {
+        id: `line-${tabId}-1`,
+        startMs: 4_000,
+        endMs: 7_000,
+        topText: 'Second cue',
+        bottomText: '第二句台词',
+        machineTranslated: true,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeTick(
+  tabId: number,
+  overrides: Partial<PlaybackTickMessage> = {},
+): PlaybackTickMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'playback-tick',
+    tabId,
+    generation: {
+      contentGeneration: 1,
+      selectionGeneration: 0,
+      clockGeneration: 0,
+    },
+    timeMs: 1_500,
+    paused: false,
+    playbackRate: 1,
+    sentAtEpochMs: Date.now(),
+    ...overrides,
+  };
+}
+
+function percentile(values: readonly number[], p: number): number {
+  const sorted = [...values].sort((a, b) => a - b);
+  const index = Math.min(
+    sorted.length - 1,
+    Math.max(0, Math.ceil((p / 100) * sorted.length) - 1),
+  );
+  return sorted[index];
+}
+
+describe('CompanionHub and MCP App server', () => {
+  const hubs: CompanionHub[] = [];
+  const clients: TestWsClient[] = [];
+  const closers: Array<() => Promise<void>> = [];
+
+  async function startHub(
+    options: CompanionHubOptions = {},
+  ): Promise<{ hub: CompanionHub; port: number; wsBaseUrl: string }> {
+    const hub = new CompanionHub({
+      port: 0,
+      heartbeatIntervalMs: 0,
+      focusBrowserApp: async () => undefined,
+      ...options,
+    });
+    hubs.push(hub);
+    const addr = await hub.start();
+    return { hub, port: addr.port, wsBaseUrl: addr.wsBaseUrl };
+  }
+
+  async function openClient(
+    url: string,
+    headers?: Record<string, string>,
+  ): Promise<TestWsClient> {
+    const client = await TestWsClient.connect(url, headers);
+    clients.push(client);
+    return client;
+  }
+
+  afterEach(async () => {
+    for (const closer of closers.splice(0).reverse()) {
+      await closer().catch(() => undefined);
+    }
+    for (const client of clients.splice(0).reverse()) {
+      await client.close().catch(() => undefined);
+    }
+    for (const hub of hubs.splice(0).reverse()) {
+      await hub.stop().catch(() => undefined);
+    }
+  });
+
+  it('publishes a private session file and removes it on owned shutdown', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const dir = path.join(root, 'runtime');
+    const sessionFilePath = path.join(dir, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const { hub, port } = await startHub({ sessionFilePath, now: () => 12345 });
+    const { sessionToken, wsUrl } = hub.getBootstrapPayload();
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(sessionFilePath)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual({
+      version: 1, host: '127.0.0.1', port, pid: process.pid,
+      sessionToken, wsUrl, startedAtEpochMs: 12345,
+    });
+    await hub.stop();
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('resolves the default path without enabling discovery for ordinary Hub instances', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const env = { DUETSUB_SESSION_FILE: ` ${sessionFilePath} ` };
+    expect(resolveDefaultSessionFilePath(env, root)).toBe(sessionFilePath);
+    expect(resolveDefaultSessionFilePath({ DUETSUB_SESSION_FILE: ' ' }, root))
+      .toBe(path.join(root, '.cache', 'duetsub-companion', 'session.json'));
+    expect(resolveDefaultSessionFilePath({ DUETSUB_COMPANION_PORT: '48999' }, root)).toBeNull();
+    expect(resolveDefaultSessionFilePath({ VITEST: 'true' }, root)).toBeNull();
+    expect(
+      resolveDefaultSessionFilePath(
+        { DUETSUB_COMPANION_PORT: '48999', DUETSUB_SESSION_FILE: sessionFilePath },
+        root,
+      ),
+    ).toBe(sessionFilePath);
+    const { hub } = await startHub({ env });
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await hub.stop();
+  });
+
+  it('replaces the discovery inode on restart and preserves a newer owner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const older = await startHub({ sessionFilePath, now: () => 100 });
+    const oldInode = (await stat(sessionFilePath)).ino;
+    const newer = await startHub({ sessionFilePath, now: () => 200 });
+    const { sessionToken, wsUrl, port } = newer.hub.getBootstrapPayload();
+    expect((await stat(sessionFilePath)).ino).not.toBe(oldInode);
+    const expected = {
+      version: 1, host: '127.0.0.1', port, pid: process.pid,
+      sessionToken, wsUrl, startedAtEpochMs: 200,
+    };
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual(expected);
+    await older.hub.stop();
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual(expected);
+    await newer.hub.stop();
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('keeps the startup bind retry timer referenced and binds after the occupied port is released', async () => {
+    const occupied = await startHub();
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const startup = startHub({ port: occupied.port, bindRetries: 3, bindRetryDelayMs: 150 });
+      await vi.waitFor(() => {
+        expect(timeout.mock.calls.some((args) => args[1] === 150)).toBe(true);
+      });
+      const retryIndex = timeout.mock.calls.findIndex((args) => args[1] === 150);
+      const retryTimer = timeout.mock.results[retryIndex].value;
+      const referenced = retryTimer.hasRef();
+      await occupied.hub.stop();
+      const resumed = await startup;
+      expect(resumed.port).toBe(occupied.port);
+      expect(referenced).toBe(true);
+    } finally {
+      timeout.mockRestore();
+    }
+  });
+
+  it('V3: rejects 100% of invalid WS handshakes with HTTP 403 and accepts valid extension & pane credentials', async () => {
+    const { hub, port, wsBaseUrl } = await startHub();
+    const bootstrap = hub.getBootstrapPayload();
+    expect(bootstrap.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(bootstrap.wsUrl).toBe(`ws://127.0.0.1:${port}/ws?role=pane`);
+
+    const sameLengthWrongToken =
+      (bootstrap.sessionToken[0] === 'a' ? 'b' : 'a') +
+      bootstrap.sessionToken.slice(1);
+
+    const invalidCases: Array<{
+      label: string;
+      url: string;
+      headers?: Record<string, string>;
+    }> = [
+      {
+        label: 'evil web origin',
+        url: `${wsBaseUrl}?role=extension`,
+        headers: { Origin: 'https://evil.example' },
+      },
+      {
+        label: 'missing extension origin',
+        url: `${wsBaseUrl}?role=extension`,
+      },
+      {
+        label: 'unknown extension ID',
+        url: `${wsBaseUrl}?role=extension`,
+        headers: { Origin: 'chrome-extension://aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa' },
+      },
+      {
+        label: 'wrong pane token',
+        url: `${wsBaseUrl}?role=pane&token=wrong-token`,
+      },
+      {
+        label: 'same-length wrong pane token',
+        url: `${wsBaseUrl}?role=pane&token=${sameLengthWrongToken}`,
+      },
+      {
+        label: 'missing pane token',
+        url: `${wsBaseUrl}?role=pane`,
+      },
+      {
+        label: 'unknown role',
+        url: `${wsBaseUrl}?role=admin&token=${bootstrap.sessionToken}`,
+      },
+      {
+        label: 'missing role',
+        url: wsBaseUrl,
+      },
+      {
+        label: 'wrong path',
+        url: `ws://127.0.0.1:${port}/other?role=extension`,
+        headers: { Origin: VALID_EXTENSION_ORIGIN },
+      },
+    ];
+
+    const statuses = await Promise.all(
+      invalidCases.map((testCase) =>
+        expectUpgradeStatus(testCase.url, testCase.headers),
+      ),
+    );
+    expect(statuses).toEqual(invalidCases.map(() => 403));
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    const syncRequest = await ext.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'request-sync' }> =>
+        msg.type === 'request-sync',
+    );
+    expect(syncRequest).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'request-sync',
+    });
+
+    const pane = await openClient(
+      `${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`,
+    );
+    const initialTabList = await pane.nextMessage(
+      (msg): msg is TabListMessage => msg.type === 'tab-list',
+    );
+    expect(initialTabList.tabs).toEqual([]);
+    expect(initialTabList.activeTabId).toBeNull();
+    const diagnostics = hub.getDiagnostics();
+    expect(diagnostics).toEqual({
+      extensionConnections: 1,
+      paneConnections: 1,
+      trackedTabs: 0,
+      pendingCommands: 0,
+      rejectedUpgrades: invalidCases.length,
+      droppedStaleMessages: 0,
+      reapedZombieSockets: 0,
+      backpressureDroppedTicks: 0,
+      rateLimitedCommands: 0,
+    });
+    expect(Object.isFrozen(diagnostics)).toBe(true);
+    expect(JSON.stringify(diagnostics)).not.toContain(bootstrap.sessionToken);
+
+    ext.send(makeSnapshot(1));
+    await pane.nextMessage((msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot');
+    expect(hub.getDiagnostics().trackedTabs).toBe(1);
+    expect(diagnostics.trackedTabs).toBe(0);
+  });
+
+  it('V3 env allowlist: accepts extra extension IDs and origins from environment variables', async () => {
+    const devExtId = 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb';
+    const extraOrigin = 'chrome-extension://cccccccccccccccccccccccccccccccc';
+    const { wsBaseUrl } = await startHub({
+      env: {
+        DUETSUB_ALLOWED_EXTENSION_IDS: devExtId,
+        DUETSUB_ALLOWED_ORIGINS: extraOrigin,
+      },
+    });
+
+    const extById = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: `chrome-extension://${devExtId}`,
+    });
+    const sync1 = await extById.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'request-sync' }> =>
+        msg.type === 'request-sync',
+    );
+    expect(sync1.type).toBe('request-sync');
+
+    const extByOrigin = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: extraOrigin,
+    });
+    const sync2 = await extByOrigin.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'request-sync' }> =>
+        msg.type === 'request-sync',
+    );
+    expect(sync2.type).toBe('request-sync');
+  });
+
+  it('V5: completes 50 end-to-end playback commands with 100% ok and P95 RTT < 100ms', async () => {
+    const { hub, wsBaseUrl } = await startHub();
+    const bootstrap = hub.getBootstrapPayload();
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+
+    const pane = await openClient(
+      `${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`,
+    );
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    ext.send(makeSnapshot(101));
+    ext.send(makeTick(101, { timeMs: 1_200, paused: false }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 101,
+    );
+
+    let simulatedTimeMs = 1_200;
+    let simulatedPaused = false;
+    ext.ws.on('message', (data) => {
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
+      if (parsed?.type !== 'companion-command') return;
+      expect(parsed.targetTabId).toBe(101);
+      if (parsed.action === 'toggle-play') {
+        simulatedPaused = !simulatedPaused;
+      } else if (parsed.action === 'seek-relative') {
+        simulatedTimeMs = Math.max(0, simulatedTimeMs + parsed.deltaMs);
+      } else if (parsed.action === 'seek-to') {
+        simulatedTimeMs = parsed.timeMs;
+      }
+      ext.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: parsed.cmdId,
+        ok: true,
+        appliedTimeMs: simulatedTimeMs,
+        paused: simulatedPaused,
+        handledAtEpochMs: Date.now(),
+      });
+    });
+
+    const rtts: number[] = [];
+    let okCount = 0;
+
+    for (let i = 0; i < 50; i += 1) {
+      const cmdId = `cmd-${i}`;
+      const mod = i % 3;
+      const command: CompanionCommandMessage =
+        mod === 0
+          ? {
+              version: COMPANION_PROTOCOL_VERSION,
+              type: 'companion-command',
+              cmdId,
+              action: 'toggle-play',
+            }
+          : mod === 1
+            ? {
+                version: COMPANION_PROTOCOL_VERSION,
+                type: 'companion-command',
+                cmdId,
+                action: 'seek-relative',
+                deltaMs: 5_000,
+              }
+            : {
+                version: COMPANION_PROTOCOL_VERSION,
+                type: 'companion-command',
+                cmdId,
+                action: 'seek-to',
+                timeMs: i * 1_000,
+              };
+
+      const start = performance.now();
+      pane.send(command);
+      const ack = await pane.nextMessage(
+        (msg): msg is CommandAckMessage =>
+          msg.type === 'command-ack' && msg.cmdId === cmdId,
+      );
+      const elapsed = performance.now() - start;
+      rtts.push(elapsed);
+      if (ack.ok) okCount += 1;
+    }
+
+    const p95 = percentile(rtts, 95);
+    expect(okCount).toBe(50);
+    expect(p95).toBeLessThan(100);
+  });
+
+  it('handles command failures cleanly for disconnected extension, no active tab, and command timeout', async () => {
+    const { hub, wsBaseUrl } = await startHub({ commandTimeoutMs: 60 });
+    const bootstrap = hub.getBootstrapPayload();
+    const pane = await openClient(
+      `${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`,
+    );
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'cmd-no-ext',
+      action: 'toggle-play',
+    });
+    const noExtAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'cmd-no-ext',
+    );
+    expect(noExtAck.ok).toBe(false);
+    expect(noExtAck.error).toBe('extension-disconnected');
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'cmd-no-tab',
+      action: 'toggle-play',
+    });
+    const noTabAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'cmd-no-tab',
+    );
+    expect(noTabAck.ok).toBe(false);
+    expect(noTabAck.error).toBe('no-active-tab');
+
+    ext.send(makeSnapshot(5));
+    await pane.nextMessage(
+      (msg): msg is SessionSnapshotMessage =>
+        msg.type === 'session-snapshot' && msg.tabId === 5,
+    );
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'cmd-timeout',
+      action: 'toggle-play',
+    });
+    const timeoutAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'cmd-timeout',
+    );
+    expect(timeoutAck.ok).toBe(false);
+    expect(timeoutAck.error).toBe('command-timeout');
+
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: 'cmd-timeout',
+      ok: true,
+      handledAtEpochMs: Date.now(),
+    });
+    ext.send(makeTick(5, {
+      generation: {
+        contentGeneration: 0,
+        selectionGeneration: 0,
+        clockGeneration: 0,
+      },
+    }));
+    ext.send(makeTick(999));
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 42,
+    });
+    await ext.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'pong' }> =>
+        msg.type === 'pong' && msg.sentAtEpochMs === 42,
+    );
+    expect(hub.getDiagnostics()).toMatchObject({
+      trackedTabs: 1,
+      pendingCommands: 0,
+      droppedStaleMessages: 3,
+    });
+    expect(hub.getBootstrapPayload().activeTick).toBeNull();
+  });
+
+  it('V6: recovers after hub restart on the same port with rotated sessionToken in < 3000ms', async () => {
+    const first = await startHub();
+    const fixedPort = first.port;
+    const firstBootstrap = first.hub.getBootstrapPayload();
+
+    const ext1 = await openClient(`${first.wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext1.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+
+    const pane1 = await openClient(
+      `${firstBootstrap.wsUrl}&token=${firstBootstrap.sessionToken}`,
+    );
+    await pane1.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const snapshot = makeSnapshot(77, { title: 'Severance S02E01' });
+    const tick = makeTick(77, { timeMs: 4_500, paused: false });
+    ext1.send(snapshot);
+    ext1.send(tick);
+    await pane1.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 77,
+    );
+
+    const restartStartMs = performance.now();
+    await first.hub.stop();
+
+    const second = await startHub({ port: fixedPort, bindRetries: 5 });
+    expect(second.port).toBe(fixedPort);
+    const secondBootstrap = second.hub.getBootstrapPayload();
+    expect(secondBootstrap.sessionToken).not.toBe(firstBootstrap.sessionToken);
+    expect(secondBootstrap.sessionToken).toMatch(/^[0-9a-f]{64}$/);
+
+    const staleTokenStatus = await expectUpgradeStatus(
+      `${secondBootstrap.wsUrl}&token=${firstBootstrap.sessionToken}`,
+    );
+    expect(staleTokenStatus).toBe(403);
+
+    const ext2 = await openClient(`${second.wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    const requestSync = await ext2.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'request-sync' }> =>
+        msg.type === 'request-sync',
+    );
+    expect(requestSync.type).toBe('request-sync');
+    ext2.send(snapshot);
+    ext2.send(tick);
+
+    const pane2 = await openClient(
+      `${secondBootstrap.wsUrl}&token=${secondBootstrap.sessionToken}`,
+    );
+    const replayedSnapshot = await pane2.nextMessage(
+      (msg): msg is SessionSnapshotMessage =>
+        msg.type === 'session-snapshot' && msg.tabId === 77,
+    );
+    const replayedTick = await pane2.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 77,
+    );
+    const recoveryMs = performance.now() - restartStartMs;
+
+    expect(replayedSnapshot.title).toBe('Severance S02E01');
+    expect(replayedTick.timeMs).toBe(4_500);
+    expect(recoveryMs).toBeLessThan(3_000);
+  });
+
+  it('handles pin-tab locally, switches active snapshot, and focuses the owning extension peer', async () => {
+    const focusSpy = vi.fn(async (_request?: BrowserFocusRequest) => undefined);
+    const { hub, port, wsBaseUrl } = await startHub({ focusBrowserApp: focusSpy });
+    const bootstrap = hub.getBootstrapPayload();
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+
+    const pane = await openClient(
+      `${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`,
+    );
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const extReceivedCommands: CompanionCommandMessage[] = [];
+    ext.ws.on('message', (data) => {
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
+      if (parsed?.type !== 'companion-command') return;
+      extReceivedCommands.push(parsed);
+      if (parsed.action === 'focus-tab') {
+        ext.send({
+          version: COMPANION_PROTOCOL_VERSION,
+          type: 'command-ack',
+          cmdId: parsed.cmdId,
+          ok: true,
+          browserHint: 'tabbit',
+          handledAtEpochMs: Date.now(),
+        });
+      }
+    });
+
+    ext.send(makeSnapshot(10, { siteId: 'netflix', title: 'Netflix Ep' }));
+    ext.send(makeTick(10, { timeMs: 2_000, paused: false }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 10,
+    );
+
+    ext.send(makeSnapshot(20, { siteId: 'youtube', title: 'YouTube Talk' }));
+    ext.send(makeTick(20, { timeMs: 3_000, paused: false }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 20,
+    );
+
+    pane.clearQueue();
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pin-10',
+      action: 'pin-tab',
+      tabId: 10,
+    });
+    const pinnedTabList = await pane.nextMessage(
+      (msg): msg is TabListMessage =>
+        msg.type === 'tab-list' && msg.pinnedTabId === 10,
+    );
+    expect(pinnedTabList.activeTabId).toBe(10);
+
+    const switchedSnapshot = await pane.nextMessage(
+      (msg): msg is SessionSnapshotMessage =>
+        msg.type === 'session-snapshot' && msg.tabId === 10,
+    );
+    expect(switchedSnapshot.title).toBe('Netflix Ep');
+
+    const switchedTick = await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 10,
+    );
+    expect(switchedTick.timeMs).toBe(2_000);
+
+    const pinAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'pin-10',
+    );
+    expect(pinAck.ok).toBe(true);
+    expect(extReceivedCommands).toHaveLength(0);
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pin-missing',
+      action: 'pin-tab',
+      tabId: 999,
+    });
+    const unknownPinAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'pin-missing',
+    );
+    expect(unknownPinAck.ok).toBe(false);
+    expect(unknownPinAck.error).toBe('unknown-tab');
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'focus-10',
+      action: 'focus-tab',
+      tabId: 10,
+    });
+    const focusAck = await pane.nextMessage(
+      (msg): msg is CommandAckMessage =>
+        msg.type === 'command-ack' && msg.cmdId === 'focus-10',
+    );
+    expect(focusAck.ok).toBe(true);
+    expect(focusAck.browserHint).toBe('tabbit');
+    expect(extReceivedCommands).toHaveLength(1);
+    expect(extReceivedCommands[0]).toMatchObject({
+      cmdId: 'focus-10',
+      action: 'focus-tab',
+      targetTabId: 10,
+    });
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+    expect(ext.peerPort).toEqual(expect.any(Number));
+    expect(focusSpy).toHaveBeenCalledWith({
+      browserHint: 'tabbit',
+      peerPort: ext.peerPort,
+      hubPort: port,
+    });
+
+    pane.clearQueue();
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'tab-closed',
+      tabId: 10,
+    });
+    const afterCloseList = await pane.nextMessage(
+      (msg): msg is TabListMessage =>
+        msg.type === 'tab-list' &&
+        msg.tabs.length === 1 &&
+        msg.tabs[0].tabId === 20,
+    );
+    expect(afterCloseList.activeTabId).toBe(20);
+    expect(afterCloseList.pinnedTabId).toBeNull();
+
+    const fallbackSnapshot = await pane.nextMessage(
+      (msg): msg is SessionSnapshotMessage =>
+        msg.type === 'session-snapshot' && msg.tabId === 20,
+    );
+    expect(fallbackSnapshot.title).toBe('YouTube Talk');
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 9999,
+    });
+    const panePong = await pane.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'pong' }> =>
+        msg.type === 'pong',
+    );
+    expect(panePong.sentAtEpochMs).toBe(9999);
+  });
+
+  it.each([new Error('OS focus unavailable'), 'OS focus unavailable'])(
+    'reports an OS focus failure to the pane (%s)',
+    async (error) => {
+      const focusBrowserApp = vi.fn(async () => { throw error; });
+      const { hub, wsBaseUrl } = await startHub({
+        focusBrowserApp,
+        now: () => 1234,
+      });
+      const bootstrap = hub.getBootstrapPayload();
+      const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+        Origin: VALID_EXTENSION_ORIGIN,
+      });
+      const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+      ext.send(makeSnapshot(10));
+      await pane.nextMessage(
+        (msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot',
+      );
+      pane.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'companion-command',
+        cmdId: 'focus-failure',
+        action: 'focus-tab',
+        tabId: 10,
+      });
+      const command = await ext.nextMessage(
+        (msg): msg is CompanionCommandMessage => msg.type === 'companion-command',
+      );
+      ext.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: true,
+        handledAtEpochMs: 1000,
+        browserHint: 'chrome',
+      });
+      expect(await pane.nextMessage(
+        (msg): msg is CommandAckMessage => msg.type === 'command-ack',
+      )).toEqual({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: false,
+        handledAtEpochMs: 1234,
+        error: 'browser-focus-failed: OS focus unavailable',
+      });
+      expect(hub.getDiagnostics().pendingCommands).toBe(0);
+    },
+  );
+
+  it('exposes MCP App tools, aux_pane metadata, dynamic CSP connectDomains, and confines bootstrap details to the app-only tool', async () => {
+    const { hub, port, wsBaseUrl } = await startHub();
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    ext.send(makeSnapshot(33, { title: 'Andor S02E03' }));
+    ext.send(makeTick(33, { timeMs: 6_200, paused: false }));
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 1234,
+    });
+    const pong = await ext.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'pong' }> =>
+        msg.type === 'pong',
+    );
+    expect(pong.sentAtEpochMs).toBe(1234);
+
+    const paneHtml = '<!doctype html><html><body><div id="app"></div></body></html>';
+    const mcpServer = createCompanionMcpServer({
+      hub,
+      loadPaneHtml: async () => paneHtml,
+    });
+    const mcpClient = new Client({
+      name: 'duetsub-test-client',
+      version: '0.0.1',
+    });
+    const [clientTransport, serverTransport] =
+      InMemoryTransport.createLinkedPair();
+
+    closers.push(async () => {
+      await mcpClient.close();
+      await mcpServer.close();
+    });
+
+    await mcpServer.connect(serverTransport);
+    await mcpClient.connect(clientTransport);
+
+    const { tools } = await mcpClient.listTools();
+    const openTool = tools.find((tool) => tool.name === 'open_duetsub_pane');
+    expect(openTool).toBeDefined();
+    expect(openTool?._meta).toMatchObject({
+      ui: { resourceUri: PANE_RESOURCE_URI },
+      'com.google.antigravity/ui': {
+        entrypoints: [{ type: 'aux_pane', title: 'DuetSub' }],
+      },
+    });
+
+    const bootstrapTool = tools.find(
+      (tool) => tool.name === 'duetsub_bootstrap',
+    );
+    expect(bootstrapTool).toBeDefined();
+    expect(bootstrapTool?._meta).toMatchObject({
+      ui: { visibility: ['app'] },
+    });
+
+    const { resources } = await mcpClient.listResources();
+    const paneResource = resources.find((r) => r.uri === PANE_RESOURCE_URI);
+    expect(paneResource?.mimeType).toBe('text/html;profile=mcp-app');
+
+    const resource = await mcpClient.readResource({ uri: PANE_RESOURCE_URI });
+    expect(resource.contents).toHaveLength(1);
+    const contentItem = resource.contents[0];
+    expect(contentItem.mimeType).toBe('text/html;profile=mcp-app');
+    expect('text' in contentItem ? contentItem.text : '').toBe(paneHtml);
+    expect(contentItem._meta).toMatchObject({
+      ui: {
+        prefersBorder: false,
+        csp: {
+          connectDomains: [
+            `ws://127.0.0.1:${port}`,
+            `http://127.0.0.1:${port}`,
+          ],
+        },
+      },
+    });
+
+    const openResult = await mcpClient.callTool({
+      name: 'open_duetsub_pane',
+      arguments: {},
+    });
+    const sessionToken = hub.getBootstrapPayload().sessionToken;
+    expect(sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(Object.keys(openResult.structuredContent ?? {}).sort()).toEqual([
+      'activeTabId', 'port', 'tabCount',
+    ]);
+    expect(openResult.structuredContent).toEqual({ port, tabCount: 1, activeTabId: 33 });
+    expect(JSON.stringify(openResult.structuredContent).includes(sessionToken)).toBe(false);
+
+    const openContentText = JSON.stringify(openResult.content);
+    expect(openContentText).toContain('Andor S02E03');
+    expect(openContentText.includes(sessionToken)).toBe(false);
+    expect(openContentText).not.toContain('Hello world');
+
+    const bootstrapResult = await mcpClient.callTool({
+      name: 'duetsub_bootstrap',
+      arguments: {},
+    });
+    expect(bootstrapResult.structuredContent).toEqual(hub.getBootstrapPayload());
+    expect(parsePaneBootstrapPayload(openResult.structuredContent)).toBeUndefined();
+    expect(parsePaneBootstrapPayload(bootstrapResult.structuredContent)).toEqual(hub.getBootstrapPayload());
+    expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
+  });
+});
+
+describe('macOS browser focus', () => {
+  const chromeApp = '/Applications/Google Chrome.app';
+  const tabbitApp = '/Applications/Tabbit Browser.app';
+
+  it.each([
+    [`${chromeApp}/Contents/Frameworks/Google Chrome Framework.framework/Versions/158.0.8127.37/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)`, chromeApp],
+    [`${tabbitApp}/Contents/Frameworks/Tabbit Framework.framework/Helpers/Tabbit Helper.app/Contents/MacOS/Tabbit Helper`, tabbitApp],
+    [`${tabbitApp}/Contents/MacOS/Tabbit Browser`, tabbitApp],
+    ['/usr/bin/node', null],
+    ['/opt/browser.app-support/bin/browser', null],
+  ])('extracts the outer app from %s', (executablePath, expected) => {
+    expect(extractOutermostAppBundlePath(executablePath)).toBe(expected);
+  });
+
+  it('matches the exact peer-to-hub endpoint and skips self and malformed PIDs', () => {
+    const output = [
+      'p101', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p102', 'n127.0.0.1:9000->127.0.0.1:40001',
+      'p103', 'n127.0.0.1:40001->127.0.0.1:9001',
+      'p104', 'n127.0.0.1:400010->127.0.0.1:9000',
+      'p105bad', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p106', 'n127.0.0.1:40001->127.0.0.1:90000',
+      'p107', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p108', 'n127.0.0.1:40001->127.0.0.1:9000',
+    ].join('\n');
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBe(107);
+  });
+
+  it('matches IPv6 loopback peer endpoints', () => {
+    const output = 'p201\nn[::1]:40001->[::1]:9000\n';
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBe(201);
+  });
+
+  it.each([
+    '',
+    'n127.0.0.1:40001->127.0.0.1:9000',
+    'p101\nn127.0.0.1:40001->127.0.0.1:9000',
+    'p202\nn127.0.0.1:40001',
+    'p203\nn192.168.1.2:40001->127.0.0.1:9000',
+    'p204\nn127.0.0.1:40002->127.0.0.1:9000',
+  ])('returns null when no eligible peer PID exists (%s)', (output) => {
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBeNull();
+  });
+
+  it('uses the explicit override before resolving a peer or probing installed apps', async () => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const existsSync = vi.fn(() => false);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: { DUETSUB_BROWSER_APP: ' Arc ' },
+      existsSync,
+      runFocus,
+      resolvePeerApp,
+    });
+    await focus({ browserHint: 'tabbit', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([['Arc']]);
+    expect(resolvePeerApp).not.toHaveBeenCalled();
+    expect(existsSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['chrome', tabbitApp],
+    ['tabbit', chromeApp],
+  ])('focuses the peer app even when the hint is %s', async (browserHint, appPath) => {
+    const resolvePeerApp = vi.fn(async () => appPath);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ browserHint, peerPort: 40001, hubPort: 9000 });
+    expect(resolvePeerApp).toHaveBeenCalledExactlyOnceWith(40001, 9000);
+    expect(runFocus.mock.calls).toEqual([[appPath]]);
+  });
+
+  it.each([
+    [undefined, 'Google Chrome'],
+    ['unknown', 'Google Chrome'],
+    [' CHROME ', 'Google Chrome'],
+    [' TaBbIt ', 'Tabbit Browser'],
+  ])('prioritizes the installed fallback for hint %s when the peer is unavailable', async (browserHint, expected) => {
+    const resolvePeerApp = vi.fn(async () => null);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ browserHint, peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([[expected]]);
+  });
+
+  it('skips an uninstalled hinted browser and an unavailable resolved app', async () => {
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: {},
+      existsSync: (path) => path === chromeApp,
+      runFocus,
+      resolvePeerApp: async () => tabbitApp,
+    });
+    await focus({ browserHint: 'tabbit', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([['Google Chrome']]);
+  });
+
+  it('tries the next installed fallback if Chrome activation fails', async () => {
+    const runFocus = vi.fn(async (app: string) => {
+      if (app === 'Google Chrome') throw new Error('Chrome activation failed');
+    });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus,
+    });
+    await focus();
+    expect(runFocus.mock.calls).toEqual([['Google Chrome'], ['Tabbit Browser']]);
+  });
+
+  it.each([true, false])('rejects when no installed browser can be focused (installed=%s)', async (installed) => {
+    const runFocus = vi.fn(async () => { throw new Error('Activation failed'); });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => installed, runFocus,
+    });
+    await expect(focus()).rejects.toThrow(/DUETSUB_BROWSER_APP/);
+    expect(runFocus.mock.calls).toEqual(
+      installed ? [['Google Chrome'], ['Tabbit Browser']] : [],
+    );
+  });
+
+  it.each([
+    ['Arc', 'Arc'],
+    [undefined, chromeApp],
+  ])('propagates authoritative focus errors without opening fallback apps (override=%s)', async (override, expected) => {
+    const runFocus = vi.fn(async () => { throw new Error('Activation failed'); });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: { DUETSUB_BROWSER_APP: override },
+      existsSync: () => true,
+      runFocus,
+      resolvePeerApp: async () => chromeApp,
+    });
+    await expect(focus({ peerPort: 40001, hubPort: 9000 })).rejects.toThrow('Activation failed');
+    expect(runFocus.mock.calls).toEqual([[expected]]);
+  });
+
+  it.each([
+    [undefined, 9000],
+    [0, 9000],
+    [40001, 65536],
+    [40001.5, 9000],
+  ])('skips peer lookup for invalid ports (%s, %s)', async (peerPort, hubPort) => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ peerPort, hubPort });
+    expect(resolvePeerApp).not.toHaveBeenCalled();
+    expect(runFocus.mock.calls).toEqual([['Google Chrome']]);
+  });
+
+  it('does not focus or resolve peer apps on non-macOS platforms', async () => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'linux',
+      env: { DUETSUB_BROWSER_APP: 'Google Chrome' },
+      existsSync: () => true,
+      runFocus,
+      resolvePeerApp,
+    });
+    await focus({ browserHint: 'chrome', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus).not.toHaveBeenCalled();
+    expect(resolvePeerApp).not.toHaveBeenCalled();
+  });
+});

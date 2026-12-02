@@ -3,6 +3,8 @@ node_modules/
 dist/
 .output/
 .wxt/
+/macos-overlay/.build/
+/macos-overlay/.swiftpm/
 
 # The Immersive Translate CRX is a proprietary local research sample.
 research/proprietary/*

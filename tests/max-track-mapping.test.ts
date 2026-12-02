@@ -224,6 +224,30 @@ describe('mapMaxTrackResources', () => {
     );
   });
 
+  it.each([undefined, 'https://akm.asia.prd.media.max.com/title/primary.mpd'])(
+    'uses the fallback track catalog for the observed fallback manifest when the primary URL is %s',
+    (primaryUrl) => {
+      const fallback = JSON.parse(SYNTHETIC_PLAYBACK_INFO);
+      fallback.manifest.url = 'https://akm.asia.prd.media.max.com/title/fallback.mpd';
+      const playbackInfoRaw = JSON.stringify({
+        manifest: { url: primaryUrl, format: 'dash' },
+        videos: [{ textTracks: [] }],
+        fallback,
+      });
+
+      const tracks = mapMaxTrackResources({
+        tracks: [ENGLISH, TRADITIONAL_CHINESE],
+        playbackInfoRaw,
+        manifestUrl: 'https://edge.asia.prd.media.max.com/title/fallback.mpd',
+        manifestRaw: SYNTHETIC_MPD,
+        parser: new DOMParser(),
+      });
+      expect(Object.keys(tracks)).toEqual([ENGLISH.id, TRADITIONAL_CHINESE.id]);
+      expect(tracks[ENGLISH.id].segments[0].url)
+        .toBe('https://edge.asia.prd.media.max.com/title/t/en/1.vtt');
+    },
+  );
+
   it('maps the same path across current Max h264 CDN edges', () => {
     const playbackInfoRaw = SYNTHETIC_PLAYBACK_INFO.replace(
       'https://media.example.invalid/title/dash.mpd?synthetic=1',

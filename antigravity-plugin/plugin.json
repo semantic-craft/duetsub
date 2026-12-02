@@ -1,0 +1,18 @@
+{
+  "name": "duetsub-companion",
+  "displayName": "DuetSub Companion",
+  "version": "0.2.2",
+  "description": "Sync live bilingual subtitles from DuetSub streaming tabs into an Antigravity side pane with click-to-seek and playback controls.",
+  "logo": "assets/logo.svg",
+  "suggestedPrompts": [
+    "打开 DuetSub 侧栏同步当前剧集双语字幕",
+    "Open the DuetSub Companion pane to follow live bilingual subtitles",
+    "在 DuetSub 侧栏查看当前播放双语字幕并跳转回看台词"
+  ],
+  "author": {
+    "name": "semantic-craft",
+    "url": "https://github.com/semantic-craft/duetsub"
+  },
+  "homepage": "https://github.com/semantic-craft/duetsub",
+  "repository": "https://github.com/semantic-craft/duetsub"
+}

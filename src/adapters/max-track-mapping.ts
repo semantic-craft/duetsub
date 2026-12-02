@@ -70,11 +70,10 @@ export function mapMaxTrackResources(
 export function mapMaxTrackResourceSelection(
   input: MaxTrackMappingInput,
 ): MaxTrackMappingResult {
-  const playback = parsePlaybackInfo(input.playbackInfoRaw);
-  if (
-    playback === undefined ||
-    !sameMaxManifestUrl(playback.manifestUrl, input.manifestUrl)
-  ) {
+  const playback = parsePlaybackInfo(input.playbackInfoRaw).find(
+    ({ manifestUrl }) => sameMaxManifestUrl(manifestUrl, input.manifestUrl),
+  );
+  if (playback === undefined) {
     return { metadataComplete: false, resources: {} };
   }
 
@@ -122,13 +121,20 @@ interface PlaybackInfo {
   readonly textTracks: readonly PlaybackTextTrack[];
 }
 
-function parsePlaybackInfo(raw: string): PlaybackInfo | undefined {
+function parsePlaybackInfo(raw: string): PlaybackInfo[] {
   let value: unknown;
   try {
     value = JSON.parse(raw);
   } catch {
-    return undefined;
+    return [];
   }
+  if (!isRecord(value)) return [];
+  return [value, value.fallback]
+    .map(parsePlaybackVariant)
+    .filter((variant) => variant !== undefined);
+}
+
+function parsePlaybackVariant(value: unknown): PlaybackInfo | undefined {
   if (!isRecord(value) || !isRecord(value.manifest)) return undefined;
   const manifestUrl = value.manifest.url;
   if (typeof manifestUrl !== 'string' || !isHttpsUrl(manifestUrl)) {
@@ -153,10 +159,10 @@ function parsePlaybackInfo(raw: string): PlaybackInfo | undefined {
   return { manifestUrl, textTracks };
 }
 
-export function readMaxPlaybackManifestUrl(
+export function readMaxPlaybackManifestUrls(
   raw: string,
-): string | undefined {
-  return parsePlaybackInfo(raw)?.manifestUrl;
+): string[] {
+  return parsePlaybackInfo(raw).map(({ manifestUrl }) => manifestUrl);
 }
 
 function parsePlaybackTextTrack(

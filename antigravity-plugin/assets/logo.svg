@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128" viewBox="0 0 128 128" fill="none">
+  <defs>
+    <linearGradient id="duetsub-card" x1="16" y1="12" x2="112" y2="116" gradientUnits="userSpaceOnUse">
+      <stop offset="0%" stop-color="#1e293b"/>
+      <stop offset="100%" stop-color="#0f172a"/>
+    </linearGradient>
+    <filter id="glow-white" x="16" y="42" width="96" height="32" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="0" stdDeviation="3.5" flood-color="#f8fafc" flood-opacity="0.45"/>
+    </filter>
+    <filter id="glow-amber" x="24" y="68" width="80" height="32" filterUnits="userSpaceOnUse" color-interpolation-filters="sRGB">
+      <feDropShadow dx="0" dy="0" stdDeviation="4" flood-color="#ffc24b" flood-opacity="0.55"/>
+    </filter>
+  </defs>
+  <rect x="13" y="13" width="102" height="102" rx="24" fill="url(#duetsub-card)" stroke="#64748b" stroke-opacity="0.55" stroke-width="2.5"/>
+  <rect x="27" y="29" width="74" height="22" rx="6" fill="#334155" fill-opacity="0.48"/>
+  <path d="M60 35.5L70 40L60 44.5V35.5Z" fill="#cbd5e1" fill-opacity="0.88"/>
+  <g filter="url(#glow-white)">
+    <rect x="27" y="61" width="74" height="11" rx="5.5" fill="#f8fafc"/>
+  </g>
+  <g filter="url(#glow-amber)">
+    <rect x="35" y="80" width="58" height="11" rx="5.5" fill="#ffc24b"/>
+  </g>
+</svg>
