@@ -89,6 +89,7 @@ private final class ToolbarPillButton: NSButton {
     enum Style { case plain, playback, locked }
 
     private let horizontalPadding: CGFloat
+    private let minimumWidth: CGFloat
     private let labelFont: NSFont
     private let iconWidth: CGFloat = 13
     private let iconSpacing: CGFloat = 4
@@ -101,8 +102,9 @@ private final class ToolbarPillButton: NSButton {
         }
     }
 
-    init(padding: CGFloat = 8, monospaced: Bool = false) {
+    init(padding: CGFloat = 8, monospaced: Bool = false, minWidth: CGFloat = 0) {
         horizontalPadding = padding
+        minimumWidth = minWidth
         labelFont = monospaced ? .monospacedSystemFont(ofSize: 11.5, weight: .medium) : .systemFont(ofSize: 11.5, weight: .medium)
         super.init(frame: .zero)
         isBordered = false
@@ -135,7 +137,7 @@ private final class ToolbarPillButton: NSButton {
     override var intrinsicContentSize: NSSize {
         let textWidth = (title as NSString).size(withAttributes: [.font: labelFont]).width
         let leading = symbol == nil ? 0 : iconWidth + iconSpacing
-        return NSSize(width: ceil(textWidth) + leading + 2 * horizontalPadding, height: 24)
+        return NSSize(width: max(minimumWidth, ceil(textWidth) + leading + 2 * horizontalPadding), height: 24)
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -157,7 +159,10 @@ private final class ToolbarPillButton: NSButton {
         NSBezierPath.fill(bounds)
 
         let color = isEnabled ? foreground : foreground.withAlphaComponent(0.42)
-        var x = horizontalPadding
+        let text = NSAttributedString(string: title, attributes: [.font: labelFont, .foregroundColor: color])
+        let leading = symbol == nil ? 0 : iconWidth + iconSpacing
+        let contentWidth = leading + text.size().width
+        var x = max(horizontalPadding, floor((bounds.width - contentWidth) / 2))
         if let symbol {
             let icon = symbol.withSymbolConfiguration(.init(paletteColors: [color])) ?? symbol
             let rect = NSRect(x: x + (iconWidth - icon.size.width) / 2, y: (bounds.height - icon.size.height) / 2,
@@ -165,7 +170,6 @@ private final class ToolbarPillButton: NSButton {
             icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
             x += iconWidth + iconSpacing
         }
-        let text = NSAttributedString(string: title, attributes: [.font: labelFont, .foregroundColor: color])
         text.draw(at: NSPoint(x: x, y: (bounds.height - text.size().height) / 2))
     }
 }
@@ -192,10 +196,10 @@ final class SubtitlePanel: NSPanel {
     private let tallyDot = NSView()
     private let separators = (0..<3).map { _ in NSView() }
     private let seekButton = ToolbarPillButton(monospaced: true)
-    private let playButton = ToolbarPillButton(padding: 10)
-    private let modeButton = ToolbarPillButton()
+    private let playButton = ToolbarPillButton(padding: 10, minWidth: 62)
+    private let modeButton = ToolbarPillButton(minWidth: 52)
     private let focusButton = ToolbarPillButton()
-    private let lockButton = ToolbarPillButton()
+    private let lockButton = ToolbarPillButton(minWidth: 78)
     private let alwaysShowControls: Bool
     private let plateWidth: CGFloat
 
@@ -208,6 +212,7 @@ final class SubtitlePanel: NSPanel {
     private var presentation: Presentation?
     private var hovered = false
     private var toolbarShown = false
+    private var hoveredPlateHeightFloor: CGFloat = 0
     private var hoverExitTimer: Timer?
     private weak var hoveredButton: ToolbarPillButton?
 
@@ -367,7 +372,19 @@ final class SubtitlePanel: NSPanel {
             y += height
         }
 
-        plate.place(in: NSRect(x: Self.sidePadding, y: bottomPadding, width: plateWidth, height: y + 17))
+        let contentHeight = y + 17
+        let plateHeight = toolbarShown ? max(contentHeight, hoveredPlateHeightFloor) : contentHeight
+        if toolbarShown {
+            hoveredPlateHeightFloor = plateHeight
+        }
+        let extraY = floor((plateHeight - contentHeight) / 2)
+        if extraY > 0 {
+            for (label, _) in labels where !label.isHidden {
+                label.frame.origin.y += extraY
+            }
+        }
+
+        plate.place(in: NSRect(x: Self.sidePadding, y: bottomPadding, width: plateWidth, height: plateHeight))
         progressTrack.frame = CGRect(x: 24, y: 0, width: plateWidth - 48, height: 2)
         let height = plate.frame.maxY + toolbarGap + toolbarHeight + topPadding
         if frame.height != height {
@@ -416,7 +433,7 @@ final class SubtitlePanel: NSPanel {
             (separators[2], NSSize(width: 1, height: 14), 6),
             (lockButton, lockButton.intrinsicContentSize, 6)
         ]
-        var x = tally.frame.maxX + 6
+        var x = tallyDot.frame.maxX + 5 + max(50, ceil(tally.frame.width)) + 6
         for (item, size, spacing) in items {
             x += spacing
             item.frame = NSRect(x: x, y: (toolbarHeight - size.height) / 2, width: size.width, height: size.height)
@@ -478,6 +495,15 @@ final class SubtitlePanel: NSPanel {
         let show = !ignoresMouseEvents && (alwaysShowControls || hovered)
         guard toolbarShown != show || immediate else { return }
         toolbarShown = show
+        if show {
+            hoveredPlateHeightFloor = max(hoveredPlateHeightFloor, plate.frame.height)
+        } else if hoveredPlateHeightFloor > 0 {
+            hoveredPlateHeightFloor = 0
+            if let presentation {
+                layoutCaptions(presentation.captions)
+                updateToolbar(presentation)
+            }
+        }
         microToolbar.isHidden = !show
         if immediate || !show {
             microToolbar.alphaValue = show ? 1 : 0

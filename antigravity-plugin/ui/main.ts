@@ -51,7 +51,7 @@ declare global {
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
-const PROGRAMMATIC_SCROLL_WINDOW_MS = 450;
+const PROGRAMMATIC_SCROLL_WINDOW_MS = 900;
 const SEEK_FEEDBACK_DURATION_MS = 320;
 const TOAST_AUTO_HIDE_MS = 2_600;
 const LYRICS_PANEL_ID = 'lyrics-panel';
@@ -276,6 +276,13 @@ class DuetSubPaneController {
         if (performance.now() > this.programmaticScrollUntilPerfMs) {
           this.engageManualScroll();
         }
+      },
+      { passive: true },
+    );
+    lyricsStage.addEventListener(
+      'scrollend',
+      () => {
+        this.programmaticScrollUntilPerfMs = 0;
       },
       { passive: true },
     );
