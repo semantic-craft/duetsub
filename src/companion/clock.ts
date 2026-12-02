@@ -56,6 +56,10 @@ export function reconcileClockTick(
     return previous;
   }
 
+  if (tick.paused) {
+    return createSnappedClock(tick, targetTimeMs, nowPerfMs);
+  }
+
   return {
     tabId: tick.tabId,
     generation: tick.generation,

@@ -74,12 +74,24 @@ export function pairBilingualTimeline(
     );
   }
 
-  const bestBottomForTop = top.map((topCue) =>
-    findBestMatch(topCue, bottom),
-  );
-  const bestTopForBottom = bottom.map((bottomCue) =>
-    findBestMatch(bottomCue, top),
-  );
+  const [bestBottomForTop, bestTopForBottom] = matchTracks(top, bottom);
+  const eligibleTopsByBottom = new Map<number, number[]>();
+  for (let ti = 0; ti < top.length; ti += 1) {
+    const bi = bestBottomForTop[ti];
+    if (bi === -1) continue;
+    if (
+      overlapMs(top[ti], bottom[bi]) <
+      MANY_TO_ONE_MIN_COVERAGE * durationMs(top[ti])
+    ) {
+      continue;
+    }
+    const eligible = eligibleTopsByBottom.get(bi);
+    if (eligible === undefined) {
+      eligibleTopsByBottom.set(bi, [ti]);
+    } else {
+      eligible.push(ti);
+    }
+  }
 
   const claimedTop = new Array<boolean>(top.length).fill(false);
   const claimedBottom = new Array<boolean>(bottom.length).fill(false);
@@ -87,16 +99,8 @@ export function pairBilingualTimeline(
 
   for (let bi = 0; bi < bottom.length; bi += 1) {
     const bottomCue = bottom[bi];
-    const eligibleTops: number[] = [];
-    for (let ti = 0; ti < top.length; ti += 1) {
-      if (bestBottomForTop[ti] !== bi) continue;
-      const topCue = top[ti];
-      const ov = overlapMs(topCue, bottomCue);
-      if (ov >= MANY_TO_ONE_MIN_COVERAGE * durationMs(topCue)) {
-        eligibleTops.push(ti);
-      }
-    }
-
+    const eligibleTops = eligibleTopsByBottom.get(bi);
+    if (eligibleTops === undefined) continue;
     const chosenRun = pickBestManyToOneRun(eligibleTops, top, bottomCue);
     if (chosenRun === undefined) continue;
 
@@ -310,58 +314,116 @@ function overlapMs(left: NormalizedCue, right: NormalizedCue): number {
   return end > start ? end - start : 0;
 }
 
-function isMeaningfulOverlap(
-  left: NormalizedCue,
-  right: NormalizedCue,
-): boolean {
-  const ov = overlapMs(left, right);
-  if (ov <= 0) return false;
-  const threshold = Math.min(
-    MEANINGFUL_OVERLAP_CAP_MS,
-    MEANINGFUL_OVERLAP_RATIO * Math.min(durationMs(left), durationMs(right)),
-  );
-  return ov >= threshold;
+interface CandidateMatch {
+  readonly index: number;
+  readonly overlap: number;
+  readonly coverage: number;
+  readonly midpointDelta: number;
 }
 
-function findBestMatch(
-  source: NormalizedCue,
-  candidates: readonly NormalizedCue[],
-): number {
-  let bestIndex = -1;
-  let bestOverlap = 0;
-  let bestCandidateCoverage = 0;
-  let bestMidpointDelta = Number.POSITIVE_INFINITY;
+interface MatchWindow {
+  readonly cues: readonly NormalizedCue[];
+  readonly endOrder: readonly number[];
+  readonly active: Set<number>;
+  readonly best: (CandidateMatch | undefined)[];
+  nextStart: number;
+  nextEnd: number;
+}
 
-  const sourceDoubleMid = source.start + source.end;
+function createMatchWindow(cues: readonly NormalizedCue[]): MatchWindow {
+  return {
+    cues,
+    endOrder: cues
+      .map((_, index) => index)
+      .sort((left, right) => cues[left].end - cues[right].end),
+    active: new Set(),
+    best: new Array<CandidateMatch | undefined>(cues.length).fill(undefined),
+    nextStart: 0,
+    nextEnd: 0,
+  };
+}
 
-  for (let i = 0; i < candidates.length; i += 1) {
-    const candidate = candidates[i];
-    if (candidate.start >= source.end) break;
-    if (candidate.end <= source.start) continue;
-    if (!isMeaningfulOverlap(source, candidate)) continue;
+function expireWindow(window: MatchWindow, start: number): void {
+  while (window.nextEnd < window.endOrder.length) {
+    const index = window.endOrder[window.nextEnd];
+    if (window.cues[index].end > start) break;
+    window.active.delete(index);
+    window.nextEnd += 1;
+  }
+}
 
-    const ov = overlapMs(source, candidate);
-    const candidateCoverage = ov / durationMs(candidate);
-    const midpointDelta = Math.abs(
-      sourceDoubleMid - (candidate.start + candidate.end),
-    );
+function matchTracks(
+  top: readonly NormalizedCue[],
+  bottom: readonly NormalizedCue[],
+): [number[], number[]] {
+  const topWindow = createMatchWindow(top);
+  const bottomWindow = createMatchWindow(bottom);
 
-    if (
-      bestIndex === -1 ||
-      ov > bestOverlap ||
-      (ov === bestOverlap &&
-        (candidateCoverage > bestCandidateCoverage ||
-          (candidateCoverage === bestCandidateCoverage &&
-            midpointDelta < bestMidpointDelta)))
-    ) {
-      bestIndex = i;
-      bestOverlap = ov;
-      bestCandidateCoverage = candidateCoverage;
-      bestMidpointDelta = midpointDelta;
+  while (
+    topWindow.nextStart < top.length ||
+    bottomWindow.nextStart < bottom.length
+  ) {
+    const topCue = top[topWindow.nextStart];
+    const bottomCue = bottom[bottomWindow.nextStart];
+    const takeTop =
+      bottomCue === undefined ||
+      (topCue !== undefined && topCue.start <= bottomCue.start);
+    const source = takeTop ? topWindow : bottomWindow;
+    const other = takeTop ? bottomWindow : topWindow;
+    const si = source.nextStart;
+    const cue = source.cues[si];
+
+    expireWindow(other, cue.start);
+    for (const oi of other.active) {
+      const candidate = other.cues[oi];
+      const overlap = overlapMs(cue, candidate);
+      const threshold = Math.min(
+        MEANINGFUL_OVERLAP_CAP_MS,
+        MEANINGFUL_OVERLAP_RATIO * Math.min(durationMs(cue), durationMs(candidate)),
+      );
+      if (overlap <= 0 || overlap < threshold) continue;
+
+      recordMatch(source, si, candidate, oi, overlap);
+      recordMatch(other, oi, cue, si, overlap);
     }
+    source.active.add(si);
+    source.nextStart += 1;
   }
 
-  return bestIndex;
+  return [
+    topWindow.best.map((match) => match?.index ?? -1),
+    bottomWindow.best.map((match) => match?.index ?? -1),
+  ];
+}
+
+function recordMatch(
+  window: MatchWindow,
+  sourceIndex: number,
+  candidate: NormalizedCue,
+  candidateIndex: number,
+  overlap: number,
+): void {
+  const source = window.cues[sourceIndex];
+  const coverage = overlap / durationMs(candidate);
+  const midpointDelta = Math.abs(
+    (source.start + source.end) - (candidate.start + candidate.end),
+  );
+  const best = window.best[sourceIndex];
+
+  if (
+    best === undefined ||
+    overlap > best.overlap ||
+    (overlap === best.overlap &&
+      (coverage > best.coverage ||
+        (coverage === best.coverage && midpointDelta < best.midpointDelta)))
+  ) {
+    window.best[sourceIndex] = {
+      index: candidateIndex,
+      overlap,
+      coverage,
+      midpointDelta,
+    };
+  }
 }
 
 function pickBestManyToOneRun(
