@@ -196,6 +196,9 @@ export type ContentCommandAction =
   | { readonly action: 'seek-relative'; readonly deltaMs: number }
   | { readonly action: 'seek-to'; readonly timeMs: number };
 
+export const DISNEY_COMPANION_PLAYBACK_CHANNEL = 'duetsub-companion-disney';
+export const DISNEY_COMPANION_TIMEOUT_MS = 4_000;
+
 export type ContentCommandPortMessage =
   ContentCommandAction & CommandEpisodeExpectation & {
     readonly version: typeof COMPANION_PROTOCOL_VERSION;

@@ -104,48 +104,59 @@ function runVitestFile(relativePath) {
 }
 
 async function startBundledMcpServer(port) {
+  const sessionDir = await mkdtemp(path.join(tmpdir(), 'duetsub-verify-session-'));
+  const sessionFile = path.join(sessionDir, 'session.json');
   const transport = new StdioClientTransport({
     command: process.execPath,
     args: [serverBundle],
     env: {
       ...process.env,
       DUETSUB_COMPANION_PORT: String(port),
+      DUETSUB_SESSION_FILE: sessionFile,
     },
     stderr: 'pipe',
   });
   const client = new Client({ name: 'duetsub-v1-v6-verifier', version: '1.0.0' });
-  await client.connect(transport);
-  const openResult = await client.callTool({
-    name: 'open_duetsub_pane',
-    arguments: {},
-  });
-  const bootstrapResult = await client.callTool({
-    name: 'duetsub_bootstrap',
-    arguments: {},
-  });
-  const bootstrap = bootstrapResult.structuredContent;
-  const summary = openResult.structuredContent;
-  const openPayload = JSON.stringify(openResult);
-  if (
-    openResult.isError ||
-    bootstrapResult.isError ||
-    !bootstrap ||
-    typeof bootstrap.sessionToken !== 'string' ||
-    !summary ||
-    Object.keys(summary).sort().join(',') !== 'activeTabId,port,tabCount' ||
-    openPayload.includes(bootstrap.sessionToken)
-  ) {
-    await client.close();
-    throw new Error('open_duetsub_pane bootstrap contract violated');
-  }
-  return {
-    client,
-    transport,
-    bootstrap,
-    close: async () => {
+  const close = async () => {
+    try {
       await client.close();
-    },
+    } finally {
+      await rm(sessionDir, { recursive: true, force: true });
+    }
   };
+  try {
+    await client.connect(transport);
+    const openResult = await client.callTool({
+      name: 'open_duetsub_pane',
+      arguments: {},
+    });
+    const bootstrapResult = await client.callTool({
+      name: 'duetsub_bootstrap',
+      arguments: {},
+    });
+    const bootstrap = bootstrapResult.structuredContent;
+    const summary = openResult.structuredContent;
+    const openPayload = JSON.stringify(openResult);
+    if (
+      openResult.isError ||
+      bootstrapResult.isError ||
+      !bootstrap ||
+      typeof bootstrap.sessionToken !== 'string' ||
+      !summary ||
+      Object.keys(summary).sort().join(',') !== 'activeTabId,port,tabCount' ||
+      openPayload.includes(bootstrap.sessionToken)
+    ) {
+      throw new Error('open_duetsub_pane bootstrap contract violated');
+    }
+    const session = JSON.parse(await readFile(sessionFile, 'utf8'));
+    if (session.port !== port || session.sessionToken !== bootstrap.sessionToken) {
+      throw new Error('Verifier must publish its own discovery session');
+    }
+    return { client, transport, bootstrap, close };
+  } catch (error) {
+    await close();
+    throw error;
+  }
 }
 
 function expectUpgradeRejected403(url, headers = {}) {

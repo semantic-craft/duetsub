@@ -613,7 +613,7 @@ describe('DuetSub Companion live-loopback E2E', () => {
     const video = new FakeVideoElement(20, 400, false);
     const contentBridge = new CompanionContentBridge(
       {
-        siteId: 'disneyplus',
+        siteId: 'max',
         getVideo: () => video,
         getPlaybackTimeMs: () => video.currentTime * 1_000,
         getGeneration: () => ({
@@ -630,9 +630,9 @@ describe('DuetSub Companion live-loopback E2E', () => {
 
     contentBridge.syncSnapshot({
       enabled: true,
-      siteId: 'disneyplus',
-      title: 'Andor',
-      episodeKey: '/play/andor-01',
+      siteId: 'max',
+      title: 'Recovery Show',
+      episodeKey: 'recovery-episode',
       generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
       topLang: 'en',
       bottomLang: 'zh-Hant',
@@ -684,7 +684,7 @@ describe('DuetSub Companion live-loopback E2E', () => {
       () => {
         expect(paneStatus).toBe('connected');
         expect(snapshotsReceived).toBeGreaterThan(countBeforeRestart);
-        expect(latestSnapshot?.title).toBe('Andor');
+        expect(latestSnapshot?.title).toBe('Recovery Show');
         expect(latestTick?.tabId).toBe(303);
       },
       { timeout: 3_000 },

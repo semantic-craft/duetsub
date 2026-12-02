@@ -37,6 +37,7 @@ import {
   handleNetflixCompanionSeek,
   startNetflixMainHook,
 } from '../src/main/netflix-hook';
+import { startDisneyMainHook } from '../src/main/disney-hook';
 
 class FakePortPair {
   readonly content: CompanionContentPortLike;
@@ -840,6 +841,100 @@ describe('CompanionContentBridge', () => {
         error: change === 'newer seek' ? 'superseded' : 'stale-episode',
       });
     }
+    bridge.destroy();
+  });
+
+  it('controls Disney+ in program time and acknowledges the native player state', async () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 41, 100);
+    const video = new FakeVideo();
+    video.currentTime = 20;
+    video.duration = 120;
+    const info = { playheadPositionMs: 250_000, seekableStartMs: 0, seekableEndMs: 500_000 };
+    const playbackStatus = { paused: true, playing: false };
+    const mediaPlayer = {
+      timeline: { info },
+      playbackStatus,
+      seek: vi.fn((timeMs: number) => {
+        playbackStatus.paused = false;
+        queueMicrotask(() => {
+          info.playheadPositionMs = timeMs;
+          playbackStatus.paused = true;
+        });
+      }),
+      play: vi.fn(async () => {
+        playbackStatus.playing = true;
+        playbackStatus.paused = false;
+        video.paused = false;
+      }),
+      pause: vi.fn(async () => {
+        playbackStatus.playing = false;
+        playbackStatus.paused = true;
+        video.paused = true;
+      }),
+    };
+    const listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const location = {
+      origin: 'https://www.disneyplus.com',
+      href: 'https://www.disneyplus.com/play/12345678-1234-1234-1234-123456789abc',
+    };
+    const win: CompanionWindowLike = {
+      location,
+      postMessage(data, origin) {
+        queueMicrotask(() => {
+          for (const fn of listeners) {
+            fn({ source: win, origin, data } as unknown as MessageEvent<unknown>);
+          }
+        });
+      },
+      addEventListener: (_type, fn) => { listeners.add(fn); },
+      removeEventListener: (_type, fn) => { listeners.delete(fn); },
+    };
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', {
+      querySelector: (selector: string) => selector === 'disney-web-player' ? { mediaPlayer } : null,
+    });
+    vi.stubGlobal('XMLHttpRequest', class { open() {} send() {} });
+    startDisneyMainHook();
+    const bridge = new CompanionContentBridge({
+      siteId: 'disneyplus',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => info.playheadPositionMs,
+      getGeneration: () => ({ contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 }),
+    }, { connectPort: () => pair.content, window: win });
+
+    const base = { version: 1, type: 'content-command' };
+    pair.background.postMessage({ ...base, cmdId: 'rewind', action: 'seek-relative', deltaMs: -5_000 });
+    await vi.waitFor(() => expect(pair.contentSent[0]).toMatchObject({
+      cmdId: 'rewind', ok: true, appliedTimeMs: 245_000, paused: true,
+    }));
+    expect(mediaPlayer.seek).toHaveBeenLastCalledWith(245_000);
+    expect(video.currentTime).toBe(20);
+
+    pair.background.postMessage({ ...base, cmdId: 'jump', action: 'seek-to', timeMs: 310_000 });
+    await vi.waitFor(() => expect(pair.contentSent[2]).toMatchObject({
+      cmdId: 'jump', ok: true, appliedTimeMs: 310_000, paused: true,
+    }));
+    expect(mediaPlayer.seek).toHaveBeenLastCalledWith(310_000);
+    expect(video.currentTime).toBe(20);
+
+    pair.background.postMessage({ ...base, cmdId: 'play', action: 'toggle-play' });
+    await vi.waitFor(() => expect(pair.contentSent[4]).toMatchObject({
+      cmdId: 'play', ok: true, paused: false,
+    }));
+    expect(mediaPlayer.play).toHaveBeenCalledOnce();
+    pair.background.postMessage({ ...base, cmdId: 'pause', action: 'toggle-play' });
+    await vi.waitFor(() => expect(pair.contentSent[6]).toMatchObject({
+      cmdId: 'pause', ok: true, paused: true,
+    }));
+    expect(mediaPlayer.pause).toHaveBeenCalledOnce();
+    expect(video.playCalls + video.pauseCalls).toBe(0);
+
+    vi.stubGlobal('document', { querySelector: () => null });
+    pair.background.postMessage({ ...base, cmdId: 'missing', action: 'seek-to', timeMs: 10_000 });
+    await vi.waitFor(() => expect(pair.contentSent[8]).toMatchObject({
+      cmdId: 'missing', ok: false, error: 'disney-playback-unconfirmed',
+    }));
+    expect(video.currentTime).toBe(20);
     bridge.destroy();
   });
 

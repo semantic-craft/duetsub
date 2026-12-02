@@ -1,7 +1,10 @@
+import { readDisneyContentIdentity } from '../adapters/disney-location';
 import { youtubeVideoIdFromUrl } from '../adapters/youtube-url';
 import {
   COMPANION_PORT_NAME,
   COMPANION_PROTOCOL_VERSION,
+  DISNEY_COMPANION_PLAYBACK_CHANNEL,
+  DISNEY_COMPANION_TIMEOUT_MS,
   compareCompanionGeneration,
   parseCompanionPortMessage,
   toCompanionGeneration,
@@ -59,7 +62,7 @@ export interface CompanionPictureInPictureDocument {
 }
 
 export interface CompanionWindowLike {
-  readonly location: { readonly origin: string };
+  readonly location: { readonly origin: string; readonly href?: string };
   postMessage(message: unknown, targetOrigin: string): void;
   addEventListener(
     type: 'message',
@@ -415,9 +418,14 @@ export class CompanionContentBridge {
     };
 
     let appliedTimeMs: number | undefined;
+    let appliedPaused: boolean | undefined;
     let error: string | undefined;
     try {
-      if (command.action === 'toggle-play') {
+      if (this.#driver.siteId === 'disneyplus') {
+        const result = await requestDisneyPlayback(command, episodeKey, this.#win);
+        appliedTimeMs = result.appliedTimeMs;
+        appliedPaused = result.paused;
+      } else if (command.action === 'toggle-play') {
         if (video.paused) {
           await video.play();
         } else {
@@ -459,7 +467,7 @@ export class CompanionContentBridge {
       cmdId: command.cmdId,
       ok: error === undefined,
       appliedTimeMs: timeMs,
-      paused: video.paused,
+      paused: appliedPaused ?? video.paused,
       handledAtEpochMs: normalizeNonNegativeMs(this.#now()),
       ...(error === undefined ? {} : { error }),
     };
@@ -468,7 +476,7 @@ export class CompanionContentBridge {
       {
         generation: this.#driver.getGeneration(),
         timeMs,
-        paused: this.#driver.getPaused?.() ?? video.paused,
+        paused: appliedPaused ?? this.#driver.getPaused?.() ?? video.paused,
         playbackRate: video.playbackRate,
       },
       true,
@@ -508,6 +516,51 @@ export class CompanionContentBridge {
       video.currentTime = targetMs / 1_000;
     }
   }
+}
+
+function requestDisneyPlayback(
+  command: ContentCommandPortMessage,
+  episodeKey: string | undefined,
+  win: CompanionWindowLike | undefined = typeof window === 'undefined' ? undefined : window,
+): Promise<ContentCommandAckPortMessage> {
+  const contentIdentity = readDisneyContentIdentity(win?.location.href ?? '');
+  if (win === undefined || contentIdentity === undefined) {
+    return Promise.reject(new Error('disney-player-unavailable'));
+  }
+  if (episodeKey !== undefined && episodeKey !== contentIdentity) {
+    return Promise.reject(new Error('stale-episode'));
+  }
+  const requestId = crypto.randomUUID();
+  const origin = win.location.origin;
+  return new Promise((resolve, reject) => {
+    const finish = (result?: ContentCommandAckPortMessage): void => {
+      clearTimeout(timer);
+      win.removeEventListener('message', onMessage);
+      if (result?.ok && result.appliedTimeMs !== undefined && result.paused !== undefined) {
+        resolve(result);
+      } else {
+        reject(new Error(result?.error ?? 'disney-playback-unconfirmed'));
+      }
+    };
+    const onMessage = (event: MessageEvent<unknown>): void => {
+      if (event.source !== win || event.origin !== origin || !isRecord(event.data) ||
+          event.data.channel !== DISNEY_COMPANION_PLAYBACK_CHANNEL ||
+          event.data.contentIdentity !== contentIdentity) return;
+      const result = parseCompanionPortMessage(event.data.payload);
+      if (result?.type === 'content-command-ack' && result.cmdId === requestId) finish(result);
+    };
+    const timer = setTimeout(finish, DISNEY_COMPANION_TIMEOUT_MS);
+    win.addEventListener('message', onMessage);
+    try {
+      win.postMessage({
+        channel: DISNEY_COMPANION_PLAYBACK_CHANNEL,
+        contentIdentity,
+        payload: { ...command, cmdId: requestId },
+      }, origin);
+    } catch {
+      finish();
+    }
+  });
 }
 
 export async function toggleNativePictureInPicture(
