@@ -26,11 +26,13 @@ import {
   toggleNativePictureInPicture,
   type CompanionContentPortLike,
   type CompanionPlaybackDriver,
+  type CompanionSnapshotSyncInput,
   type CompanionVideoLike,
   type CompanionWindowLike,
 } from '../src/content/companion-bridge';
 import { createToggleView } from '../src/content/toggle-view';
 import { translate } from '../src/i18n';
+import type { SiteAdapter } from '../src/core/contracts';
 import {
   handleNetflixCompanionSeek,
   startNetflixMainHook,
@@ -395,6 +397,68 @@ describe('CompanionContentBridge', () => {
     bridge.destroy();
   });
 
+  it('freezes companion ticks during a Max ad while the video is still playing', async () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 12, 100);
+    const video = Object.assign(new EventTarget(), new FakeVideo(), { paused: false });
+    const player = new EventTarget();
+    const win = Object.assign(new EventTarget(), {
+      location: { href: 'https://play.hbomax.com/video/watch/episode' },
+      setInterval: globalThis.setInterval,
+      clearInterval: globalThis.clearInterval,
+    });
+    let onAdState: (active: boolean, programClockContinuous: boolean) => void = () => {};
+    const adapter: SiteAdapter = {
+      id: 'max',
+      start() {},
+      onTracks() {},
+      onCues() {},
+      onReset() {},
+      fetchTrack: async () => [],
+      onAdState: (cb) => { onAdState = cb; },
+    };
+    vi.doMock('../src/content/site-ui', () => ({
+      findSiteUiTarget: () => ({ video, player, nativeCaptionSelector: '.captions' }),
+    }));
+    vi.doMock('../src/content/overlay-view', () => ({
+      createOverlayView: () => ({ render() {}, destroy() {} }),
+    }));
+    vi.doMock('../src/content/toggle-view', () => ({
+      createToggleView: () => ({ render() {}, destroy() {} }),
+    }));
+    vi.stubGlobal('window', win);
+    vi.stubGlobal('document', { title: 'Episode | Max', documentElement: {} });
+    vi.stubGlobal('getComputedStyle', () => ({ position: 'relative' }));
+    vi.stubGlobal('MutationObserver', class {
+      observe() {}
+      disconnect() {}
+    });
+    vi.stubGlobal('chrome', {
+      runtime: { connect: () => pair.content },
+      storage: {
+        local: { get: async () => ({}) },
+        onChanged: { addListener() {}, removeListener() {} },
+      },
+    });
+    try {
+      const { startDuetSubContent } = await import('../src/content/controller');
+      startDuetSubContent('max', adapter);
+      expect(pair.contentSent.at(-1)).toMatchObject({ type: 'content-tick', paused: false });
+      onAdState(true, false);
+      expect(pair.contentSent.at(-1)).toMatchObject({ type: 'content-tick', paused: true });
+      pair.background.postMessage({
+        version: 1, type: 'content-command', action: 'seek-to', cmdId: 'seek-during-ad', timeMs: 12_000,
+      });
+      await vi.waitFor(() => expect(pair.contentSent.at(-1)).toMatchObject({
+        type: 'content-tick', paused: true, timeMs: 12_000,
+      }));
+    } finally {
+      win.dispatchEvent(new Event('pagehide'));
+      vi.doUnmock('../src/content/site-ui');
+      vi.doUnmock('../src/content/overlay-view');
+      vi.doUnmock('../src/content/toggle-view');
+    }
+  });
+
   it('throttles playing ticks to 1000ms while emitting state transitions and forced ticks immediately', () => {
     let now = 10_000;
     const pair = new FakePortPair(COMPANION_PORT_NAME, 12, 100);
@@ -641,6 +705,144 @@ describe('CompanionContentBridge', () => {
     bridge.destroy();
   });
 
+  it('rejects commands for an outdated episode or content generation before playback changes', async () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 31, 100);
+    const video = new FakeVideo();
+    let generation = { contentGeneration: 2, selectionGeneration: 0, clockGeneration: 1 };
+    const bridge = new CompanionContentBridge({
+      siteId: 'youtube',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => video.currentTime * 1_000,
+      getGeneration: () => generation,
+    }, { connectPort: () => pair.content });
+    bridge.syncSnapshot({
+      enabled: true, siteId: 'youtube', title: 'Episode 2', episodeKey: 'ep-2',
+      generation, topLang: 'en', bottomLang: 'zh-Hant', topCues: [], bottomCues: [],
+      topMachineTranslated: false, bottomMachineTranslated: false,
+    });
+    const command = { version: 1, type: 'content-command', action: 'seek-to', timeMs: 25_000 };
+    pair.background.postMessage({
+      ...command, cmdId: 'old-key', expectedEpisodeKey: 'ep-1', expectedContentGeneration: 2,
+    });
+    pair.background.postMessage({
+      ...command, cmdId: 'old-generation', expectedEpisodeKey: 'ep-2', expectedContentGeneration: 1,
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toContainEqual(expect.objectContaining({
+        cmdId: 'old-key', ok: false, error: 'stale-episode',
+      }));
+      expect(pair.contentSent).toContainEqual(expect.objectContaining({
+        cmdId: 'old-generation', ok: false, error: 'stale-episode',
+      }));
+    });
+    expect(video.currentTime).toBe(10);
+    expect(pair.contentSent).toHaveLength(3);
+
+    pair.background.postMessage({
+      ...command, cmdId: 'current', expectedEpisodeKey: 'ep-2', expectedContentGeneration: 2,
+    });
+    await vi.waitFor(() => expect(pair.contentSent.at(-1)).toMatchObject({
+      type: 'content-tick', timeMs: 25_000,
+    }));
+    expect(video.currentTime).toBe(25);
+    expect(pair.contentSent.at(-2)).toMatchObject({ cmdId: 'current', ok: true });
+
+    generation = { ...generation, contentGeneration: 3 };
+    pair.background.postMessage({
+      ...command, cmdId: 'unrefreshed-key', timeMs: 50_000, expectedEpisodeKey: 'ep-2',
+    });
+    expect(pair.contentSent.at(-1)).toMatchObject({
+      cmdId: 'unrefreshed-key', ok: false, error: 'stale-episode',
+    });
+    expect(video.currentTime).toBe(25);
+    bridge.destroy();
+  });
+
+  it.each(['episode', 'snapshot', 'video'])('discards async play completion after a %s change', async (change) => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 31, 100);
+    let video = new FakeVideo();
+    const played = Promise.withResolvers<void>();
+    vi.spyOn(video, 'play').mockReturnValue(played.promise);
+    let generation = { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 };
+    const snapshot: CompanionSnapshotSyncInput = {
+      enabled: true, siteId: 'youtube', title: 'Episode 1', episodeKey: 'ep-1',
+      generation, topLang: 'en', bottomLang: 'zh-Hant', topCues: [], bottomCues: [],
+      topMachineTranslated: false, bottomMachineTranslated: false,
+    };
+    const bridge = new CompanionContentBridge({
+      siteId: 'youtube',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => video.currentTime * 1_000,
+      getGeneration: () => generation,
+    }, { connectPort: () => pair.content });
+    bridge.syncSnapshot(snapshot);
+    pair.background.postMessage({
+      version: 1, type: 'content-command', cmdId: 'delayed-play', action: 'toggle-play',
+      expectedEpisodeKey: 'ep-1', expectedContentGeneration: 1,
+    });
+    if (change === 'episode') {
+      generation = { ...generation, contentGeneration: 2 };
+      bridge.syncSnapshot({ ...snapshot, episodeKey: 'ep-2', generation });
+    } else if (change === 'snapshot') {
+      bridge.syncSnapshot({
+        ...snapshot,
+        generation: { ...generation, contentGeneration: 2 },
+      });
+    } else {
+      video = new FakeVideo();
+    }
+    played.resolve();
+    await vi.waitFor(() => expect(pair.contentSent.at(-1)).toMatchObject({
+      cmdId: 'delayed-play', ok: false, error: 'stale-episode',
+    }));
+    expect(pair.contentSent.map((message) => parseCompanionPortMessage(message)?.type))
+      .not.toContain('content-tick');
+    bridge.destroy();
+  });
+
+  it.each(['newer seek', 'episode change', 'destroy'])('discards delayed Netflix seek fallback after %s', async (change) => {
+    vi.useFakeTimers();
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 41, 100);
+    const video = new FakeVideo();
+    const fakeWin = createFakeWindow();
+    let generation = { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 };
+    const bridge = new CompanionContentBridge({
+      siteId: 'netflix',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => video.currentTime * 1_000,
+      getGeneration: () => generation,
+    }, { connectPort: () => pair.content, window: fakeWin.win, netflixSeekTimeoutMs: 100 });
+    const base = { version: 1, type: 'content-command', action: 'seek-to' };
+    pair.background.postMessage({ ...base, cmdId: 'old-seek', timeMs: 20_000 });
+    if (change === 'newer seek') {
+      await vi.advanceTimersByTimeAsync(10);
+      pair.background.postMessage({ ...base, cmdId: 'new-seek', timeMs: 40_000 });
+      const request = fakeWin.posted[1].data;
+      if (typeof request !== 'object' || request === null || !('requestId' in request)) {
+        throw new Error('Missing seek request');
+      }
+      fakeWin.dispatchFromSelf({
+        channel: NETFLIX_COMPANION_SEEK_CHANNEL, version: 1, type: 'seek-ack',
+        requestId: request.requestId, handled: false,
+      });
+      await vi.advanceTimersByTimeAsync(0);
+      expect(video.currentTime).toBe(40);
+    } else if (change === 'episode change') {
+      generation = { ...generation, contentGeneration: 2 };
+    } else {
+      bridge.destroy();
+    }
+    await vi.advanceTimersByTimeAsync(100);
+    expect(video.currentTime).toBe(change === 'newer seek' ? 40 : 10);
+    if (change !== 'destroy') {
+      expect(pair.contentSent.at(-1)).toMatchObject({
+        cmdId: 'old-seek', ok: false,
+        error: change === 'newer seek' ? 'superseded' : 'stale-episode',
+      });
+    }
+    bridge.destroy();
+  });
+
   it('uses Netflix Cadmium seek first and falls back to video.currentTime when unhandled', async () => {
     const pair = new FakePortPair(COMPANION_PORT_NAME, 41, 100);
     const video = new FakeVideo();
@@ -810,15 +1012,16 @@ describe('PiP, metadata, and Netflix Cadmium helpers', () => {
 
   it('seeks via Netflix Cadmium API when available and round-trips through startNetflixMainHook', async () => {
     const seek = vi.fn();
+    const previewSeek = vi.fn();
     const netflixRoot = {
       appContext: {
         state: {
           playerApp: {
             getAPI: () => ({
               videoPlayer: {
-                getAllPlayerSessionIds: () => ['watch-session-1'],
+                getAllPlayerSessionIds: () => ['preview-session-1', 'watch-session-1'],
                 getVideoPlayerBySessionId: (id: string) =>
-                  id === 'watch-session-1' ? { seek } : undefined,
+                  id === 'watch-session-1' ? { seek } : { seek: previewSeek },
               },
             }),
           },
@@ -828,6 +1031,7 @@ describe('PiP, metadata, and Netflix Cadmium helpers', () => {
 
     expect(handleNetflixCompanionSeek(12_345.6, netflixRoot)).toBe(true);
     expect(seek).toHaveBeenCalledWith(12_346);
+    expect(previewSeek).not.toHaveBeenCalled();
     expect(handleNetflixCompanionSeek(-100, netflixRoot)).toBe(false);
     expect(handleNetflixCompanionSeek(5_000, {})).toBe(false);
 
@@ -900,7 +1104,7 @@ describe('createCompanionBackgroundBridge', () => {
       tabs: {
         update: async (tabId, props) => {
           tabUpdates.push({ tabId, active: props.active });
-          return { windowId: tabId === 101 ? 7 : 9 };
+          return { windowId: tabId === 101 ? 8 : 9 };
         },
       },
       windows: {
@@ -1010,13 +1214,15 @@ describe('createCompanionBackgroundBridge', () => {
       });
     });
     expect(tabUpdates).toEqual([{ tabId: 101, active: true }]);
-    expect(windowUpdates).toEqual([{ windowId: 7, focused: true }]);
+    expect(windowUpdates).toEqual([{ windowId: 8, focused: true }]);
 
     sockets[0].emitServerMessage({
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'seek-2',
       targetTabId: 202,
+      expectedEpisodeKey: 'ep-2',
+      expectedContentGeneration: 2,
       action: 'seek-to',
       timeMs: 30_000,
     });
@@ -1025,6 +1231,8 @@ describe('createCompanionBackgroundBridge', () => {
         version: COMPANION_PROTOCOL_VERSION,
         type: 'content-command',
         cmdId: 'seek-2',
+        expectedEpisodeKey: 'ep-2',
+        expectedContentGeneration: 2,
         action: 'seek-to',
         timeMs: 30_000,
       },
@@ -1083,6 +1291,53 @@ describe('createCompanionBackgroundBridge', () => {
     await vi.advanceTimersByTimeAsync(20_000);
     expect(sockets).toHaveLength(1);
 
+    bridge.dispose();
+  });
+
+  it('keeps one managed WebSocket when an obsolete storage read finishes during a newer connection', async () => {
+    const listeners = new Set<(port: CompanionBackgroundPortLike) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const oldRead = Promise.withResolvers<Record<string, unknown>>();
+    const activeRead = Promise.withResolvers<Record<string, unknown>>();
+    const storageGet = vi.fn()
+      .mockReturnValueOnce(oldRead.promise)
+      .mockReturnValue(activeRead.promise);
+    const bridge = createCompanionBackgroundBridge({
+      onConnect: {
+        addListener: (cb) => listeners.add(cb),
+        removeListener: (cb) => listeners.delete(cb),
+      },
+      storage: { get: storageGet },
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    const tick = {
+      version: 1, type: 'content-tick', timeMs: 0, paused: false, playbackRate: 1,
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      sentAtEpochMs: 1_000,
+    };
+    const oldTab = new FakePortPair(COMPANION_PORT_NAME, 1, 1);
+    const newTab = new FakePortPair(COMPANION_PORT_NAME, 2, 1);
+    for (const listener of listeners) listener(oldTab.background);
+    oldTab.content.postMessage(tick);
+    oldTab.content.disconnect();
+    for (const listener of listeners) listener(newTab.background);
+    newTab.content.postMessage(tick);
+    oldRead.resolve({});
+    await Promise.resolve();
+    await Promise.resolve();
+    newTab.content.postMessage(tick);
+    activeRead.resolve({});
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(storageGet).toHaveBeenCalledTimes(2);
+    expect(sockets).toHaveLength(1);
+    newTab.content.disconnect();
+    expect(sockets.every((socket) => socket.readyState === 3)).toBe(true);
     bridge.dispose();
   });
 

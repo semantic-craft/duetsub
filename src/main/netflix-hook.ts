@@ -212,8 +212,12 @@ export function handleNetflixCompanionSeek(
     if (!Array.isArray(sessionIds)) return false;
 
     const targetMs = Math.round(timeMs);
-    for (const sessionId of sessionIds) {
-      if (typeof sessionId !== 'string' || sessionId.length === 0) continue;
+    const orderedSessionIds = sessionIds
+      .filter((id): id is string => typeof id === 'string' && id.length > 0)
+      .sort((left, right) =>
+        Number(right.startsWith('watch-')) - Number(left.startsWith('watch-')),
+      );
+    for (const sessionId of orderedSessionIds) {
       const player: unknown = Reflect.apply(
         videoPlayer.getVideoPlayerBySessionId,
         videoPlayer,

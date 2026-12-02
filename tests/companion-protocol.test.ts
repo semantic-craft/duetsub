@@ -119,6 +119,36 @@ describe('companion protocol constants and generation ordering', () => {
   });
 });
 
+describe('episode-bound companion commands', () => {
+  const parsers = [
+    { parse: parseCompanionWireMessage, type: 'companion-command' },
+    { parse: parseCompanionPortMessage, type: 'content-command' },
+  ];
+
+  it.each(parsers)('round-trips optional episode expectations for $type', ({ parse, type }) => {
+    const legacy = { version: 1, type, cmdId: 'command', action: 'toggle-play' };
+    expect(parse(legacy)).toEqual(legacy);
+    const bound = { ...legacy, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 0 };
+    expect(parse(bound)).toEqual(bound);
+    expect(parse({ ...legacy, expectedEpisodeKey: 'ep-2' })).toEqual({
+      ...legacy, expectedEpisodeKey: 'ep-2',
+    });
+    expect(parse({ ...legacy, expectedContentGeneration: 3 })).toEqual({
+      ...legacy, expectedContentGeneration: 3,
+    });
+  });
+
+  it.each(parsers)('rejects malformed episode expectations for $type', ({ parse, type }) => {
+    const base = { version: 1, type, cmdId: 'command', action: 'seek-to', timeMs: 2_000 };
+    for (const expectedEpisodeKey of [null, 3, {}, '']) {
+      expect(parse({ ...base, expectedEpisodeKey })).toBeUndefined();
+    }
+    for (const expectedContentGeneration of [null, '2', -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
+      expect(parse({ ...base, expectedContentGeneration })).toBeUndefined();
+    }
+  });
+});
+
 describe('parseCompanionWireMessage', () => {
   it('parses all nine wire message types and all five command actions', () => {
     const commands: CompanionCommandMessage[] = [

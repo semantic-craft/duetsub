@@ -16,6 +16,7 @@ import {
 import {
   isStaleGeneration,
   type CompanionCommandAction,
+  type CommandEpisodeExpectation,
   type PairedSubtitleLine,
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
@@ -874,8 +875,19 @@ class DuetSubPaneController {
   private async dispatchCommand(action: CompanionCommandAction): Promise<void> {
     const targetTabId =
       action.action === 'pin-tab' ? undefined : this.getActiveTargetTabId();
+    let expectation: CommandEpisodeExpectation = {};
+    if (action.action !== 'pin-tab' && action.action !== 'focus-tab') {
+      if (this.snapshot === null || this.snapshot.tabId !== targetTabId) {
+        this.showToast('正在等待当前剧集同步', 'info', false);
+        return;
+      }
+      expectation = {
+        expectedEpisodeKey: this.snapshot.episodeKey,
+        expectedContentGeneration: this.snapshot.generation.contentGeneration,
+      };
+    }
     try {
-      const { ack } = await this.wsClient.sendCommand(action, targetTabId);
+      const { ack } = await this.wsClient.sendCommand(action, targetTabId, expectation);
       if (!ack.ok) {
         this.showToast(ack.error ?? '控制指令未生效', 'error', false);
         return;

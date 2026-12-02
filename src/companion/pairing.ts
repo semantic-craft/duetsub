@@ -108,10 +108,9 @@ export function pairBilingualTimeline(
     claimedBottom[bi] = true;
 
     const firstTop = top[chosenRun[0]];
-    const lastTop = top[chosenRun[chosenRun.length - 1]];
     drafts.push({
       startMs: Math.min(firstTop.start, bottomCue.start),
-      endMs: Math.max(lastTop.end, bottomCue.end),
+      endMs: Math.max(bottomCue.end, ...chosenRun.map((ti) => top[ti].end)),
       topText: chosenRun.map((ti) => top[ti].text).join('\n'),
       bottomText: bottomCue.text,
     });

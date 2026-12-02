@@ -89,6 +89,16 @@ describe('pairBilingualTimeline', () => {
     ]);
   });
 
+  it('preserves the longest end time when merging nested top cues', () => {
+    const lines = pairBilingualTimeline(
+      [cue(0, 5_000, 'A'), cue(1_000, 2_000, 'B')],
+      [cue(0, 3_000, 'translation')],
+    );
+    expect(lines).toHaveLength(1);
+    expect(lines[0]).toMatchObject({ endMs: 5_000, topText: 'A\nB' });
+    expect(locateLyricsCursor(lines, 4_000).activeIndex).toBe(0);
+  });
+
   it('merges 2 to 4 consecutive top cues for many-to-1 bottom coverage without over-merging', () => {
     const topThree = [
       cue(0, 1_500, 'Part one'),

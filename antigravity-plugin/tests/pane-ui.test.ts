@@ -428,6 +428,7 @@ describe('CompanionPaneWsClient', () => {
     const commandPromise = client.sendCommand(
       { action: 'seek-to', timeMs: 1_000 },
       101,
+      { expectedEpisodeKey: 'episode-101', expectedContentGeneration: 2 },
     );
     expect(sockets[0].sentFrames).toHaveLength(2);
     const sentCommand = parseCompanionWireMessage(
@@ -439,6 +440,8 @@ describe('CompanionPaneWsClient', () => {
     }
     expect(sentCommand.action).toBe('seek-to');
     expect(sentCommand.targetTabId).toBe(101);
+    expect(sentCommand.expectedEpisodeKey).toBe('episode-101');
+    expect(sentCommand.expectedContentGeneration).toBe(2);
 
     clockNow += 37;
     const ackFrame: CommandAckMessage = {

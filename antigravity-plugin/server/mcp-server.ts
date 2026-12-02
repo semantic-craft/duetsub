@@ -116,7 +116,11 @@ export function createCompanionMcpServer(
             text: formatBootstrapStatusText(payload),
           },
         ],
-        structuredContent: toStructuredBootstrap(payload),
+        structuredContent: {
+          port: payload.port,
+          tabCount: payload.tabList.tabs.length,
+          activeTabId: payload.tabList.activeTabId,
+        },
       };
     },
   );

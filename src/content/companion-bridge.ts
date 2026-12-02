@@ -97,6 +97,7 @@ export interface CompanionPlaybackDriver {
   getVideo(): CompanionVideoLike;
   getPlaybackTimeMs(): number;
   getGeneration(): PlaybackGeneration;
+  getPaused?(): boolean;
   seekToMs?(timeMs: number): Promise<void> | void;
 }
 
@@ -132,6 +133,7 @@ export class CompanionContentBridge {
   #reconnectAttempt = 0;
   #reconnectTimer: ReturnType<typeof setTimeout> | undefined;
   #destroyed = false;
+  #seekSequence = 0;
 
   #cachedPairing: CachedPairingInput | undefined;
   #lastSnapshot: ContentSnapshotPortMessage | undefined;
@@ -371,18 +373,56 @@ export class CompanionContentBridge {
   async #handleCommand(command: ContentCommandPortMessage): Promise<void> {
     if (this.#destroyed) return;
     const video = this.#driver.getVideo();
+    const episodeKey = this.#lastSnapshot?.episodeKey;
+    const snapshotContentGeneration = this.#lastSnapshot?.generation.contentGeneration;
+    const contentGeneration = this.#driver.getGeneration().contentGeneration;
+    const hasExpectation =
+      command.expectedEpisodeKey !== undefined ||
+      command.expectedContentGeneration !== undefined;
 
+    if (
+      (command.expectedEpisodeKey !== undefined &&
+        command.expectedEpisodeKey !== episodeKey) ||
+      (command.expectedContentGeneration !== undefined &&
+        command.expectedContentGeneration !== contentGeneration) ||
+      (hasExpectation &&
+        snapshotContentGeneration !== undefined &&
+        snapshotContentGeneration !== contentGeneration)
+    ) {
+      this.#rejectCommand(command.cmdId, 'stale-episode');
+      return;
+    }
+
+    const seekSequence =
+      command.action === 'toggle-play' ? undefined : ++this.#seekSequence;
+    const getInvalidation = (): 'superseded' | 'stale-episode' | undefined => {
+      if (
+        seekSequence !== undefined &&
+        (this.#destroyed || seekSequence !== this.#seekSequence)
+      ) {
+        return 'superseded';
+      }
+      if (
+        this.#destroyed ||
+        this.#driver.getVideo() !== video ||
+        this.#driver.getGeneration().contentGeneration !== contentGeneration ||
+        this.#lastSnapshot?.episodeKey !== episodeKey ||
+        this.#lastSnapshot?.generation.contentGeneration !== snapshotContentGeneration
+      ) {
+        return 'stale-episode';
+      }
+      return undefined;
+    };
+
+    let appliedTimeMs: number | undefined;
+    let error: string | undefined;
     try {
-      let appliedTimeMs: number;
       if (command.action === 'toggle-play') {
         if (video.paused) {
           await video.play();
         } else {
           video.pause();
         }
-        appliedTimeMs = normalizeNonNegativeMs(
-          this.#driver.getPlaybackTimeMs(),
-        );
       } else {
         const currentMs = normalizeNonNegativeMs(
           this.#driver.getPlaybackTimeMs(),
@@ -392,59 +432,66 @@ export class CompanionContentBridge {
             ? currentMs + command.deltaMs
             : command.timeMs;
         const targetMs = clampSeekTargetMs(rawTargetMs, video.duration);
-        await this.#seekToMs(video, targetMs);
+        await this.#seekToMs(
+          video,
+          targetMs,
+          () => getInvalidation() === undefined,
+        );
         appliedTimeMs = targetMs;
       }
-
-      if (this.#destroyed) return;
-      const ack: ContentCommandAckPortMessage = {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command-ack',
-        cmdId: command.cmdId,
-        ok: true,
-        appliedTimeMs,
-        paused: video.paused,
-        handledAtEpochMs: normalizeNonNegativeMs(this.#now()),
-      };
-      this.#post(ack);
-      this.syncTick(
-        {
-          generation: this.#driver.getGeneration(),
-          timeMs: appliedTimeMs,
-          paused: video.paused,
-          playbackRate: video.playbackRate,
-        },
-        true,
-      );
-    } catch (error) {
-      if (this.#destroyed) return;
-      const currentTimeMs = normalizeNonNegativeMs(
-        this.#driver.getPlaybackTimeMs(),
-      );
-      const ack: ContentCommandAckPortMessage = {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        appliedTimeMs: currentTimeMs,
-        paused: video.paused,
-        handledAtEpochMs: normalizeNonNegativeMs(this.#now()),
-        error: error instanceof Error ? error.message : String(error),
-      };
-      this.#post(ack);
-      this.syncTick(
-        {
-          generation: this.#driver.getGeneration(),
-          timeMs: currentTimeMs,
-          paused: video.paused,
-          playbackRate: video.playbackRate,
-        },
-        true,
-      );
+    } catch (cause) {
+      error = cause instanceof Error ? cause.message : String(cause);
     }
+
+    const invalidation = getInvalidation();
+    if (invalidation !== undefined) {
+      this.#rejectCommand(command.cmdId, invalidation);
+      return;
+    }
+
+    const timeMs =
+      error === undefined && appliedTimeMs !== undefined
+        ? appliedTimeMs
+        : normalizeNonNegativeMs(this.#driver.getPlaybackTimeMs());
+    const ack: ContentCommandAckPortMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command-ack',
+      cmdId: command.cmdId,
+      ok: error === undefined,
+      appliedTimeMs: timeMs,
+      paused: video.paused,
+      handledAtEpochMs: normalizeNonNegativeMs(this.#now()),
+      ...(error === undefined ? {} : { error }),
+    };
+    this.#post(ack);
+    this.syncTick(
+      {
+        generation: this.#driver.getGeneration(),
+        timeMs,
+        paused: this.#driver.getPaused?.() ?? video.paused,
+        playbackRate: video.playbackRate,
+      },
+      true,
+    );
   }
 
-  async #seekToMs(video: CompanionVideoLike, targetMs: number): Promise<void> {
+  #rejectCommand(cmdId: string, error: string): void {
+    const ack: ContentCommandAckPortMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command-ack',
+      cmdId,
+      ok: false,
+      handledAtEpochMs: normalizeNonNegativeMs(this.#now()),
+      error,
+    };
+    this.#post(ack);
+  }
+
+  async #seekToMs(
+    video: CompanionVideoLike,
+    targetMs: number,
+    canApply: () => boolean,
+  ): Promise<void> {
     if (this.#driver.seekToMs !== undefined) {
       await this.#driver.seekToMs(targetMs);
       return;
@@ -457,7 +504,9 @@ export class CompanionContentBridge {
       );
       if (handled) return;
     }
-    video.currentTime = targetMs / 1_000;
+    if (canApply()) {
+      video.currentTime = targetMs / 1_000;
+    }
   }
 }
 

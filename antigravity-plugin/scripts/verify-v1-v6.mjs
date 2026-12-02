@@ -119,13 +119,23 @@ async function startBundledMcpServer(port) {
     name: 'open_duetsub_pane',
     arguments: {},
   });
-  const bootstrap = openResult.structuredContent;
-  const contentText = JSON.stringify(openResult.content ?? []);
+  const bootstrapResult = await client.callTool({
+    name: 'duetsub_bootstrap',
+    arguments: {},
+  });
+  const bootstrap = bootstrapResult.structuredContent;
+  const summary = openResult.structuredContent;
+  const openPayload = JSON.stringify(openResult);
   if (
+    openResult.isError ||
+    bootstrapResult.isError ||
     !bootstrap ||
     typeof bootstrap.sessionToken !== 'string' ||
-    contentText.includes(bootstrap.sessionToken)
+    !summary ||
+    Object.keys(summary).sort().join(',') !== 'activeTabId,port,tabCount' ||
+    openPayload.includes(bootstrap.sessionToken)
   ) {
+    await client.close();
     throw new Error('open_duetsub_pane bootstrap contract violated');
   }
   return {
@@ -974,7 +984,11 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
 
     await new Promise((r) => setTimeout(r, 250));
     const seekTriggered = receivedCommands.some(
-      (cmd) => cmd.action === 'seek-to' && cmd.timeMs === 4000,
+      (cmd) =>
+        cmd.action === 'seek-to' &&
+        cmd.timeMs === 4000 &&
+        cmd.expectedEpisodeKey === 'smoke-live' &&
+        cmd.expectedContentGeneration === 1,
     );
 
     const smokeVal = smokeCheck.result.value;

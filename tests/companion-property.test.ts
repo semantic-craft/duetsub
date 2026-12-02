@@ -145,7 +145,7 @@ function referencePair(
     usedBottom.add(bi);
     drafts.push({
       startMs: Math.min(top[run[0]].start, bc.start),
-      endMs: Math.max(top[run[run.length - 1]].end, bc.end),
+      endMs: Math.max(bc.end, ...run.map((ti) => top[ti].end)),
       topText: run.map((ti) => top[ti].text).join('\n'),
       bottomText: bc.text,
     });
@@ -648,13 +648,13 @@ interface ClockModel {
   readonly paused: boolean;
   readonly rate: number;
   readonly correction: number;
-  readonly smoothing: boolean;
+  readonly duration: number;
 }
 
 function modelTime(model: ClockModel, now: number): number {
   const elapsed = Math.max(0, now - model.since);
-  const drift = model.smoothing
-    ? model.correction * Math.max(0, (CLOCK_SMOOTH_DURATION_MS - elapsed) / CLOCK_SMOOTH_DURATION_MS)
+  const drift = model.duration > 0
+    ? model.correction * Math.max(0, (model.duration - elapsed) / model.duration)
     : 0;
   return Math.max(0, model.target + (model.paused ? 0 : elapsed * model.rate) + drift);
 }
@@ -694,16 +694,16 @@ describe('playback clock tick streams', () => {
           || paused !== previousTick.paused || rate !== previousTick.playbackRate;
         if (model === undefined || changed || Math.abs(delta) >= CLOCK_SNAP_THRESHOLD_MS) {
           counts.snap += 1;
-          model = { target: targetAtArrival, since: now, paused, rate, correction: 0, smoothing: false };
+          model = { target: targetAtArrival, since: now, paused, rate, correction: 0, duration: 0 };
         } else if (Math.abs(delta) <= CLOCK_DEADBAND_MS) {
           counts.deadband += 1;
         } else if (paused) {
           counts.pauseCorrection += 1;
-          model = { target: targetAtArrival, since: now, paused, rate, correction: 0, smoothing: false };
+          model = { target: targetAtArrival, since: now, paused, rate, correction: 0, duration: 0 };
         } else {
           counts.blend += 1;
           counts[delta > 0 ? 'positive' : 'negative'] += 1;
-          model = { target: targetAtArrival, since: now, paused, rate, correction: -delta, smoothing: true };
+          model = { target: targetAtArrival, since: now, paused, rate, correction: -delta, duration: Math.max(CLOCK_SMOOTH_DURATION_MS, Math.ceil(-delta / (rate / 2))) };
         }
 
         state = reconcileClockTick(state, message, now, nowEpoch);
@@ -714,7 +714,15 @@ describe('playback clock tick streams', () => {
           if (paused) assert.equal(estimate, first, `${context} paused movement at ${at}`);
           assert.ok(Math.abs(estimate - modelTime(model, at)) < 1e-7, `${context} at=${at} actual=${estimate} expected=${modelTime(model, at)}`);
         }
-        const convergedAt = state.blendStartPerfMs + CLOCK_SMOOTH_DURATION_MS;
+        if (!paused && model.duration > 0) {
+          let last = first;
+          for (let elapsed = 1; elapsed <= model.duration; elapsed += 10) {
+            const estimate = estimatePlaybackTimeMs(state, now + elapsed);
+            assert.ok(estimate >= last, `${context} clock moved backwards`);
+            last = estimate;
+          }
+        }
+        const convergedAt = model.since + model.duration;
         for (const at of [convergedAt, convergedAt + 1, convergedAt + 10_000]) {
           const targetClock: number = state.anchorTimeMs + (state.paused ? 0 : Math.max(0, at - state.anchorPerfMs) * state.playbackRate);
           assert.equal(estimatePlaybackTimeMs(state, at), targetClock, context);

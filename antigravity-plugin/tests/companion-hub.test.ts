@@ -15,6 +15,7 @@ import {
   type TabListMessage,
 } from '../../src/companion/protocol';
 import { createMacBrowserFocuser } from '../server/browser-focus';
+import { parsePaneBootstrapPayload } from '../ui/state';
 import {
   CompanionHub,
   type CompanionHubOptions,
@@ -274,6 +275,26 @@ describe('CompanionHub and MCP App server', () => {
     }
     for (const hub of hubs.splice(0).reverse()) {
       await hub.stop().catch(() => undefined);
+    }
+  });
+
+  it('keeps the startup bind retry timer referenced and binds after the occupied port is released', async () => {
+    const occupied = await startHub();
+    const timeout = vi.spyOn(globalThis, 'setTimeout');
+    try {
+      const startup = startHub({ port: occupied.port, bindRetries: 3, bindRetryDelayMs: 150 });
+      await vi.waitFor(() => {
+        expect(timeout.mock.calls.some((args) => args[1] === 150)).toBe(true);
+      });
+      const retryIndex = timeout.mock.calls.findIndex((args) => args[1] === 150);
+      const retryTimer = timeout.mock.results[retryIndex].value;
+      const referenced = retryTimer.hasRef();
+      await occupied.hub.stop();
+      const resumed = await startup;
+      expect(resumed.port).toBe(occupied.port);
+      expect(referenced).toBe(true);
+    } finally {
+      timeout.mockRestore();
     }
   });
 
@@ -862,7 +883,7 @@ describe('CompanionHub and MCP App server', () => {
     expect(called).toEqual([]);
   });
 
-  it('exposes MCP App tools, aux_pane metadata, dynamic CSP connectDomains, and keeps sessionToken out of content text', async () => {
+  it('exposes MCP App tools, aux_pane metadata, dynamic CSP connectDomains, and confines bootstrap details to the app-only tool', async () => {
     const { hub, port, wsBaseUrl } = await startHub();
     const ext = await openClient(`${wsBaseUrl}?role=extension`, {
       Origin: VALID_EXTENSION_ORIGIN,
@@ -946,24 +967,24 @@ describe('CompanionHub and MCP App server', () => {
     });
     const sessionToken = hub.getBootstrapPayload().sessionToken;
     expect(sessionToken).toMatch(/^[0-9a-f]{64}$/);
-    expect(openResult.structuredContent).toMatchObject({
-      port,
-      wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`,
-      sessionToken,
-      tabList: { activeTabId: 33 },
-      activeSnapshot: { title: 'Andor S02E03' },
-      activeTick: { timeMs: 6_200 },
-    });
+    expect(Object.keys(openResult.structuredContent ?? {}).sort()).toEqual([
+      'activeTabId', 'port', 'tabCount',
+    ]);
+    expect(openResult.structuredContent).toEqual({ port, tabCount: 1, activeTabId: 33 });
+    expect(JSON.stringify(openResult.structuredContent).includes(sessionToken)).toBe(false);
 
     const openContentText = JSON.stringify(openResult.content);
     expect(openContentText).toContain('Andor S02E03');
-    expect(openContentText).not.toContain(sessionToken);
+    expect(openContentText.includes(sessionToken)).toBe(false);
+    expect(openContentText).not.toContain('Hello world');
 
     const bootstrapResult = await mcpClient.callTool({
       name: 'duetsub_bootstrap',
       arguments: {},
     });
-    expect(bootstrapResult.structuredContent).toMatchObject({ sessionToken });
+    expect(bootstrapResult.structuredContent).toEqual(hub.getBootstrapPayload());
+    expect(parsePaneBootstrapPayload(openResult.structuredContent)).toBeUndefined();
+    expect(parsePaneBootstrapPayload(bootstrapResult.structuredContent)).toEqual(hub.getBootstrapPayload());
     expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
   });
 });

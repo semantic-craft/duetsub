@@ -96,6 +96,21 @@ describe('companion local clock interpolator', () => {
     ).toBe(10_170 + CLOCK_SMOOTH_DURATION_MS);
   });
 
+  it('keeps forward playback monotonic when correcting a negative 200ms drift at 1x', () => {
+    const initial = reconcileClockTick(undefined, makeTick(), 1_000);
+    const corrected = reconcileClockTick(initial, makeTick({ timeMs: 10_050 }), 1_250);
+
+    let previous = estimatePlaybackTimeMs(corrected, 1_250);
+    expect(previous).toBe(10_250);
+    for (let elapsed = 1; elapsed <= 400; elapsed += 1) {
+      const estimate = estimatePlaybackTimeMs(corrected, 1_250 + elapsed);
+      expect(estimate).toBeGreaterThanOrEqual(previous + 0.5);
+      previous = estimate;
+    }
+    expect(previous).toBe(10_450);
+    expect(estimatePlaybackTimeMs(corrected, 1_750)).toBe(10_550);
+  });
+
   it('snaps immediately on seeks >= 250ms, generation bumps, tab switches, and pause transitions', () => {
     const initial = reconcileClockTick(undefined, makeTick({ timeMs: 10_000 }), 1_000);
 

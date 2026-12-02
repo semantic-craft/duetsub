@@ -233,6 +233,7 @@ class PlaybackController {
       getVideo: () => this.video,
       getPlaybackTimeMs: () => this.#playbackTimeMs(),
       getGeneration: () => this.#currentGeneration(),
+      getPaused: () => this.video.paused || this.#state.suspension !== 'none',
     });
 
     if (adapter !== undefined) {
@@ -1460,7 +1461,7 @@ class PlaybackController {
       {
         generation: this.#currentGeneration(),
         timeMs: playbackTimeMs,
-        paused: this.video.paused,
+        paused: this.video.paused || this.#state.suspension !== 'none',
         playbackRate: this.video.playbackRate,
       },
       force,

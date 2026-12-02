@@ -136,7 +136,7 @@ export function createCompanionBackgroundBridge(
 
   const tabs = new Map<number, TrackedTab>();
   let socket: CompanionBackgroundWebSocketLike | null = null;
-  let connecting = false;
+  let connectingEpoch: number | null = null;
   let connectionEpoch = 0;
   let reconnectAttempt = 0;
   let reconnectTimer: ReturnType<typeof setTimeout> | null = null;
@@ -192,7 +192,7 @@ export function createCompanionBackgroundBridge(
 
   const closeSocket = (code?: number, reason?: string): void => {
     connectionEpoch += 1;
-    connecting = false;
+    connectingEpoch = null;
     reconnectAttempt = 0;
     clearReconnectTimer();
     stopHeartbeat();
@@ -288,7 +288,7 @@ export function createCompanionBackgroundBridge(
         isRecord(updated) && isNonNegativeInteger(updated.windowId)
           ? updated.windowId
           : undefined;
-      const windowId = trackedWindowId ?? updatedWindowId;
+      const windowId = updatedWindowId ?? trackedWindowId;
       if (windowId !== undefined && windowsApi !== undefined) {
         await windowsApi.update(windowId, { focused: true });
       }
@@ -406,13 +406,19 @@ export function createCompanionBackgroundBridge(
   };
 
   const openSocket = async (): Promise<void> => {
-    if (disposed || tabs.size === 0 || socket !== null || connecting) return;
-    connecting = true;
-    clearReconnectTimer();
+    if (
+      disposed ||
+      tabs.size === 0 ||
+      socket !== null ||
+      connectingEpoch !== null
+    ) return;
     const epoch = connectionEpoch;
+    connectingEpoch = epoch;
+    clearReconnectTimer();
     const port = await readConfiguredPort();
-    if (disposed || epoch !== connectionEpoch || tabs.size === 0) {
-      connecting = false;
+    if (epoch !== connectionEpoch) return;
+    if (disposed || tabs.size === 0 || socket !== null) {
+      connectingEpoch = null;
       return;
     }
 
@@ -421,13 +427,13 @@ export function createCompanionBackgroundBridge(
     try {
       sock = createWebSocket(url);
     } catch {
-      connecting = false;
+      connectingEpoch = null;
       scheduleReconnect();
       return;
     }
 
     socket = sock;
-    connecting = false;
+    connectingEpoch = null;
 
     sock.addEventListener('open', () => {
       if (disposed || socket !== sock) return;
@@ -453,7 +459,11 @@ export function createCompanionBackgroundBridge(
 
   const ensureSocket = (): void => {
     if (disposed || tabs.size === 0) return;
-    if (socket !== null || connecting || reconnectTimer !== null) return;
+    if (
+      socket !== null ||
+      connectingEpoch !== null ||
+      reconnectTimer !== null
+    ) return;
     void openSocket();
   };
 
@@ -603,30 +613,24 @@ function toContentCommandPortMessage(
     { readonly action: 'toggle-play' | 'seek-relative' | 'seek-to' }
   >,
 ): ContentCommandPortMessage {
+  const base: Omit<ContentCommandPortMessage, 'action'> = {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'content-command',
+    cmdId: command.cmdId,
+    ...(command.expectedEpisodeKey === undefined
+      ? {}
+      : { expectedEpisodeKey: command.expectedEpisodeKey }),
+    ...(command.expectedContentGeneration === undefined
+      ? {}
+      : { expectedContentGeneration: command.expectedContentGeneration }),
+  };
   switch (command.action) {
     case 'toggle-play':
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: command.cmdId,
-        action: 'toggle-play',
-      };
+      return { ...base, action: 'toggle-play' };
     case 'seek-relative':
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: command.cmdId,
-        action: 'seek-relative',
-        deltaMs: command.deltaMs,
-      };
+      return { ...base, action: 'seek-relative', deltaMs: command.deltaMs };
     case 'seek-to':
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: command.cmdId,
-        action: 'seek-to',
-        timeMs: command.timeMs,
-      };
+      return { ...base, action: 'seek-to', timeMs: command.timeMs };
     default: {
       const exhaustive: never = command;
       return exhaustive;

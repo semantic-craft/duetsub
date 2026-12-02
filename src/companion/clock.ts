@@ -60,6 +60,14 @@ export function reconcileClockTick(
     return createSnappedClock(tick, targetTimeMs, nowPerfMs);
   }
 
+  const blendOffsetMs = currentEstimate - targetTimeMs;
+  const blendDurationMs = blendOffsetMs > 0
+    ? Math.max(
+        CLOCK_SMOOTH_DURATION_MS,
+        Math.ceil(blendOffsetMs / (tick.playbackRate * 0.5)),
+      )
+    : CLOCK_SMOOTH_DURATION_MS;
+
   return {
     tabId: tick.tabId,
     generation: tick.generation,
@@ -67,9 +75,9 @@ export function reconcileClockTick(
     anchorPerfMs: nowPerfMs,
     paused: tick.paused,
     playbackRate: tick.playbackRate,
-    blendOffsetMs: currentEstimate - targetTimeMs,
+    blendOffsetMs,
     blendStartPerfMs: nowPerfMs,
-    blendDurationMs: CLOCK_SMOOTH_DURATION_MS,
+    blendDurationMs,
   };
 }
 

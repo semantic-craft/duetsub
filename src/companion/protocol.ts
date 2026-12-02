@@ -116,12 +116,18 @@ export type CompanionCommandAction =
   | { readonly action: 'pin-tab'; readonly tabId: number | null }
   | { readonly action: 'focus-tab'; readonly tabId?: number };
 
-export type CompanionCommandMessage = CompanionCommandAction & {
-  readonly version: typeof COMPANION_PROTOCOL_VERSION;
-  readonly type: 'companion-command';
-  readonly cmdId: string;
-  readonly targetTabId?: number;
-};
+export interface CommandEpisodeExpectation {
+  readonly expectedEpisodeKey?: string;
+  readonly expectedContentGeneration?: number;
+}
+
+export type CompanionCommandMessage =
+  CompanionCommandAction & CommandEpisodeExpectation & {
+    readonly version: typeof COMPANION_PROTOCOL_VERSION;
+    readonly type: 'companion-command';
+    readonly cmdId: string;
+    readonly targetTabId?: number;
+  };
 
 export interface CommandAckMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
@@ -190,11 +196,12 @@ export type ContentCommandAction =
   | { readonly action: 'seek-relative'; readonly deltaMs: number }
   | { readonly action: 'seek-to'; readonly timeMs: number };
 
-export type ContentCommandPortMessage = ContentCommandAction & {
-  readonly version: typeof COMPANION_PROTOCOL_VERSION;
-  readonly type: 'content-command';
-  readonly cmdId: string;
-};
+export type ContentCommandPortMessage =
+  ContentCommandAction & CommandEpisodeExpectation & {
+    readonly version: typeof COMPANION_PROTOCOL_VERSION;
+    readonly type: 'content-command';
+    readonly cmdId: string;
+  };
 
 export interface ContentCommandAckPortMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
@@ -429,22 +436,40 @@ function parseTabClosedMessage(
   };
 }
 
+function parseCommandEpisodeExpectation(
+  raw: Record<string, unknown>,
+): CommandEpisodeExpectation | undefined {
+  const { expectedEpisodeKey, expectedContentGeneration } = raw;
+  if (expectedEpisodeKey !== undefined && !isNonEmptyString(expectedEpisodeKey)) {
+    return undefined;
+  }
+  if (
+    expectedContentGeneration !== undefined &&
+    !isNonNegativeInteger(expectedContentGeneration)
+  ) {
+    return undefined;
+  }
+  return {
+    ...(expectedEpisodeKey === undefined ? {} : { expectedEpisodeKey }),
+    ...(expectedContentGeneration === undefined
+      ? {}
+      : { expectedContentGeneration }),
+  };
+}
+
 function parseCompanionCommandMessage(
   raw: Record<string, unknown>,
 ): CompanionCommandMessage | undefined {
   if (!isNonEmptyString(raw.cmdId)) return undefined;
   const targetTab = parseOptionalTabId(raw.targetTabId);
-  if (!targetTab.ok) return undefined;
-  const base: {
-    readonly version: typeof COMPANION_PROTOCOL_VERSION;
-    readonly type: 'companion-command';
-    readonly cmdId: string;
-    readonly targetTabId?: number;
-  } = {
+  const expectation = parseCommandEpisodeExpectation(raw);
+  if (!targetTab.ok || expectation === undefined) return undefined;
+  const base: Omit<CompanionCommandMessage, 'action'> = {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'companion-command',
     cmdId: raw.cmdId,
     ...(targetTab.value === undefined ? {} : { targetTabId: targetTab.value }),
+    ...expectation,
   };
 
   switch (raw.action) {
@@ -477,32 +502,23 @@ function parseContentCommandPortMessage(
   raw: Record<string, unknown>,
 ): ContentCommandPortMessage | undefined {
   if (!isNonEmptyString(raw.cmdId)) return undefined;
+  const expectation = parseCommandEpisodeExpectation(raw);
+  if (expectation === undefined) return undefined;
+  const base: Omit<ContentCommandPortMessage, 'action'> = {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'content-command',
+    cmdId: raw.cmdId,
+    ...expectation,
+  };
   switch (raw.action) {
     case 'toggle-play':
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: raw.cmdId,
-        action: 'toggle-play',
-      };
+      return { ...base, action: 'toggle-play' };
     case 'seek-relative':
       if (!isFiniteNumber(raw.deltaMs)) return undefined;
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: raw.cmdId,
-        action: 'seek-relative',
-        deltaMs: raw.deltaMs,
-      };
+      return { ...base, action: 'seek-relative', deltaMs: raw.deltaMs };
     case 'seek-to':
       if (!isNonNegativeFinite(raw.timeMs)) return undefined;
-      return {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'content-command',
-        cmdId: raw.cmdId,
-        action: 'seek-to',
-        timeMs: raw.timeMs,
-      };
+      return { ...base, action: 'seek-to', timeMs: raw.timeMs };
     default:
       return undefined;
   }

@@ -2,6 +2,7 @@ import {
   COMPANION_PROTOCOL_VERSION,
   parseCompanionWireMessage,
   type CommandAckMessage,
+  type CommandEpisodeExpectation,
   type CompanionCommandAction,
   type CompanionCommandMessage,
   type PlaybackTickMessage,
@@ -160,6 +161,7 @@ export class CompanionPaneWsClient {
   sendCommand(
     action: CompanionCommandAction,
     targetTabId?: number,
+    expectation: CommandEpisodeExpectation = {},
   ): Promise<CommandAckResult> {
     if (this.disposed) {
       return Promise.reject(new Error('Companion WebSocket client is disposed'));
@@ -179,6 +181,12 @@ export class CompanionPaneWsClient {
       type: 'companion-command',
       cmdId,
       ...(targetTabId === undefined ? {} : { targetTabId }),
+      ...(expectation.expectedEpisodeKey === undefined
+        ? {}
+        : { expectedEpisodeKey: expectation.expectedEpisodeKey }),
+      ...(expectation.expectedContentGeneration === undefined
+        ? {}
+        : { expectedContentGeneration: expectation.expectedContentGeneration }),
       ...action,
     };
 
