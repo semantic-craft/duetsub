@@ -14,7 +14,12 @@ import {
   type SessionSnapshotMessage,
   type TabListMessage,
 } from '../../src/companion/protocol';
-import { createMacBrowserFocuser } from '../server/browser-focus';
+import {
+  createMacBrowserFocuser,
+  extractOutermostAppBundlePath,
+  parseLsofPeerPid,
+  type BrowserFocusRequest,
+} from '../server/browser-focus';
 import { parsePaneBootstrapPayload } from '../ui/state';
 import {
   CompanionHub,
@@ -36,6 +41,7 @@ function rawDataToText(data: RawData): string {
 
 class TestWsClient {
   readonly ws: WebSocket;
+  peerPort?: number;
   private readonly queue: CompanionWireMessage[] = [];
   private readonly waiters: Array<{
     predicate: (msg: CompanionWireMessage) => boolean;
@@ -46,6 +52,9 @@ class TestWsClient {
 
   private constructor(ws: WebSocket) {
     this.ws = ws;
+    ws.once('upgrade', (response) => {
+      this.peerPort = response.socket.localPort;
+    });
     ws.on('message', (data) => {
       const raw: unknown = JSON.parse(rawDataToText(data));
       const parsed = parseCompanionWireMessage(raw);
@@ -680,9 +689,9 @@ describe('CompanionHub and MCP App server', () => {
     expect(recoveryMs).toBeLessThan(3_000);
   });
 
-  it('handles pin-tab locally, switches active snapshot, and forwards focus-tab with browserHint focus hook', async () => {
-    const focusSpy = vi.fn(async (_hint?: string) => undefined);
-    const { hub, wsBaseUrl } = await startHub({ focusBrowserApp: focusSpy });
+  it('handles pin-tab locally, switches active snapshot, and focuses the owning extension peer', async () => {
+    const focusSpy = vi.fn(async (_request?: BrowserFocusRequest) => undefined);
+    const { hub, port, wsBaseUrl } = await startHub({ focusBrowserApp: focusSpy });
     const bootstrap = hub.getBootstrapPayload();
 
     const ext = await openClient(`${wsBaseUrl}?role=extension`, {
@@ -794,7 +803,12 @@ describe('CompanionHub and MCP App server', () => {
       targetTabId: 10,
     });
     expect(focusSpy).toHaveBeenCalledTimes(1);
-    expect(focusSpy).toHaveBeenCalledWith('tabbit');
+    expect(ext.peerPort).toEqual(expect.any(Number));
+    expect(focusSpy).toHaveBeenCalledWith({
+      browserHint: 'tabbit',
+      peerPort: ext.peerPort,
+      hubPort: port,
+    });
 
     pane.clearQueue();
     ext.send({
@@ -829,59 +843,54 @@ describe('CompanionHub and MCP App server', () => {
     expect(panePong.sentAtEpochMs).toBe(9999);
   });
 
-  it('resolves macOS browser focus targets without invoking OS focus on non-macOS', async () => {
-    const called: string[] = [];
-
-    const envFocuser = createMacBrowserFocuser({
-      platform: 'darwin',
-      env: { DUETSUB_BROWSER_APP: 'Arc' },
-      existsSync: () => false,
-      runFocus: async (app) => {
-        called.push(app);
-      },
-    });
-    await envFocuser('tabbit');
-    expect(called).toEqual(['Arc']);
-
-    called.length = 0;
-    const hintFallbackFocuser = createMacBrowserFocuser({
-      platform: 'darwin',
-      env: {},
-      existsSync: (appPath) => appPath === '/Applications/Google Chrome.app',
-      runFocus: async (app) => {
-        called.push(app);
-        if (app === 'Tabbit Browser') {
-          throw new Error('Tabbit not installed');
-        }
-      },
-    });
-    await hintFallbackFocuser('tabbit');
-    expect(called).toEqual(['Tabbit Browser', 'Google Chrome']);
-
-    called.length = 0;
-    const probeFocuser = createMacBrowserFocuser({
-      platform: 'darwin',
-      env: {},
-      existsSync: (appPath) => appPath === '/Applications/Tabbit Browser.app',
-      runFocus: async (app) => {
-        called.push(app);
-      },
-    });
-    await probeFocuser();
-    expect(called).toEqual(['Tabbit Browser']);
-
-    called.length = 0;
-    const linuxFocuser = createMacBrowserFocuser({
-      platform: 'linux',
-      env: { DUETSUB_BROWSER_APP: 'Google Chrome' },
-      existsSync: () => true,
-      runFocus: async (app) => {
-        called.push(app);
-      },
-    });
-    await linuxFocuser('chrome');
-    expect(called).toEqual([]);
-  });
+  it.each([new Error('OS focus unavailable'), 'OS focus unavailable'])(
+    'reports an OS focus failure to the pane (%s)',
+    async (error) => {
+      const focusBrowserApp = vi.fn(async () => { throw error; });
+      const { hub, wsBaseUrl } = await startHub({
+        focusBrowserApp,
+        now: () => 1234,
+      });
+      const bootstrap = hub.getBootstrapPayload();
+      const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+        Origin: VALID_EXTENSION_ORIGIN,
+      });
+      const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+      ext.send(makeSnapshot(10));
+      await pane.nextMessage(
+        (msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot',
+      );
+      pane.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'companion-command',
+        cmdId: 'focus-failure',
+        action: 'focus-tab',
+        tabId: 10,
+      });
+      const command = await ext.nextMessage(
+        (msg): msg is CompanionCommandMessage => msg.type === 'companion-command',
+      );
+      ext.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: true,
+        handledAtEpochMs: 1000,
+        browserHint: 'chrome',
+      });
+      expect(await pane.nextMessage(
+        (msg): msg is CommandAckMessage => msg.type === 'command-ack',
+      )).toEqual({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: false,
+        handledAtEpochMs: 1234,
+        error: 'browser-focus-failed: OS focus unavailable',
+      });
+      expect(hub.getDiagnostics().pendingCommands).toBe(0);
+    },
+  );
 
   it('exposes MCP App tools, aux_pane metadata, dynamic CSP connectDomains, and confines bootstrap details to the app-only tool', async () => {
     const { hub, port, wsBaseUrl } = await startHub();
@@ -986,5 +995,178 @@ describe('CompanionHub and MCP App server', () => {
     expect(parsePaneBootstrapPayload(openResult.structuredContent)).toBeUndefined();
     expect(parsePaneBootstrapPayload(bootstrapResult.structuredContent)).toEqual(hub.getBootstrapPayload());
     expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
+  });
+});
+
+describe('macOS browser focus', () => {
+  const chromeApp = '/Applications/Google Chrome.app';
+  const tabbitApp = '/Applications/Tabbit Browser.app';
+
+  it.each([
+    [`${chromeApp}/Contents/Frameworks/Google Chrome Framework.framework/Versions/158.0.8127.37/Helpers/Google Chrome Helper (Aperitif).app/Contents/MacOS/Google Chrome Helper (Aperitif)`, chromeApp],
+    [`${tabbitApp}/Contents/Frameworks/Tabbit Framework.framework/Helpers/Tabbit Helper.app/Contents/MacOS/Tabbit Helper`, tabbitApp],
+    [`${tabbitApp}/Contents/MacOS/Tabbit Browser`, tabbitApp],
+    ['/usr/bin/node', null],
+    ['/opt/browser.app-support/bin/browser', null],
+  ])('extracts the outer app from %s', (executablePath, expected) => {
+    expect(extractOutermostAppBundlePath(executablePath)).toBe(expected);
+  });
+
+  it('matches the exact peer-to-hub endpoint and skips self and malformed PIDs', () => {
+    const output = [
+      'p101', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p102', 'n127.0.0.1:9000->127.0.0.1:40001',
+      'p103', 'n127.0.0.1:40001->127.0.0.1:9001',
+      'p104', 'n127.0.0.1:400010->127.0.0.1:9000',
+      'p105bad', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p106', 'n127.0.0.1:40001->127.0.0.1:90000',
+      'p107', 'n127.0.0.1:40001->127.0.0.1:9000',
+      'p108', 'n127.0.0.1:40001->127.0.0.1:9000',
+    ].join('\n');
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBe(107);
+  });
+
+  it('matches IPv6 loopback peer endpoints', () => {
+    const output = 'p201\nn[::1]:40001->[::1]:9000\n';
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBe(201);
+  });
+
+  it.each([
+    '',
+    'n127.0.0.1:40001->127.0.0.1:9000',
+    'p101\nn127.0.0.1:40001->127.0.0.1:9000',
+    'p202\nn127.0.0.1:40001',
+    'p203\nn192.168.1.2:40001->127.0.0.1:9000',
+    'p204\nn127.0.0.1:40002->127.0.0.1:9000',
+  ])('returns null when no eligible peer PID exists (%s)', (output) => {
+    expect(parseLsofPeerPid(output, 40001, 9000, 101)).toBeNull();
+  });
+
+  it('uses the explicit override before resolving a peer or probing installed apps', async () => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const existsSync = vi.fn(() => false);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: { DUETSUB_BROWSER_APP: ' Arc ' },
+      existsSync,
+      runFocus,
+      resolvePeerApp,
+    });
+    await focus({ browserHint: 'tabbit', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([['Arc']]);
+    expect(resolvePeerApp).not.toHaveBeenCalled();
+    expect(existsSync).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['chrome', tabbitApp],
+    ['tabbit', chromeApp],
+  ])('focuses the peer app even when the hint is %s', async (browserHint, appPath) => {
+    const resolvePeerApp = vi.fn(async () => appPath);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ browserHint, peerPort: 40001, hubPort: 9000 });
+    expect(resolvePeerApp).toHaveBeenCalledExactlyOnceWith(40001, 9000);
+    expect(runFocus.mock.calls).toEqual([[appPath]]);
+  });
+
+  it.each([
+    [undefined, 'Google Chrome'],
+    ['unknown', 'Google Chrome'],
+    [' CHROME ', 'Google Chrome'],
+    [' TaBbIt ', 'Tabbit Browser'],
+  ])('prioritizes the installed fallback for hint %s when the peer is unavailable', async (browserHint, expected) => {
+    const resolvePeerApp = vi.fn(async () => null);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ browserHint, peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([[expected]]);
+  });
+
+  it('skips an uninstalled hinted browser and an unavailable resolved app', async () => {
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: {},
+      existsSync: (path) => path === chromeApp,
+      runFocus,
+      resolvePeerApp: async () => tabbitApp,
+    });
+    await focus({ browserHint: 'tabbit', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus.mock.calls).toEqual([['Google Chrome']]);
+  });
+
+  it('tries the next installed fallback if Chrome activation fails', async () => {
+    const runFocus = vi.fn(async (app: string) => {
+      if (app === 'Google Chrome') throw new Error('Chrome activation failed');
+    });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus,
+    });
+    await focus();
+    expect(runFocus.mock.calls).toEqual([['Google Chrome'], ['Tabbit Browser']]);
+  });
+
+  it.each([true, false])('rejects when no installed browser can be focused (installed=%s)', async (installed) => {
+    const runFocus = vi.fn(async () => { throw new Error('Activation failed'); });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => installed, runFocus,
+    });
+    await expect(focus()).rejects.toThrow(/DUETSUB_BROWSER_APP/);
+    expect(runFocus.mock.calls).toEqual(
+      installed ? [['Google Chrome'], ['Tabbit Browser']] : [],
+    );
+  });
+
+  it.each([
+    ['Arc', 'Arc'],
+    [undefined, chromeApp],
+  ])('propagates authoritative focus errors without opening fallback apps (override=%s)', async (override, expected) => {
+    const runFocus = vi.fn(async () => { throw new Error('Activation failed'); });
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin',
+      env: { DUETSUB_BROWSER_APP: override },
+      existsSync: () => true,
+      runFocus,
+      resolvePeerApp: async () => chromeApp,
+    });
+    await expect(focus({ peerPort: 40001, hubPort: 9000 })).rejects.toThrow('Activation failed');
+    expect(runFocus.mock.calls).toEqual([[expected]]);
+  });
+
+  it.each([
+    [undefined, 9000],
+    [0, 9000],
+    [40001, 65536],
+    [40001.5, 9000],
+  ])('skips peer lookup for invalid ports (%s, %s)', async (peerPort, hubPort) => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'darwin', env: {}, existsSync: () => true, runFocus, resolvePeerApp,
+    });
+    await focus({ peerPort, hubPort });
+    expect(resolvePeerApp).not.toHaveBeenCalled();
+    expect(runFocus.mock.calls).toEqual([['Google Chrome']]);
+  });
+
+  it('does not focus or resolve peer apps on non-macOS platforms', async () => {
+    const resolvePeerApp = vi.fn(async () => tabbitApp);
+    const runFocus = vi.fn(async () => undefined);
+    const focus = createMacBrowserFocuser({
+      platform: 'linux',
+      env: { DUETSUB_BROWSER_APP: 'Google Chrome' },
+      existsSync: () => true,
+      runFocus,
+      resolvePeerApp,
+    });
+    await focus({ browserHint: 'chrome', peerPort: 40001, hubPort: 9000 });
+    expect(runFocus).not.toHaveBeenCalled();
+    expect(resolvePeerApp).not.toHaveBeenCalled();
   });
 });

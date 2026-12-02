@@ -439,11 +439,40 @@ describe('CompanionHub resilience', () => {
     });
     if (finishFocus === undefined) throw new Error('Focus not started');
     finishFocus(new Error('OS focus unavailable'));
-    expect(await side.next('command-ack')).toMatchObject({ cmdId: 'focus', ok: true });
+    expect(await side.next('command-ack')).toMatchObject({
+      cmdId: 'focus', ok: false, error: 'browser-focus-failed: OS focus unavailable',
+    });
     expect(hub.getDiagnostics().pendingCommands).toBe(0);
     command(side, 'after-focus');
     acknowledge(ext, (await ext.next('companion-command')).cmdId);
     expect(await side.next('command-ack')).toMatchObject({ cmdId: 'after-focus', ok: true });
+  });
+
+  it.each([true, false])('ignores a late OS focus completion after timeout (success=%s)', async (success) => {
+    let finishFocus: (() => void) | undefined;
+    const focusBrowserApp = vi.fn(() => new Promise<void>((resolve, reject) => {
+      finishFocus = success ? resolve : () => reject(new Error('OS focus unavailable'));
+    }));
+    const hub = await start({ commandTimeoutMs: 100, focusBrowserApp });
+    const ext = await extension(hub);
+    const side = await pane(hub);
+    ext.send(snapshot('Browser'));
+    await side.next('session-snapshot');
+    side.send({
+      version: VERSION, type: 'companion-command', cmdId: 'late-focus',
+      action: 'focus-tab', tabId: 101,
+    });
+    acknowledge(ext, (await ext.next('companion-command')).cmdId);
+    await vi.waitFor(() => expect(focusBrowserApp).toHaveBeenCalledTimes(1));
+    expect(await side.next('command-ack')).toMatchObject({
+      cmdId: 'late-focus', ok: false, error: 'command-timeout',
+    });
+
+    if (finishFocus === undefined) throw new Error('Focus not started');
+    finishFocus();
+    await side.barrier();
+    expect(side.messages.filter((msg) => msg.type === 'command-ack')).toEqual([]);
+    expect(hub.getDiagnostics().pendingCommands).toBe(0);
   });
 
   it('drops only playback ticks when the pane buffer is above the configured limit', async () => {

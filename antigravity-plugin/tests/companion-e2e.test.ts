@@ -521,7 +521,18 @@ describe('DuetSub Companion live-loopback E2E', () => {
     });
     expect(tabUpdates).toEqual([{ tabId: 101, active: true }]);
     expect(windowUpdates).toEqual([{ windowId: 10, focused: true }]);
-    expect(focusBrowserApp).toHaveBeenCalledWith('tabbit');
+    expect(focusBrowserApp).toHaveBeenCalledWith({
+      browserHint: 'tabbit',
+      peerPort: expect.any(Number),
+      hubPort: addr.port,
+    });
+
+    focusBrowserApp.mockRejectedValueOnce(new Error('OS focus unavailable'));
+    const failedFocus = await paneClient.sendCommand({ action: 'focus-tab', tabId: 101 });
+    expect(failedFocus.ack).toMatchObject({
+      ok: false,
+      error: 'browser-focus-failed: OS focus unavailable',
+    });
 
     tab1Bridge.destroy();
     await vi.waitFor(() => {

@@ -1,7 +1,16 @@
 # 项目教训
 
 实现、评审或验收前阅读相关条目；用户纠正、返工或漏验暴露可复用教训后补记。
-当前仅保留模板，尚未整理经核实的教训；这不表示项目从未出现问题。
+
+### 伴侣面板的浏览器激活与回执
+
+**浏览器激活优先解析 WebSocket 对端所属应用，系统激活失败须回传失败回执。**
+
+- 起因与后果：2026-12-02 Karios 实测「看画面」时，UA 推断导致拉起错误浏览器，Hub 吞掉激活错误导致成功提示失实。
+- 修复与证据：服务端按真实对端端口解析 macOS 应用包，默认回退顺序为 Chrome、Tabbit，失败回执包含 `browser-focus-failed`。Hub、E2E 和超时回归测试已通过，Karios 本地 TCP 测试进程的嵌套应用包解析已通过，实际浏览器复验待核实。
+- 正确做法（Done right）：见 [浏览器激活](antigravity-plugin/server/browser-focus.ts) 与 [Hub](antigravity-plugin/server/hub.ts)，命令超时后不得重复发送回执。
+- 验证点：运行 `npm test`，检查 [Hub](antigravity-plugin/tests/companion-hub.test.ts)、[E2E](antigravity-plugin/tests/companion-e2e.test.ts) 和 [并发回归测试](antigravity-plugin/tests/companion-chaos.test.ts)。
+- 复发记录：Seen 1x (2026-12-02)。
 
 ## 记录模板
 

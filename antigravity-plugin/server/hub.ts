@@ -96,6 +96,7 @@ interface Connection {
 interface ExtensionConnection extends Connection {
   readonly role: 'extension';
   readonly routedTabs: Map<number, number>;
+  readonly peerPort?: number;
 }
 
 interface PaneConnection extends Connection {
@@ -317,7 +318,7 @@ export class CompanionHub {
     let accepted = false;
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       accepted = true;
-      this.handleConnection(ws, role);
+      this.handleConnection(ws, role, req.socket.remotePort);
     });
     if (!accepted) this.counters.rejectedUpgrades += 1;
   }
@@ -361,10 +362,10 @@ export class CompanionHub {
     return null;
   }
 
-  private handleConnection(ws: WebSocket, role: ClientRole): void {
+  private handleConnection(ws: WebSocket, role: ClientRole, peerPort?: number): void {
     const connection: ClientConnection =
       role === 'extension'
-        ? { role, socket: ws, missedPongs: 0, routedTabs: new Map() }
+        ? { role, socket: ws, missedPongs: 0, routedTabs: new Map(), peerPort }
         : { role, socket: ws, missedPongs: 0, pendingIds: new Set() };
     this.connections.set(ws, connection);
 
@@ -655,12 +656,23 @@ export class CompanionHub {
     if (pending.action === 'focus-tab' && ack.ok) {
       pending.phase = 'focusing';
       void Promise.resolve()
-        .then(() => this.focusBrowserApp(ack.browserHint))
-        .catch(() => undefined)
-        .finally(() => {
+        .then(() => this.focusBrowserApp({
+          browserHint: ack.browserHint,
+          peerPort: pending.extension.peerPort,
+          hubPort: this.boundPort ?? undefined,
+        }))
+        .then(() => ack, (err: unknown): CommandAckMessage => ({
+          version: COMPANION_PROTOCOL_VERSION,
+          type: 'command-ack',
+          cmdId: ack.cmdId,
+          ok: false,
+          handledAtEpochMs: this.now(),
+          error: 'browser-focus-failed: ' + (err instanceof Error ? err.message : String(err)),
+        }))
+        .then((focusAck) => {
           if (this.pendingCommands.get(ack.cmdId) !== pending) return;
           this.releasePending(pending);
-          this.sendJson(pending.pane.socket, ack);
+          this.sendJson(pending.pane.socket, focusAck);
         });
       return;
     }
