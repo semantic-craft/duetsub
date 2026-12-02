@@ -29,6 +29,11 @@ import {
   type TabListMessage,
 } from '../../src/companion/protocol';
 import { createMacBrowserFocuser, type BrowserFocuser } from './browser-focus';
+import {
+  COMPANION_SESSION_FILE_VERSION,
+  removeCompanionSessionFileIfOwned,
+  writeCompanionSessionFile,
+} from './session-file';
 
 const DEFAULT_BIND_RETRY_DELAY_MS = 150;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -59,6 +64,7 @@ export interface CompanionHubAddress {
 }
 
 export interface CompanionHubOptions {
+  readonly sessionFilePath?: string | null;
   readonly port?: number;
   readonly sessionToken?: string;
   readonly allowedExtensionOrigins?: readonly string[];
@@ -121,6 +127,7 @@ interface PendingCommand {
 }
 
 export class CompanionHub {
+  private readonly sessionFilePath: string | null;
   private readonly configuredPort: number;
   private readonly sessionToken: string;
   private readonly allowedExtensionOrigins: ReadonlySet<string>;
@@ -156,6 +163,7 @@ export class CompanionHub {
   private started = false;
 
   constructor(options: CompanionHubOptions = {}) {
+    this.sessionFilePath = options.sessionFilePath ?? null;
     const env = options.env ?? process.env;
     this.configuredPort =
       options.port ??
@@ -222,6 +230,23 @@ export class CompanionHub {
     }
     this.boundPort = address.port;
     this.started = true;
+    if (this.sessionFilePath) {
+      const { port, sessionToken, wsUrl } = this.getBootstrapPayload();
+      try {
+        await writeCompanionSessionFile(this.sessionFilePath, {
+          version: COMPANION_SESSION_FILE_VERSION,
+          host: '127.0.0.1',
+          port,
+          pid: process.pid,
+          sessionToken,
+          wsUrl,
+          startedAtEpochMs: this.now(),
+        });
+      } catch (err) {
+        await this.stop().catch(() => undefined);
+        throw err;
+      }
+    }
     this.startHeartbeat();
     return this.buildAddress(this.boundPort);
   }
@@ -260,6 +285,9 @@ export class CompanionHub {
     await new Promise<void>((resolve) => {
       this.httpServer.close(() => resolve());
     });
+    if (this.sessionFilePath) {
+      await removeCompanionSessionFileIfOwned(this.sessionFilePath, process.pid, this.sessionToken);
+    }
   }
 
   getAddress(): CompanionHubAddress | null {

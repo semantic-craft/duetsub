@@ -4,6 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
 import { CompanionHub } from './hub';
 import { createCompanionMcpServer } from './mcp-server';
+import { resolveDefaultSessionFilePath } from './session-file';
 
 function getRuntimeDir(): string {
   if (typeof __dirname === 'string' && __dirname.length > 0) {
@@ -37,7 +38,7 @@ async function loadPaneHtml(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const hub = new CompanionHub({ bindRetries: 10 });
+  const hub = new CompanionHub({ bindRetries: 10, sessionFilePath: resolveDefaultSessionFilePath() });
   await hub.start();
 
   const mcpServer = createCompanionMcpServer({ hub, loadPaneHtml });

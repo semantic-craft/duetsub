@@ -1,5 +1,8 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { WebSocket, type RawData } from 'ws';
 
@@ -25,6 +28,7 @@ import {
   CompanionHub,
   type CompanionHubOptions,
 } from '../server/hub';
+import { resolveDefaultSessionFilePath } from '../server/session-file';
 import {
   PANE_RESOURCE_URI,
   createCompanionMcpServer,
@@ -285,6 +289,56 @@ describe('CompanionHub and MCP App server', () => {
     for (const hub of hubs.splice(0).reverse()) {
       await hub.stop().catch(() => undefined);
     }
+  });
+
+  it('publishes a private session file and removes it on owned shutdown', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const dir = path.join(root, 'runtime');
+    const sessionFilePath = path.join(dir, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const { hub, port } = await startHub({ sessionFilePath, now: () => 12345 });
+    const { sessionToken, wsUrl } = hub.getBootstrapPayload();
+    expect((await stat(dir)).mode & 0o777).toBe(0o700);
+    expect((await stat(sessionFilePath)).mode & 0o777).toBe(0o600);
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual({
+      version: 1, host: '127.0.0.1', port, pid: process.pid,
+      sessionToken, wsUrl, startedAtEpochMs: 12345,
+    });
+    await hub.stop();
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('resolves the default path without enabling discovery for ordinary Hub instances', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const env = { DUETSUB_SESSION_FILE: ` ${sessionFilePath} ` };
+    expect(resolveDefaultSessionFilePath(env, root)).toBe(sessionFilePath);
+    expect(resolveDefaultSessionFilePath({ DUETSUB_SESSION_FILE: ' ' }, root))
+      .toBe(path.join(root, '.cache', 'duetsub-companion', 'session.json'));
+    const { hub } = await startHub({ env });
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+    await hub.stop();
+  });
+
+  it('replaces the discovery inode on restart and preserves a newer owner', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const older = await startHub({ sessionFilePath, now: () => 100 });
+    const oldInode = (await stat(sessionFilePath)).ino;
+    const newer = await startHub({ sessionFilePath, now: () => 200 });
+    const { sessionToken, wsUrl, port } = newer.hub.getBootstrapPayload();
+    expect((await stat(sessionFilePath)).ino).not.toBe(oldInode);
+    const expected = {
+      version: 1, host: '127.0.0.1', port, pid: process.pid,
+      sessionToken, wsUrl, startedAtEpochMs: 200,
+    };
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual(expected);
+    await older.hub.stop();
+    expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual(expected);
+    await newer.hub.stop();
+    await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
   });
 
   it('keeps the startup bind retry timer referenced and binds after the occupied port is released', async () => {

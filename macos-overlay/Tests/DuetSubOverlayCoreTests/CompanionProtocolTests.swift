@@ -1,0 +1,63 @@
+import Foundation
+import XCTest
+@testable import DuetSubOverlayCore
+
+let generation = CompanionGeneration(contentGeneration: 1, selectionGeneration: 0, clockGeneration: 0)
+let fixtureLines = [
+    PairedSubtitleLine(id: "line-0-1000-3500", startMs: 1000, endMs: 3500,
+                       topText: "Hello world", bottomText: "你好世界", machineTranslated: false),
+    PairedSubtitleLine(id: "line-1-4000-7000", startMs: 4000, endMs: 7000,
+                       topText: "Second cue", bottomText: "第二句台词", machineTranslated: true)
+]
+let fixtureSnapshot = SessionSnapshot(tabId: 12, siteId: .youtube, title: "Show 12",
+                                      episodeKey: "ep-12", generation: generation,
+                                      topLang: "en", bottomLang: "zh-Hans", lines: fixtureLines)
+
+func fixtureTick(time: Double = 1500, paused: Bool = false, rate: Double = 1,
+                 generation: CompanionGeneration = generation, tabId: Int = 12) -> PlaybackTick {
+    PlaybackTick(tabId: tabId, generation: generation, timeMs: time, paused: paused,
+                 playbackRate: rate, sentAtEpochMs: 10000)
+}
+
+final class CompanionProtocolTests: XCTestCase {
+    func testTypeScriptSnapshotFixture() throws {
+        let json = """
+        {"version":1,"type":"session-snapshot","tabId":12,"siteId":"youtube","title":"Show 12",
+        "episodeKey":"ep-12","generation":{"contentGeneration":1,"selectionGeneration":0,"clockGeneration":0},
+        "topLang":"en","bottomLang":"zh-Hans","lines":[
+        {"id":"line-0-1000-3500","startMs":1000,"endMs":3500,"topText":"Hello world","bottomText":"你好世界","machineTranslated":false},
+        {"id":"line-1-4000-7000","startMs":4000,"endMs":7000,"topText":"Second cue","bottomText":"第二句台词","machineTranslated":true}],
+        "futureField":"ignored"}
+        """
+        let decoded = try JSONDecoder().decode(CompanionMessage.self, from: Data(json.utf8))
+        XCTAssertEqual(decoded, .sessionSnapshot(fixtureSnapshot))
+        XCTAssertEqual(try JSONDecoder().decode(CompanionMessage.self, from: JSONEncoder().encode(decoded)), decoded)
+    }
+
+    func testWireRoundTripsPreserveRequiredNullsAndActions() throws {
+        let fixtures = [
+            #"{"version":1,"type":"playback-tick","tabId":12,"generation":{"contentGeneration":1,"selectionGeneration":0,"clockGeneration":0},"timeMs":1500.5,"paused":false,"playbackRate":1.25,"sentAtEpochMs":10000}"#,
+            #"{"version":1,"type":"tab-list","tabs":[{"tabId":12,"siteId":"youtube","title":"Show 12","episodeKey":"ep-12","playing":true,"hasSubtitles":true}],"activeTabId":12,"pinnedTabId":null}"#,
+            #"{"version":1,"type":"tab-closed","tabId":12}"#,
+            #"{"version":1,"type":"command-ack","cmdId":"a","ok":false,"error":"stale-episode","handledAtEpochMs":10000}"#,
+            #"{"version":1,"type":"command-ack","cmdId":"b","ok":true,"appliedTimeMs":2000,"paused":true,"browserHint":"Chrome","handledAtEpochMs":10000}"#,
+            #"{"version":1,"type":"ping","sentAtEpochMs":10000}"#,
+            #"{"version":1,"type":"pong","sentAtEpochMs":10000}"#,
+            #"{"version":1,"type":"request-sync"}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"a","action":"toggle-play","targetTabId":12,"expectedEpisodeKey":"ep-12","expectedContentGeneration":1}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"b","action":"seek-relative","deltaMs":-5000}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"c","action":"seek-to","timeMs":42}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"d","action":"pin-tab","tabId":null}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"e","action":"focus-tab","tabId":12}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"f","action":"focus-tab"}"#
+        ]
+        for fixture in fixtures {
+            let data = Data(fixture.utf8)
+            let message = try JSONDecoder().decode(CompanionMessage.self, from: data)
+            let encoded = try JSONEncoder().encode(message)
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: encoded) as? NSDictionary,
+                           try JSONSerialization.jsonObject(with: data) as? NSDictionary, fixture)
+        }
+        XCTAssertThrowsError(try JSONDecoder().decode(CompanionMessage.self, from: Data(#"{"version":2,"type":"request-sync"}"#.utf8)))
+    }
+}
