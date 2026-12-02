@@ -50,6 +50,16 @@
 - 验证点：运行 [伴侣桥接回归](tests/companion-extension-bridge.test.ts)，再在播放页显示及隐藏原生控件时检查侧栏标题。
 - 复发记录：Seen 1x (2026-12-03)。
 
+### Live DRM 站点防限流与 WAF 熔断
+
+**实机联调只抓一次现场样本并离线迭代，遇 `Access Denied` / `403` / `429` 立即熔断停手，严禁连续重载或直刷深链。**
+
+- 起因与后果：2026-12-03 在 Karios 实测 HBO Max 时，多轮扩展重载叠加直访深链 `play.hbomax.com/video/watch/...` 与 `www.hbomax.com/video/watch/...` 刷新，首次出现 `Access Denied` 后仍继续切回首页重试，触发 Akamai EdgeSuite 全站限流（`Reference #18.cd9e3617.1796234194.37444200`），导致用户账号当场无法访问 HBO Max。
+- 修复与证据：用 [wxt-config.test.ts](tests/wxt-config.test.ts) 锁死 manifest / content script / 发布校验 / URL 解析四处域名一致，用 [session-file.ts](antigravity-plugin/server/session-file.ts) 阻断验证进程污染实机 `session.json`，消除迫使重复重载实机站点的代码漂移诱因，并在 [AGENTS.md](AGENTS.md) 规则表写死离线优先与零重试熔断规则。
+- 正确做法（Done right）：先查已有 Chrome 标签页并复用；发现实机故障时仅采集一次原始响应/DOM 样本，在 `npm test` 与 [smoke/video.html](smoke/video.html) 完全离线修绿后再做至多一次温和实机确认；首次见到 `Access Denied`、`errors.edgesuite.net`、`403`/`429` 或反爬页即刻停手并冷却至少 30 分钟，绝不重试首页或切换 URL 探测。
+- 验证点：检查 [AGENTS.md](AGENTS.md) 的 `Rules and enforcers` 表与 `npm test` 中的 [wxt-config.test.ts](tests/wxt-config.test.ts) / [companion-hub.test.ts](antigravity-plugin/tests/companion-hub.test.ts) 均全绿。
+- 复发记录：Seen 1x (2026-12-03)。
+
 ## 记录模板
 
 复制下列模板新增条目，已有同类条目则更新原条。未知的提交、原因或验收结果明确写“待核实”。
