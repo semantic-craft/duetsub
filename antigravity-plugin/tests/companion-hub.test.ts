@@ -316,6 +316,14 @@ describe('CompanionHub and MCP App server', () => {
     expect(resolveDefaultSessionFilePath(env, root)).toBe(sessionFilePath);
     expect(resolveDefaultSessionFilePath({ DUETSUB_SESSION_FILE: ' ' }, root))
       .toBe(path.join(root, '.cache', 'duetsub-companion', 'session.json'));
+    expect(resolveDefaultSessionFilePath({ DUETSUB_COMPANION_PORT: '48999' }, root)).toBeNull();
+    expect(resolveDefaultSessionFilePath({ VITEST: 'true' }, root)).toBeNull();
+    expect(
+      resolveDefaultSessionFilePath(
+        { DUETSUB_COMPANION_PORT: '48999', DUETSUB_SESSION_FILE: sessionFilePath },
+        root,
+      ),
+    ).toBe(sessionFilePath);
     const { hub } = await startHub({ env });
     await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
     await hub.stop();

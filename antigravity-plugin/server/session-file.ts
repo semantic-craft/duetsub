@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { COMPANION_DEFAULT_PORT } from '../../src/companion/protocol';
 
 export const COMPANION_SESSION_FILE_VERSION = 1;
 
@@ -18,9 +19,13 @@ export interface CompanionSessionFileRecord {
 export function resolveDefaultSessionFilePath(
   env: NodeJS.ProcessEnv = process.env,
   homeDir?: string,
-): string {
-  return env.DUETSUB_SESSION_FILE?.trim() ||
-    path.join(homeDir ?? os.homedir(), '.cache', 'duetsub-companion', 'session.json');
+): string | null {
+  const explicit = env.DUETSUB_SESSION_FILE?.trim();
+  if (explicit) return explicit;
+  if (env.VITEST === 'true') return null;
+  const rawPort = env.DUETSUB_COMPANION_PORT?.trim();
+  if (rawPort && Number(rawPort) !== COMPANION_DEFAULT_PORT) return null;
+  return path.join(homeDir ?? os.homedir(), '.cache', 'duetsub-companion', 'session.json');
 }
 
 export async function writeCompanionSessionFile(
