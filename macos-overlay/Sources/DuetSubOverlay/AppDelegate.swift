@@ -69,7 +69,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher.start()
         installSignalHandlers()
         refresh()
-        panel.orderFrontRegardless()
+        showPanel()
 
         let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.refresh() }
         self.timer = timer
@@ -146,11 +146,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refresh() {
         let now = Self.monotonicMs
         let snapshot = model.diagnostics(at: now)
-        panel.render(snapshot)
-        summaryItem.title = snapshot.title.map { "DuetSub · \($0)" } ?? snapshot.state.label
-        lockItem.state = snapshot.isLocked ? .on : .off
-        for (index, item) in modeItems.enumerated() {
-            item.state = DisplayMode.allCases[index] == snapshot.displayMode ? .on : .off
+        if panel.isVisible { panel.render(snapshot) }
+        let summary = snapshot.title.map { "DuetSub · \($0)" } ?? snapshot.state.label
+        if summaryItem.title != summary { summaryItem.title = summary }
+        let lockState: NSControl.StateValue = snapshot.isLocked ? .on : .off
+        if lockItem.state != lockState { lockItem.state = lockState }
+        for (mode, item) in zip(DisplayMode.allCases, modeItems) {
+            let state: NSControl.StateValue = mode == snapshot.displayMode ? .on : .off
+            if item.state != state { item.state = state }
         }
         writeDiagnostics(snapshot, now: now)
     }
@@ -161,6 +164,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let changed = previous?.state != snapshot.state ||
             previous?.displayMode != snapshot.displayMode || previous?.isLocked != snapshot.isLocked ||
             previous?.activeTabId != snapshot.activeTabId || previous?.generation != snapshot.generation ||
+            previous?.siteLabel != snapshot.siteLabel ||
             previous?.snapshotCount != snapshot.snapshotCount || previous?.activeLine != snapshot.activeLine ||
             previous?.nextLine != snapshot.nextLine || previous?.paused != snapshot.paused ||
             previous?.playbackRate != snapshot.playbackRate || previous?.lastCommandAck != snapshot.lastCommandAck ||
@@ -197,7 +201,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func resetPosition() { panel.resetPosition() }
 
     @objc private func toggleVisibility() {
-        if panel.isVisible { panel.orderOut(nil) } else { panel.orderFrontRegardless() }
+        if panel.isVisible {
+            panel.orderOut(nil)
+        } else {
+            showPanel()
+        }
+    }
+
+    private func showPanel() {
+        panel.render(model.diagnostics(at: Self.monotonicMs))
+        panel.orderFrontRegardless()
     }
 
     @objc private func quit() { NSApplication.shared.terminate(nil) }

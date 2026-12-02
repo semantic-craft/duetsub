@@ -2,6 +2,46 @@ import XCTest
 @testable import DuetSubOverlayCore
 
 final class OverlayViewModelTests: XCTestCase {
+    func testDiagnosticsCueProgressFollowsPlaybackAndClearsInGaps() {
+        let model = OverlayViewModel()
+        model.setConnectionState(.waitingForTab)
+        model.receive(.sessionSnapshot(fixtureSnapshot), nowPerfMs: 0, nowEpochMs: 10000)
+        XCTAssertNil(model.diagnostics(at: 0).cueProgress)
+
+        model.receive(.playbackTick(fixtureTick(time: 1000)), nowPerfMs: 0, nowEpochMs: 10000)
+        XCTAssertEqual(model.diagnostics(at: 0).cueProgress, 0.0)
+        XCTAssertEqual(model.diagnostics(at: 1250).cueProgress, 0.5)
+        XCTAssertNil(model.diagnostics(at: 2500).cueProgress)
+    }
+
+    func testCueProgressClampsAndRejectsInvalidIntervals() {
+        let line = fixtureLines[0]
+        XCTAssertEqual(OverlayViewModel.cueProgress(for: line, at: 500), 0.0)
+        XCTAssertEqual(OverlayViewModel.cueProgress(for: line, at: 3600), 1.0)
+        let empty = PairedSubtitleLine(id: "empty", startMs: 1000, endMs: 1000,
+                                       topText: "", bottomText: "", machineTranslated: false)
+        XCTAssertNil(OverlayViewModel.cueProgress(for: empty, at: 1000))
+    }
+
+    func testDiagnosticsSiteLabelFollowsTheActiveSnapshot() {
+        let model = OverlayViewModel()
+        XCTAssertNil(model.diagnostics(at: 0).siteLabel)
+        model.setConnectionState(.waitingForTab)
+        let labels: [(SiteID, String)] = [
+            (.youtube, "YouTube"), (.netflix, "Netflix"), (.max, "Max"),
+            (.disneyplus, "Disney+"), (.primevideo, "Prime Video")
+        ]
+        for (site, label) in labels {
+            let snapshot = SessionSnapshot(tabId: 12, siteId: site, title: "Show 12", episodeKey: "ep-12",
+                                           generation: generation, topLang: "en", bottomLang: "zh-Hans",
+                                           lines: fixtureLines)
+            model.receive(.sessionSnapshot(snapshot), nowPerfMs: 0, nowEpochMs: 10000)
+            XCTAssertEqual(model.diagnostics(at: 0).siteLabel, label)
+        }
+        model.receive(.tabClosed(12), nowPerfMs: 0, nowEpochMs: 10000)
+        XCTAssertNil(model.diagnostics(at: 0).siteLabel)
+    }
+
     func testStateSyncAndStaleMessages() throws {
         let model = OverlayViewModel()
         XCTAssertEqual(model.state, .waitingForServer)

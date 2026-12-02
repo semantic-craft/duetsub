@@ -40,6 +40,7 @@ public struct DiagnosticsSnapshot: Codable, Equatable {
     public let activeTabId: Int?
     public let episodeKey: String?
     public let title: String?
+    public let siteLabel: String?
     public let generation: CompanionGeneration?
     public let timeMs: Double?
     public let paused: Bool?
@@ -48,6 +49,7 @@ public struct DiagnosticsSnapshot: Codable, Equatable {
     public let activeIndex: Int?
     public let nextIndex: Int?
     public let activeLine: PairedSubtitleLine?
+    public let cueProgress: Double?
     public let nextLine: PairedSubtitleLine?
     public let snapshotCount: Int
     public let tickCount: Int
@@ -178,16 +180,34 @@ public final class OverlayViewModel {
         let cursor = time.map { timeline.locate(atMs: $0) }
         let activeIndex = cursor?.activeIndex
         let nextIndex = cursor?.nextIndex
+        let activeLine = activeIndex.map { timeline.lines[$0] }
         return DiagnosticsSnapshot(
             state: state, displayMode: displayMode, isLocked: isLocked,
             activeTabId: activeTabId, episodeKey: snapshot?.episodeKey, title: snapshot?.title,
+            siteLabel: snapshot.map { Self.siteLabel(for: $0.siteId.rawValue) },
             generation: tick?.generation ?? snapshot?.generation,
             timeMs: time, paused: tick?.paused, playbackRate: tick?.playbackRate,
             canControlPlayback: commandSnapshot != nil,
             activeIndex: activeIndex, nextIndex: nextIndex,
-            activeLine: activeIndex.map { timeline.lines[$0] },
+            activeLine: activeLine, cueProgress: Self.cueProgress(for: activeLine, at: time),
             nextLine: nextIndex.map { timeline.lines[$0] },
             snapshotCount: snapshotCount, tickCount: tickCount, lastCommandAck: lastCommandAck
         )
+    }
+
+    static func cueProgress(for line: PairedSubtitleLine?, at timeMs: Double?) -> Double? {
+        guard let line, let timeMs, line.endMs > line.startMs else { return nil }
+        return min(1, max(0, (timeMs - line.startMs) / (line.endMs - line.startMs)))
+    }
+
+    private static func siteLabel(for siteID: String) -> String {
+        switch siteID {
+        case "youtube": return "YouTube"
+        case "netflix": return "Netflix"
+        case "max": return "Max"
+        case "disneyplus": return "Disney+"
+        case "primevideo": return "Prime Video"
+        default: return siteID.capitalized
+        }
     }
 }
