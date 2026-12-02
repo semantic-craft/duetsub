@@ -33,6 +33,11 @@ import { createMacBrowserFocuser, type BrowserFocuser } from './browser-focus';
 const DEFAULT_BIND_RETRY_DELAY_MS = 150;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 5_000;
+const DEFAULT_EXTENSION_DISCONNECT_GRACE_MS = 5_000;
+const DEFAULT_MAX_MISSED_PONGS = 2;
+const DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
+const DEFAULT_MAX_PENDING_COMMANDS_PER_PANE = 32;
+const DEFAULT_MAX_PANE_BUFFERED_BYTES = 1024 * 1024;
 const FORBIDDEN_RESPONSE =
   'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n';
 
@@ -62,16 +67,56 @@ export interface CompanionHubOptions {
   readonly bindRetryDelayMs?: number;
   readonly heartbeatIntervalMs?: number;
   readonly commandTimeoutMs?: number;
+  readonly extensionDisconnectGraceMs?: number;
+  readonly maxMissedPongs?: number;
+  readonly maxPayloadBytes?: number;
+  readonly maxPendingCommandsPerPane?: number;
+  readonly maxPaneBufferedBytes?: number;
   readonly focusBrowserApp?: BrowserFocuser;
   readonly now?: () => number;
+}
+
+export interface CompanionHubDiagnostics {
+  readonly extensionConnections: number;
+  readonly paneConnections: number;
+  readonly trackedTabs: number;
+  readonly pendingCommands: number;
+  readonly rejectedUpgrades: number;
+  readonly droppedStaleMessages: number;
+  readonly reapedZombieSockets: number;
+  readonly backpressureDroppedTicks: number;
+  readonly rateLimitedCommands: number;
+}
+
+interface Connection {
+  readonly socket: WebSocket;
+  missedPongs: number;
+}
+
+interface ExtensionConnection extends Connection {
+  readonly role: 'extension';
+  readonly routedTabs: Map<number, number>;
+}
+
+interface PaneConnection extends Connection {
+  readonly role: 'pane';
+  readonly pendingIds: Set<string>;
+}
+
+type ClientConnection = ExtensionConnection | PaneConnection;
+
+interface TabOwner {
+  readonly extension: ExtensionConnection;
+  readonly rawTabId: number;
 }
 
 interface PendingCommand {
   readonly cmdId: string;
   readonly action: CompanionCommandMessage['action'];
-  readonly paneSocket: WebSocket;
-  readonly extensionSocket: WebSocket;
+  readonly pane: PaneConnection;
+  readonly extension: ExtensionConnection;
   readonly timer: ReturnType<typeof setTimeout>;
+  phase: 'awaiting-ack' | 'focusing';
 }
 
 export class CompanionHub {
@@ -82,16 +127,28 @@ export class CompanionHub {
   private readonly bindRetryDelayMs: number;
   private readonly heartbeatIntervalMs: number;
   private readonly commandTimeoutMs: number;
+  private readonly extensionDisconnectGraceMs: number;
+  private readonly maxMissedPongs: number;
+  private readonly maxPendingCommandsPerPane: number;
+  private readonly maxPaneBufferedBytes: number;
   private readonly focusBrowserApp: BrowserFocuser;
   private readonly now: () => number;
 
   private readonly httpServer: HttpServer;
   private readonly wss: WebSocketServer;
-  private readonly extensionSockets = new Set<WebSocket>();
-  private readonly paneSockets = new Set<WebSocket>();
+  private readonly connections = new Map<WebSocket, ClientConnection>();
+  private readonly tabOwners = new Map<number, TabOwner>();
+  private readonly disconnectTimers = new Set<ReturnType<typeof setTimeout>>();
   private readonly pendingCommands = new Map<string, PendingCommand>();
+  private readonly counters = {
+    rejectedUpgrades: 0,
+    droppedStaleMessages: 0,
+    reapedZombieSockets: 0,
+    backpressureDroppedTicks: 0,
+    rateLimitedCommands: 0,
+  };
 
-  private activeExtensionSocket: WebSocket | null = null;
+  private nextRoutedTabId = Number.MAX_SAFE_INTEGER;
   private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
   private boundPort: number | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
@@ -113,6 +170,13 @@ export class CompanionHub {
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.commandTimeoutMs =
       options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.extensionDisconnectGraceMs =
+      options.extensionDisconnectGraceMs ?? DEFAULT_EXTENSION_DISCONNECT_GRACE_MS;
+    this.maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS;
+    this.maxPendingCommandsPerPane =
+      options.maxPendingCommandsPerPane ?? DEFAULT_MAX_PENDING_COMMANDS_PER_PANE;
+    this.maxPaneBufferedBytes =
+      options.maxPaneBufferedBytes ?? DEFAULT_MAX_PANE_BUFFERED_BYTES;
     this.focusBrowserApp =
       options.focusBrowserApp ?? createMacBrowserFocuser({ env });
     this.now = options.now ?? (() => Date.now());
@@ -121,7 +185,10 @@ export class CompanionHub {
       res.writeHead(404, { Connection: 'close' });
       res.end();
     });
-    this.wss = new WebSocketServer({ noServer: true });
+    this.wss = new WebSocketServer({
+      noServer: true,
+      maxPayload: options.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES,
+    });
 
     this.httpServer.on('upgrade', (req, socket, head) => {
       this.handleUpgrade(req, socket, head);
@@ -165,20 +232,15 @@ export class CompanionHub {
     }
 
     for (const pending of this.pendingCommands.values()) {
-      clearTimeout(pending.timer);
+      this.releasePending(pending);
     }
-    this.pendingCommands.clear();
-
-    for (const ws of this.extensionSockets) {
-      ws.terminate();
+    for (const timer of this.disconnectTimers) {
+      clearTimeout(timer);
     }
-    this.extensionSockets.clear();
-    this.activeExtensionSocket = null;
-
-    for (const ws of this.paneSockets) {
-      ws.terminate();
-    }
-    this.paneSockets.clear();
+    this.disconnectTimers.clear();
+    this.connections.clear();
+    this.tabOwners.clear();
+    this.arbitratorState = INITIAL_ARBITRATOR_STATE;
 
     for (const ws of this.wss.clients) {
       ws.terminate();
@@ -202,6 +264,20 @@ export class CompanionHub {
   getAddress(): CompanionHubAddress | null {
     if (this.boundPort === null) return null;
     return this.buildAddress(this.boundPort);
+  }
+
+  getDiagnostics(): CompanionHubDiagnostics {
+    let extensionConnections = 0;
+    for (const connection of this.connections.values()) {
+      if (connection.role === 'extension') extensionConnections += 1;
+    }
+    return Object.freeze({
+      extensionConnections,
+      paneConnections: this.connections.size - extensionConnections,
+      trackedTabs: this.arbitratorState.tabs.size,
+      pendingCommands: this.pendingCommands.size,
+      ...this.counters,
+    });
   }
 
   getBootstrapPayload(): PaneBootstrapPayload {
@@ -233,13 +309,17 @@ export class CompanionHub {
   ): void {
     const role = this.authorizeUpgrade(req);
     if (role === null) {
+      this.counters.rejectedUpgrades += 1;
       rejectUpgrade(socket);
       return;
     }
 
+    let accepted = false;
     this.wss.handleUpgrade(req, socket, head, (ws) => {
+      accepted = true;
       this.handleConnection(ws, role);
     });
+    if (!accepted) this.counters.rejectedUpgrades += 1;
   }
 
   private authorizeUpgrade(req: IncomingMessage): ClientRole | null {
@@ -282,33 +362,30 @@ export class CompanionHub {
   }
 
   private handleConnection(ws: WebSocket, role: ClientRole): void {
+    const connection: ClientConnection =
+      role === 'extension'
+        ? { role, socket: ws, missedPongs: 0, routedTabs: new Map() }
+        : { role, socket: ws, missedPongs: 0, pendingIds: new Set() };
+    this.connections.set(ws, connection);
+
     ws.on('error', () => undefined);
+    ws.on('pong', () => {
+      connection.missedPongs = 0;
+    });
+    ws.on('message', (data) => {
+      this.handleRawMessage(connection, data);
+    });
+    ws.on('close', () => {
+      this.handleClose(connection);
+    });
 
-    if (role === 'extension') {
-      this.extensionSockets.add(ws);
-      this.activeExtensionSocket = ws;
-
-      ws.on('message', (data) => {
-        this.handleExtensionRawMessage(ws, data);
-      });
-      ws.on('close', () => {
-        this.handleExtensionClose(ws);
-      });
-
+    if (connection.role === 'extension') {
       this.sendJson(ws, {
         version: COMPANION_PROTOCOL_VERSION,
         type: 'request-sync',
       });
       return;
     }
-
-    this.paneSockets.add(ws);
-    ws.on('message', (data) => {
-      this.handlePaneRawMessage(ws, data);
-    });
-    ws.on('close', () => {
-      this.handlePaneClose(ws);
-    });
 
     this.sendJson(ws, selectTabListMessage(this.arbitratorState));
     const activeTab = getActiveTab(this.arbitratorState);
@@ -320,128 +397,148 @@ export class CompanionHub {
     }
   }
 
-  private handleExtensionClose(ws: WebSocket): void {
-    this.extensionSockets.delete(ws);
-    if (this.activeExtensionSocket === ws) {
-      this.activeExtensionSocket = this.findFallbackExtensionSocket();
+  private handleClose(connection: ClientConnection): void {
+    if (!this.connections.delete(connection.socket)) return;
+    if (connection.role === 'extension') {
+      this.handleExtensionClose(connection);
+    } else {
+      for (const cmdId of connection.pendingIds) {
+        const pending = this.pendingCommands.get(cmdId);
+        if (pending !== undefined) this.releasePending(pending);
+      }
+    }
+  }
+
+  private handleExtensionClose(extension: ExtensionConnection): void {
+    for (const pending of this.pendingCommands.values()) {
+      if (pending.extension !== extension) continue;
+      this.releasePending(pending);
+      this.rejectCommand(pending.pane, pending.cmdId, 'extension-disconnected');
     }
 
-    for (const [cmdId, pending] of this.pendingCommands.entries()) {
-      if (pending.extensionSocket !== ws) continue;
-      clearTimeout(pending.timer);
-      this.pendingCommands.delete(cmdId);
-      this.sendJson(pending.paneSocket, {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId,
-        ok: false,
-        handledAtEpochMs: this.now(),
-        error: 'extension-disconnected',
+    if (extension.routedTabs.size === 0) return;
+    const timer = setTimeout(() => {
+      this.disconnectTimers.delete(timer);
+      this.expireExtensionTabs(extension);
+    }, this.extensionDisconnectGraceMs);
+    this.disconnectTimers.add(timer);
+    timer.unref?.();
+  }
+
+  private expireExtensionTabs(extension: ExtensionConnection): void {
+    const previousActiveTabId = this.arbitratorState.activeTabId;
+    for (const routedTabId of extension.routedTabs.values()) {
+      this.tabOwners.delete(routedTabId);
+      const result = reduceArbitrator(this.arbitratorState, {
+        type: 'tab-closed',
+        tabId: routedTabId,
       });
+      this.arbitratorState = result.state;
+    }
+    extension.routedTabs.clear();
+    this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
+    if (previousActiveTabId !== this.arbitratorState.activeTabId) {
+      this.broadcastActiveTabState();
     }
   }
 
-  private handlePaneClose(ws: WebSocket): void {
-    this.paneSockets.delete(ws);
-    for (const [cmdId, pending] of this.pendingCommands.entries()) {
-      if (pending.paneSocket !== ws) continue;
-      clearTimeout(pending.timer);
-      this.pendingCommands.delete(cmdId);
-    }
-  }
-
-  private handleExtensionRawMessage(ws: WebSocket, data: RawData): void {
+  private handleRawMessage(connection: ClientConnection, data: RawData): void {
+    if (!this.connections.has(connection.socket)) return;
+    connection.missedPongs = 0;
     const message = parseWireFrame(data);
     if (message === undefined) return;
 
-    switch (message.type) {
-      case 'ping':
-        this.sendJson(ws, {
-          version: COMPANION_PROTOCOL_VERSION,
-          type: 'pong',
-          sentAtEpochMs: message.sentAtEpochMs,
-        });
-        return;
-      case 'pong':
-        return;
-      case 'session-snapshot': {
-        const result = reduceArbitrator(this.arbitratorState, {
-          type: 'snapshot',
-          message,
-        });
-        if (!result.accepted) return;
-        this.arbitratorState = result.state;
-        this.broadcastArbitratorUpdate(result, message);
-        return;
+    if (message.type === 'ping') {
+      this.sendJson(connection.socket, {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'pong',
+        sentAtEpochMs: message.sentAtEpochMs,
+      });
+      return;
+    }
+    if (message.type === 'pong') return;
+
+    if (connection.role === 'extension') {
+      switch (message.type) {
+        case 'session-snapshot':
+        case 'playback-tick':
+        case 'tab-closed':
+          this.handleExtensionTabMessage(connection, message);
+          return;
+        case 'command-ack':
+          this.handleExtensionCommandAck(connection, message);
+          return;
       }
-      case 'playback-tick': {
-        const result = reduceArbitrator(this.arbitratorState, {
-          type: 'tick',
-          message,
-        });
-        if (!result.accepted) return;
-        this.arbitratorState = result.state;
-        this.broadcastArbitratorUpdate(result, message);
-        return;
-      }
-      case 'tab-closed': {
-        const result = reduceArbitrator(this.arbitratorState, {
-          type: 'tab-closed',
-          tabId: message.tabId,
-        });
-        if (!result.accepted) return;
-        this.arbitratorState = result.state;
-        this.broadcastArbitratorUpdate(result, message);
-        return;
-      }
-      case 'command-ack':
-        this.handleExtensionCommandAck(message);
-        return;
-      default:
-        return;
+    } else if (message.type === 'companion-command') {
+      this.handlePaneCommand(connection, message);
     }
   }
 
-  private handlePaneRawMessage(ws: WebSocket, data: RawData): void {
-    const message = parseWireFrame(data);
-    if (message === undefined) return;
-
-    switch (message.type) {
-      case 'ping':
-        this.sendJson(ws, {
-          version: COMPANION_PROTOCOL_VERSION,
-          type: 'pong',
-          sentAtEpochMs: message.sentAtEpochMs,
-        });
-        return;
-      case 'pong':
-        return;
-      case 'companion-command':
-        this.handlePaneCommand(ws, message);
-        return;
-      default:
-        return;
+  private allocateTabId(extension: ExtensionConnection, rawTabId: number): number {
+    let routedTabId = rawTabId;
+    if (this.tabOwners.has(routedTabId)) {
+      do {
+        routedTabId = this.nextRoutedTabId;
+        this.nextRoutedTabId =
+          routedTabId === 0 ? Number.MAX_SAFE_INTEGER : routedTabId - 1;
+      } while (this.tabOwners.has(routedTabId));
     }
+    extension.routedTabs.set(rawTabId, routedTabId);
+    this.tabOwners.set(routedTabId, { extension, rawTabId });
+    return routedTabId;
+  }
+
+  private handleExtensionTabMessage(
+    extension: ExtensionConnection,
+    message: SessionSnapshotMessage | PlaybackTickMessage | TabClosedMessage,
+  ): void {
+    const rawTabId = message.tabId;
+    let routedTabId = extension.routedTabs.get(rawTabId);
+    if (routedTabId === undefined) {
+      if (message.type !== 'session-snapshot') {
+        this.counters.droppedStaleMessages += 1;
+        return;
+      }
+      routedTabId = this.allocateTabId(extension, rawTabId);
+    }
+    const routed = { ...message, tabId: routedTabId };
+    const result = reduceArbitrator(
+      this.arbitratorState,
+      routed.type === 'session-snapshot'
+        ? { type: 'snapshot', message: routed }
+        : routed.type === 'playback-tick'
+          ? { type: 'tick', message: routed }
+          : { type: 'tab-closed', tabId: routedTabId },
+    );
+    if (!result.accepted) {
+      this.counters.droppedStaleMessages += 1;
+      return;
+    }
+
+    if (routed.type === 'tab-closed') {
+      extension.routedTabs.delete(rawTabId);
+      this.tabOwners.delete(routedTabId);
+    }
+    this.arbitratorState = result.state;
+    this.broadcastArbitratorUpdate(result, routed);
   }
 
   private handlePaneCommand(
-    paneSocket: WebSocket,
+    pane: PaneConnection,
     command: CompanionCommandMessage,
   ): void {
+    if (this.pendingCommands.has(command.cmdId)) {
+      this.rejectCommand(pane, command.cmdId, 'duplicate-cmd-id');
+      return;
+    }
+
     if (command.action === 'pin-tab') {
       const result = reduceArbitrator(this.arbitratorState, {
         type: 'pin-tab',
         tabId: command.tabId,
       });
       if (!result.accepted) {
-        this.sendJson(paneSocket, {
-          version: COMPANION_PROTOCOL_VERSION,
-          type: 'command-ack',
-          cmdId: command.cmdId,
-          ok: false,
-          handledAtEpochMs: this.now(),
-          error: result.reason,
-        });
+        this.rejectCommand(pane, command.cmdId, result.reason);
         return;
       }
 
@@ -450,7 +547,7 @@ export class CompanionHub {
       if (result.activeTabChanged) {
         this.broadcastActiveTabState();
       }
-      this.sendJson(paneSocket, {
+      this.sendJson(pane.socket, {
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
         cmdId: command.cmdId,
@@ -460,95 +557,116 @@ export class CompanionHub {
       return;
     }
 
+    if (pane.pendingIds.size >= this.maxPendingCommandsPerPane) {
+      this.counters.rateLimitedCommands += 1;
+      this.rejectCommand(pane, command.cmdId, 'too-many-pending-commands');
+      return;
+    }
+
     const targetTabId =
       command.targetTabId ??
       (command.action === 'focus-tab' ? command.tabId : undefined) ??
       this.arbitratorState.activeTabId;
 
-    const extensionSocket = this.getOpenExtensionSocket();
-    if (extensionSocket === null) {
-      this.sendJson(paneSocket, {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: this.now(),
-        error: 'extension-disconnected',
-      });
-      return;
-    }
-
     if (targetTabId === null) {
-      this.sendJson(paneSocket, {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: this.now(),
-        error: 'no-active-tab',
-      });
+      const hasExtension = [...this.connections.values()].some(
+        (connection) =>
+          connection.role === 'extension' &&
+          connection.socket.readyState === WebSocket.OPEN,
+      );
+      this.rejectCommand(
+        pane,
+        command.cmdId,
+        hasExtension ? 'no-active-tab' : 'extension-disconnected',
+      );
       return;
     }
 
-    if (this.pendingCommands.has(command.cmdId)) {
-      this.sendJson(paneSocket, {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: this.now(),
-        error: 'duplicate-cmd-id',
-      });
+    const owner = this.tabOwners.get(targetTabId);
+    if (owner === undefined) {
+      this.rejectCommand(pane, command.cmdId, 'unknown-tab');
+      return;
+    }
+    const { extension, rawTabId } = owner;
+    if (
+      !this.connections.has(extension.socket) ||
+      extension.socket.readyState !== WebSocket.OPEN
+    ) {
+      this.rejectCommand(pane, command.cmdId, 'extension-disconnected');
       return;
     }
 
     const timer = setTimeout(() => {
       const pending = this.pendingCommands.get(command.cmdId);
       if (pending === undefined) return;
-      this.pendingCommands.delete(command.cmdId);
-      this.sendJson(pending.paneSocket, {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: this.now(),
-        error: 'command-timeout',
-      });
+      this.releasePending(pending);
+      this.rejectCommand(pending.pane, pending.cmdId, 'command-timeout');
     }, this.commandTimeoutMs);
     timer.unref?.();
 
+    pane.pendingIds.add(command.cmdId);
     this.pendingCommands.set(command.cmdId, {
       cmdId: command.cmdId,
       action: command.action,
-      paneSocket,
-      extensionSocket,
+      pane,
+      extension,
       timer,
+      phase: 'awaiting-ack',
     });
 
-    const forwarded: CompanionCommandMessage = {
-      ...command,
-      targetTabId,
-    };
-    this.sendJson(extensionSocket, forwarded);
+    const forwarded: CompanionCommandMessage =
+      command.action === 'focus-tab'
+        ? { ...command, targetTabId: rawTabId, tabId: rawTabId }
+        : { ...command, targetTabId: rawTabId };
+    this.sendJson(extension.socket, forwarded);
   }
 
-  private handleExtensionCommandAck(ack: CommandAckMessage): void {
-    const pending = this.pendingCommands.get(ack.cmdId);
-    if (pending === undefined) return;
+  private releasePending(pending: PendingCommand): void {
     clearTimeout(pending.timer);
-    this.pendingCommands.delete(ack.cmdId);
+    this.pendingCommands.delete(pending.cmdId);
+    pending.pane.pendingIds.delete(pending.cmdId);
+  }
+
+  private rejectCommand(pane: PaneConnection, cmdId: string, error: string): void {
+    this.sendJson(pane.socket, {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId,
+      ok: false,
+      handledAtEpochMs: this.now(),
+      error,
+    });
+  }
+
+  private handleExtensionCommandAck(
+    extension: ExtensionConnection,
+    ack: CommandAckMessage,
+  ): void {
+    const pending = this.pendingCommands.get(ack.cmdId);
+    if (
+      pending === undefined ||
+      pending.extension !== extension ||
+      pending.phase !== 'awaiting-ack'
+    ) {
+      this.counters.droppedStaleMessages += 1;
+      return;
+    }
 
     if (pending.action === 'focus-tab' && ack.ok) {
+      pending.phase = 'focusing';
       void Promise.resolve()
         .then(() => this.focusBrowserApp(ack.browserHint))
         .catch(() => undefined)
         .finally(() => {
-          this.sendJson(pending.paneSocket, ack);
+          if (this.pendingCommands.get(ack.cmdId) !== pending) return;
+          this.releasePending(pending);
+          this.sendJson(pending.pane.socket, ack);
         });
       return;
     }
 
-    this.sendJson(pending.paneSocket, ack);
+    this.releasePending(pending);
+    this.sendJson(pending.pane.socket, ack);
   }
 
   private broadcastArbitratorUpdate(
@@ -580,39 +698,30 @@ export class CompanionHub {
   }
 
   private broadcastToPanes(message: CompanionWireMessage): void {
-    if (this.paneSockets.size === 0) return;
-    const serialized = JSON.stringify(message);
-    for (const ws of this.paneSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        ws.send(serialized, () => undefined);
+    let serialized: string | undefined;
+    for (const connection of this.connections.values()) {
+      if (connection.role === 'pane') {
+        serialized ??= JSON.stringify(message);
+        this.sendJson(connection.socket, message, serialized);
       }
     }
   }
 
-  private sendJson(ws: WebSocket, message: CompanionWireMessage): void {
+  private sendJson(
+    ws: WebSocket,
+    message: CompanionWireMessage,
+    serialized?: string,
+  ): void {
     if (ws.readyState !== WebSocket.OPEN) return;
-    ws.send(JSON.stringify(message), () => undefined);
-  }
-
-  private getOpenExtensionSocket(): WebSocket | null {
     if (
-      this.activeExtensionSocket !== null &&
-      this.activeExtensionSocket.readyState === WebSocket.OPEN
+      message.type === 'playback-tick' &&
+      this.connections.get(ws)?.role === 'pane' &&
+      ws.bufferedAmount > this.maxPaneBufferedBytes
     ) {
-      return this.activeExtensionSocket;
+      this.counters.backpressureDroppedTicks += 1;
+      return;
     }
-    const fallback = this.findFallbackExtensionSocket();
-    this.activeExtensionSocket = fallback;
-    return fallback;
-  }
-
-  private findFallbackExtensionSocket(): WebSocket | null {
-    for (const ws of this.extensionSockets) {
-      if (ws.readyState === WebSocket.OPEN) {
-        return ws;
-      }
-    }
-    return null;
+    ws.send(serialized ?? JSON.stringify(message), () => undefined);
   }
 
   private startHeartbeat(): void {
@@ -623,16 +732,18 @@ export class CompanionHub {
         type: 'ping',
         sentAtEpochMs: this.now(),
       };
-      const serialized = JSON.stringify(ping);
-      for (const ws of this.extensionSockets) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(serialized, () => undefined);
+      for (const connection of this.connections.values()) {
+        const ws = connection.socket;
+        if (ws.readyState !== WebSocket.OPEN) continue;
+        if (connection.missedPongs >= this.maxMissedPongs) {
+          this.counters.reapedZombieSockets += 1;
+          this.handleClose(connection);
+          ws.terminate();
+          continue;
         }
-      }
-      for (const ws of this.paneSockets) {
-        if (ws.readyState === WebSocket.OPEN) {
-          ws.send(serialized, () => undefined);
-        }
+        connection.missedPongs += 1;
+        ws.ping(undefined, undefined, () => undefined);
+        this.sendJson(ws, ping);
       }
     }, this.heartbeatIntervalMs);
     this.heartbeatTimer.unref?.();

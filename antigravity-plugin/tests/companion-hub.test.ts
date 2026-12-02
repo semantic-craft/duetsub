@@ -18,7 +18,6 @@ import { createMacBrowserFocuser } from '../server/browser-focus';
 import {
   CompanionHub,
   type CompanionHubOptions,
-  type PaneBootstrapPayload,
 } from '../server/hub';
 import {
   PANE_RESOURCE_URI,
@@ -47,9 +46,8 @@ class TestWsClient {
   private constructor(ws: WebSocket) {
     this.ws = ws;
     ws.on('message', (data) => {
-      const parsed = parseCompanionWireMessage(
-        JSON.parse(rawDataToText(data)) as unknown,
-      );
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
       if (parsed === undefined) return;
       const waiterIndex = this.waiters.findIndex((w) => w.predicate(parsed));
       if (waiterIndex >= 0) {
@@ -102,16 +100,14 @@ class TestWsClient {
     this.queue.length = 0;
   }
 
-  nextMessage<T extends CompanionWireMessage = CompanionWireMessage>(
-    predicate: (msg: CompanionWireMessage) => msg is T = (
-      _msg: CompanionWireMessage,
-    ): _msg is T => true,
+  nextMessage<T extends CompanionWireMessage>(
+    predicate: (msg: CompanionWireMessage) => msg is T,
     timeoutMs = 2_000,
   ): Promise<T> {
-    const queuedIndex = this.queue.findIndex(predicate);
-    if (queuedIndex >= 0) {
-      const [found] = this.queue.splice(queuedIndex, 1);
-      return Promise.resolve(found as T);
+    const found = this.queue.find(predicate);
+    if (found !== undefined) {
+      this.queue.splice(this.queue.indexOf(found), 1);
+      return Promise.resolve(found);
     }
 
     return new Promise<T>((resolve, reject) => {
@@ -122,7 +118,10 @@ class TestWsClient {
       }, timeoutMs);
       this.waiters.push({
         predicate,
-        resolve: resolve as (msg: CompanionWireMessage) => void,
+        resolve: (message) => {
+          if (predicate(message)) resolve(message);
+          else reject(new Error('Message did not match predicate'));
+        },
         reject,
         timer,
       });
@@ -361,6 +360,25 @@ describe('CompanionHub and MCP App server', () => {
     );
     expect(initialTabList.tabs).toEqual([]);
     expect(initialTabList.activeTabId).toBeNull();
+    const diagnostics = hub.getDiagnostics();
+    expect(diagnostics).toEqual({
+      extensionConnections: 1,
+      paneConnections: 1,
+      trackedTabs: 0,
+      pendingCommands: 0,
+      rejectedUpgrades: invalidCases.length,
+      droppedStaleMessages: 0,
+      reapedZombieSockets: 0,
+      backpressureDroppedTicks: 0,
+      rateLimitedCommands: 0,
+    });
+    expect(Object.isFrozen(diagnostics)).toBe(true);
+    expect(JSON.stringify(diagnostics)).not.toContain(bootstrap.sessionToken);
+
+    ext.send(makeSnapshot(1));
+    await pane.nextMessage((msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot');
+    expect(hub.getDiagnostics().trackedTabs).toBe(1);
+    expect(diagnostics.trackedTabs).toBe(0);
   });
 
   it('V3 env allowlist: accepts extra extension IDs and origins from environment variables', async () => {
@@ -416,9 +434,8 @@ describe('CompanionHub and MCP App server', () => {
     let simulatedTimeMs = 1_200;
     let simulatedPaused = false;
     ext.ws.on('message', (data) => {
-      const parsed = parseCompanionWireMessage(
-        JSON.parse(rawDataToText(data)) as unknown,
-      );
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
       if (parsed?.type !== 'companion-command') return;
       expect(parsed.targetTabId).toBe(101);
       if (parsed.action === 'toggle-play') {
@@ -542,6 +559,37 @@ describe('CompanionHub and MCP App server', () => {
     );
     expect(timeoutAck.ok).toBe(false);
     expect(timeoutAck.error).toBe('command-timeout');
+
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: 'cmd-timeout',
+      ok: true,
+      handledAtEpochMs: Date.now(),
+    });
+    ext.send(makeTick(5, {
+      generation: {
+        contentGeneration: 0,
+        selectionGeneration: 0,
+        clockGeneration: 0,
+      },
+    }));
+    ext.send(makeTick(999));
+    ext.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 42,
+    });
+    await ext.nextMessage(
+      (msg): msg is Extract<CompanionWireMessage, { type: 'pong' }> =>
+        msg.type === 'pong' && msg.sentAtEpochMs === 42,
+    );
+    expect(hub.getDiagnostics()).toMatchObject({
+      trackedTabs: 1,
+      pendingCommands: 0,
+      droppedStaleMessages: 3,
+    });
+    expect(hub.getBootstrapPayload().activeTick).toBeNull();
   });
 
   it('V6: recovers after hub restart on the same port with rotated sessionToken in < 3000ms', async () => {
@@ -628,9 +676,8 @@ describe('CompanionHub and MCP App server', () => {
 
     const extReceivedCommands: CompanionCommandMessage[] = [];
     ext.ws.on('message', (data) => {
-      const parsed = parseCompanionWireMessage(
-        JSON.parse(rawDataToText(data)) as unknown,
-      );
+      const raw: unknown = JSON.parse(rawDataToText(data));
+      const parsed = parseCompanionWireMessage(raw);
       if (parsed?.type !== 'companion-command') return;
       extReceivedCommands.push(parsed);
       if (parsed.action === 'focus-tab') {
@@ -897,27 +944,26 @@ describe('CompanionHub and MCP App server', () => {
       name: 'open_duetsub_pane',
       arguments: {},
     });
-    const structured = openResult.structuredContent as unknown as PaneBootstrapPayload;
-    expect(structured.port).toBe(port);
-    expect(structured.wsUrl).toBe(`ws://127.0.0.1:${port}/ws?role=pane`);
-    expect(structured.sessionToken).toMatch(/^[0-9a-f]{64}$/);
-    expect(structured.tabList.activeTabId).toBe(33);
-    expect(structured.activeSnapshot?.title).toBe('Andor S02E03');
-    expect(structured.activeTick?.timeMs).toBe(6_200);
+    const sessionToken = hub.getBootstrapPayload().sessionToken;
+    expect(sessionToken).toMatch(/^[0-9a-f]{64}$/);
+    expect(openResult.structuredContent).toMatchObject({
+      port,
+      wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`,
+      sessionToken,
+      tabList: { activeTabId: 33 },
+      activeSnapshot: { title: 'Andor S02E03' },
+      activeTick: { timeMs: 6_200 },
+    });
 
     const openContentText = JSON.stringify(openResult.content);
     expect(openContentText).toContain('Andor S02E03');
-    expect(openContentText).not.toContain(structured.sessionToken);
+    expect(openContentText).not.toContain(sessionToken);
 
     const bootstrapResult = await mcpClient.callTool({
       name: 'duetsub_bootstrap',
       arguments: {},
     });
-    const bootstrapStructured =
-      bootstrapResult.structuredContent as unknown as PaneBootstrapPayload;
-    expect(bootstrapStructured.sessionToken).toBe(structured.sessionToken);
-    expect(JSON.stringify(bootstrapResult.content)).not.toContain(
-      bootstrapStructured.sessionToken,
-    );
+    expect(bootstrapResult.structuredContent).toMatchObject({ sessionToken });
+    expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
   });
 });
