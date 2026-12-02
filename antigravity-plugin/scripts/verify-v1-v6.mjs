@@ -968,16 +968,24 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         const capsuleVisible = document.querySelector('.resume-follow-btn')?.classList.contains('is-visible') ?? false;
         document.querySelector('.resume-follow-btn')?.click();
         const capsuleHiddenAfterClick = !(document.querySelector('.resume-follow-btn')?.classList.contains('is-visible') ?? true);
-        const modeBtn = document.querySelector('.dock-mode-btn');
-        modeBtn.click();
-        const modeAfter1 = modeBtn.textContent;
-        modeBtn.click();
-        const modeAfter2 = modeBtn.textContent;
-        modeBtn.click();
-        const modeAfter3 = modeBtn.textContent;
         const firstLine = document.querySelectorAll('.lyric-line')[1];
+        const shows = (selector) => getComputedStyle(firstLine.querySelector(selector)).display !== 'none';
+        const buttons = [...document.querySelectorAll('.mode-seg [data-display-mode]')];
+        const modes = ['top-only', 'bottom-only', 'bilingual'].map((mode) => {
+          const button = document.querySelector('[data-display-mode="' + mode + '"]');
+          button?.click();
+          const selected = button && buttons.length === 3 && buttons.every((candidate) => {
+            const active = candidate === button;
+            return candidate.classList.contains('is-on') === active &&
+              candidate.getAttribute('aria-selected') === String(active) &&
+              stage.classList.contains('mode-' + candidate.dataset.displayMode) === active;
+          });
+          const showsExpectedTracks = shows('.lyric-top') === (mode !== 'bottom-only') &&
+            shows('.lyric-bottom') === (mode !== 'top-only');
+          return selected && showsExpectedTracks ? button.textContent : null;
+        });
         firstLine.click();
-        return { capsuleVisible, capsuleHiddenAfterClick, modes: [modeAfter1, modeAfter2, modeAfter3] };
+        return { capsuleVisible, capsuleHiddenAfterClick, modes };
       })()`,
       returnByValue: true,
     });
@@ -1020,6 +1028,7 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         paneVal.activeText.includes('Scene 4') &&
         interVal.capsuleVisible &&
         interVal.capsuleHiddenAfterClick &&
+        JSON.stringify(interVal.modes) === JSON.stringify(['仅原文', '仅译文', '双语']) &&
         seekTriggered &&
         paneCdp.errors.length === 0,
     };

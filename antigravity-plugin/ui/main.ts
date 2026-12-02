@@ -25,15 +25,17 @@ import {
   type TabSummary,
 } from '../../src/companion/protocol';
 import {
+  SUBTITLE_DISPLAY_MODES,
   clearManualScroll,
+  computeCueProgressRatio,
   createScrollGuardState,
   formatTimestampMs,
   isAutoScrollPaused,
   markManualScroll,
-  nextSubtitleDisplayMode,
   parsePaneBootstrapPayload,
   remainingScrollPauseMs,
-  siteDisplayBadge,
+  selectSubtitleDisplayMode,
+  siteDisplayLabel,
   subtitleDisplayModeLabel,
   type PaneBootstrapPayload,
   type ScrollGuardState,
@@ -52,6 +54,7 @@ const SVG_NS = 'http://www.w3.org/2000/svg';
 const PROGRAMMATIC_SCROLL_WINDOW_MS = 450;
 const SEEK_FEEDBACK_DURATION_MS = 320;
 const TOAST_AUTO_HIDE_MS = 2_600;
+const LYRICS_PANEL_ID = 'lyrics-panel';
 const EMPTY_CURSOR: LyricsCursor = {
   activeIndex: -1,
   anchorIndex: -1,
@@ -60,9 +63,8 @@ const EMPTY_CURSOR: LyricsCursor = {
 
 interface PaneElements {
   readonly statusDot: HTMLSpanElement;
-  readonly siteBadge: HTMLSpanElement;
   readonly showTitle: HTMLHeadingElement;
-  readonly headerSubtitle: HTMLDivElement;
+  readonly kickerText: HTMLSpanElement;
   readonly pinBtn: HTMLButtonElement;
   readonly headerSwitcher: HTMLDivElement;
   readonly tabSelect: HTMLSelectElement;
@@ -71,22 +73,24 @@ interface PaneElements {
   readonly emptyTitle: HTMLParagraphElement;
   readonly emptyDesc: HTMLParagraphElement;
   readonly lyricsList: HTMLDivElement;
-  readonly topSpacer: HTMLDivElement;
-  readonly bottomSpacer: HTMLDivElement;
   readonly resumeFollowBtn: HTMLButtonElement;
   readonly dockToast: HTMLDivElement;
   readonly rewindBtn: HTMLButtonElement;
   readonly playPauseBtn: HTMLButtonElement;
-  readonly playPauseLabel: HTMLSpanElement;
-  readonly playPauseIconWrap: HTMLSpanElement;
-  readonly modeBtn: HTMLButtonElement;
+  readonly modeButtons: readonly HTMLButtonElement[];
   readonly focusBtn: HTMLButtonElement;
+}
+
+interface LyricRow {
+  readonly button: HTMLButtonElement;
+  readonly meterFill: HTMLSpanElement;
 }
 
 class DuetSubPaneController {
   private readonly elements: PaneElements;
   private readonly wsClient: CompanionPaneWsClient;
   private readonly app: App;
+  private readonly stageResizeObserver: ResizeObserver;
 
   private tabList: TabListMessage | null = null;
   private snapshot: SessionSnapshotMessage | null = null;
@@ -94,7 +98,7 @@ class DuetSubPaneController {
   private displayMode: SubtitleDisplayMode = 'bilingual';
   private scrollGuard: ScrollGuardState = createScrollGuardState();
   private connectionStatus: PaneConnectionStatus = 'disconnected';
-  private lineButtons: HTMLButtonElement[] = [];
+  private lyricRows: LyricRow[] = [];
   private lastCursor: LyricsCursor = EMPTY_CURSOR;
   private lastCenteredIndex = -1;
   private receivedBootstrap = false;
@@ -119,6 +123,8 @@ class DuetSubPaneController {
       onTick: (message) => this.handleTick(message),
       onTabClosed: (message) => this.handleTabClosed(message),
     });
+    this.stageResizeObserver = new ResizeObserver(() => this.centerCurrentLine('auto'));
+    this.stageResizeObserver.observe(this.elements.lyricsStage);
 
     this.bindDomEvents();
     this.renderChrome();
@@ -173,6 +179,7 @@ class DuetSubPaneController {
 
   dispose(): void {
     this.stopAnimationLoop();
+    this.stageResizeObserver.disconnect();
     this.clearScrollGuardTimer();
     this.clearToastTimer();
     this.clearSeekingFeedback();
@@ -234,7 +241,7 @@ class DuetSubPaneController {
       resumeFollowBtn,
       rewindBtn,
       playPauseBtn,
-      modeBtn,
+      modeButtons,
       focusBtn,
       pinBtn,
       tabSelect,
@@ -285,8 +292,36 @@ class DuetSubPaneController {
       void this.dispatchCommand({ action: 'toggle-play' });
     });
 
-    modeBtn.addEventListener('click', () => {
-      this.cycleDisplayMode();
+    modeButtons.forEach((button, index) => {
+      button.addEventListener('click', () => {
+        this.setDisplayMode(button.dataset.displayMode);
+      });
+      button.addEventListener('keydown', (event) => {
+        if (event.metaKey || event.ctrlKey || event.altKey) return;
+        const last = modeButtons.length - 1;
+        let next: number;
+        switch (event.key) {
+          case 'ArrowLeft':
+            next = index === 0 ? last : index - 1;
+            break;
+          case 'ArrowRight':
+            next = index === last ? 0 : index + 1;
+            break;
+          case 'Home':
+            next = 0;
+            break;
+          case 'End':
+            next = last;
+            break;
+          default:
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        const nextButton = modeButtons[next];
+        this.setDisplayMode(nextButton.dataset.displayMode);
+        nextButton.focus();
+      });
     });
 
     focusBtn.addEventListener('click', () => {
@@ -345,8 +380,10 @@ class DuetSubPaneController {
 
   private handleConnectionStatus(status: PaneConnectionStatus): void {
     this.connectionStatus = status;
-    this.elements.statusDot.dataset.status = status;
-    this.elements.statusDot.title = statusLabel(status);
+    const { statusDot } = this.elements;
+    statusDot.dataset.status = status;
+    statusDot.title = statusLabel(status);
+    statusDot.setAttribute('aria-label', statusDot.title);
 
     if (status === 'reconnecting') {
       this.showToast('连接中断，正在自动重连…', 'info', true);
@@ -454,45 +491,43 @@ class DuetSubPaneController {
   private clearDisplayedSession(): void {
     this.snapshot = null;
     this.clock = undefined;
-    this.lineButtons = [];
+    this.lyricRows = [];
     this.lastCursor = EMPTY_CURSOR;
     this.lastCenteredIndex = -1;
     this.stopAnimationLoop();
     this.resumeAutoFollow(false);
     this.clearSeekingFeedback();
-    this.clearLyricsDomNodes();
-  }
-
-  private clearLyricsDomNodes(): void {
-    const { lyricsList, topSpacer, bottomSpacer } = this.elements;
-    lyricsList.replaceChildren(topSpacer, bottomSpacer);
+    this.elements.lyricsList.replaceChildren();
   }
 
   private rebuildLyricsDom(lines: readonly PairedSubtitleLine[]): void {
-    const { lyricsList, topSpacer, bottomSpacer } = this.elements;
     const fragment = document.createDocumentFragment();
-    fragment.appendChild(topSpacer);
-
-    const buttons: HTMLButtonElement[] = [];
+    const rows: LyricRow[] = [];
     for (const line of lines) {
       const btn = document.createElement('button');
       btn.type = 'button';
       btn.className = 'lyric-line is-future';
       btn.dataset.lineId = line.id;
 
-      const meta = document.createElement('div');
-      meta.className = 'lyric-meta';
+      const timeRow = document.createElement('span');
+      timeRow.className = 'lyric-time-row';
 
       const time = document.createElement('span');
       time.className = 'lyric-time';
       time.textContent = formatTimestampMs(line.startMs);
-      meta.appendChild(time);
+
+      const meter = document.createElement('span');
+      meter.className = 'lyric-meter';
+      meter.setAttribute('aria-hidden', 'true');
+      const meterFill = document.createElement('span');
+      meter.appendChild(meterFill);
+      timeRow.append(time, meter);
 
       if (line.machineTranslated) {
         const badge = document.createElement('span');
         badge.className = 'lyric-ai-badge';
         badge.textContent = 'AI';
-        meta.appendChild(badge);
+        timeRow.appendChild(badge);
       }
 
       const top = document.createElement('span');
@@ -503,18 +538,17 @@ class DuetSubPaneController {
       bottom.className = 'lyric-bottom';
       bottom.textContent = line.bottomText;
 
-      btn.append(meta, top, bottom);
+      btn.append(timeRow, top, bottom);
       btn.addEventListener('click', () => {
         this.handleLineClick(line, btn);
       });
 
-      buttons.push(btn);
+      rows.push({ button: btn, meterFill });
       fragment.appendChild(btn);
     }
 
-    fragment.appendChild(bottomSpacer);
-    lyricsList.replaceChildren(fragment);
-    this.lineButtons = buttons;
+    this.elements.lyricsList.replaceChildren(fragment);
+    this.lyricRows = rows;
   }
 
   private handleLineClick(
@@ -546,30 +580,26 @@ class DuetSubPaneController {
     }
   }
 
-  private cycleDisplayMode(): void {
-    this.displayMode = nextSubtitleDisplayMode(this.displayMode);
-    const { lyricsStage, modeBtn } = this.elements;
-    lyricsStage.classList.remove(
-      'mode-bilingual',
-      'mode-top-only',
-      'mode-bottom-only',
-    );
-    lyricsStage.classList.add(`mode-${this.displayMode}`);
-    modeBtn.textContent = subtitleDisplayModeLabel(this.displayMode);
+  private setDisplayMode(requested: string | undefined): void {
+    const mode = selectSubtitleDisplayMode(this.displayMode, requested);
+    if (mode === this.displayMode) return;
 
-    if (!isAutoScrollPaused(this.scrollGuard, performance.now())) {
-      const targetIndex =
-        this.lastCursor.activeIndex >= 0
-          ? this.lastCursor.activeIndex
-          : this.lastCursor.anchorIndex;
-      if (targetIndex >= 0) {
-        this.centerLineAt(targetIndex, 'auto');
-      }
+    const { lyricsStage, modeButtons } = this.elements;
+    lyricsStage.classList.replace(`mode-${this.displayMode}`, `mode-${mode}`);
+    this.displayMode = mode;
+    for (const button of modeButtons) {
+      const selected = button.dataset.displayMode === mode;
+      button.classList.toggle('is-on', selected);
+      button.setAttribute('aria-selected', String(selected));
+      button.tabIndex = selected ? 0 : -1;
+      if (selected) lyricsStage.setAttribute('aria-labelledby', button.id);
     }
+
+    this.centerCurrentLine('auto');
   }
 
   private engageManualScroll(): void {
-    if (this.lineButtons.length === 0) return;
+    if (this.lyricRows.length === 0) return;
     const nowMs = performance.now();
     this.scrollGuard = markManualScroll(this.scrollGuard, nowMs);
     this.elements.resumeFollowBtn.classList.add('is-visible');
@@ -589,15 +619,7 @@ class DuetSubPaneController {
     this.scrollGuard = clearManualScroll(this.scrollGuard);
     this.elements.resumeFollowBtn.classList.remove('is-visible');
 
-    if (scrollNow) {
-      const targetIndex =
-        this.lastCursor.activeIndex >= 0
-          ? this.lastCursor.activeIndex
-          : this.lastCursor.anchorIndex;
-      if (targetIndex >= 0) {
-        this.centerLineAt(targetIndex, 'smooth');
-      }
-    }
+    if (scrollNow) this.centerCurrentLine('smooth');
   }
 
   private clearScrollGuardTimer(): void {
@@ -611,7 +633,7 @@ class DuetSubPaneController {
     return (
       this.clock !== undefined &&
       !this.clock.paused &&
-      this.lineButtons.length > 0
+      this.lyricRows.length > 0
     );
   }
 
@@ -632,10 +654,10 @@ class DuetSubPaneController {
     }
   }
 
-  private readonly onAnimationFrame = (): void => {
+  private readonly onAnimationFrame = (nowPerfMs: number): void => {
     this.rafId = null;
     if (!this.shouldRunAnimationLoop()) return;
-    this.updateCursorVisuals(performance.now(), 'smooth', false);
+    this.updateCursorVisuals(nowPerfMs, 'smooth', false);
     if (this.shouldRunAnimationLoop()) {
       this.rafId = requestAnimationFrame(this.onAnimationFrame);
     }
@@ -646,7 +668,7 @@ class DuetSubPaneController {
     centerBehavior: ScrollBehavior,
     forceCenter: boolean,
   ): void {
-    if (this.snapshot === null || this.lineButtons.length === 0) {
+    if (this.snapshot === null || this.lyricRows.length === 0) {
       return;
     }
 
@@ -666,6 +688,12 @@ class DuetSubPaneController {
       this.lastCursor = cursor;
     }
 
+    if (cursor.activeIndex >= 0) {
+      const line = this.snapshot.lines[cursor.activeIndex];
+      const ratio = computeCueProgressRatio(currentTimeMs, line.startMs, line.endMs);
+      this.lyricRows[cursor.activeIndex].meterFill.style.transform = `scaleX(${ratio})`;
+    }
+
     const centerIndex =
       cursor.activeIndex >= 0 ? cursor.activeIndex : cursor.anchorIndex;
     if (
@@ -678,9 +706,9 @@ class DuetSubPaneController {
   }
 
   private applyLineClasses(cursor: LyricsCursor): void {
-    const count = this.lineButtons.length;
+    const count = this.lyricRows.length;
     for (let i = 0; i < count; i += 1) {
-      const btn = this.lineButtons[i];
+      const { button: btn } = this.lyricRows[i];
       const isActive = i === cursor.activeIndex;
       const isNext = !isActive && i === cursor.nextIndex;
       const isPast = isLinePast(i, cursor);
@@ -689,6 +717,7 @@ class DuetSubPaneController {
       btn.classList.toggle('is-active', isActive);
       btn.classList.toggle('is-next', isNext);
       btn.classList.toggle('is-past', isPast);
+      btn.classList.toggle('is-prev-near', isPast && i === cursor.activeIndex - 1);
       btn.classList.toggle('is-future', isFuture);
 
       if (isActive) {
@@ -700,7 +729,7 @@ class DuetSubPaneController {
   }
 
   private centerLineAt(index: number, behavior: ScrollBehavior): void {
-    const btn = this.lineButtons[index];
+    const btn = this.lyricRows[index]?.button;
     if (btn === undefined) return;
 
     const stage = this.elements.lyricsStage;
@@ -716,6 +745,12 @@ class DuetSubPaneController {
     this.programmaticScrollUntilPerfMs =
       performance.now() + PROGRAMMATIC_SCROLL_WINDOW_MS;
     stage.scrollTo({ top: targetTop, behavior });
+  }
+
+  private centerCurrentLine(behavior: ScrollBehavior): void {
+    if (isAutoScrollPaused(this.scrollGuard, performance.now())) return;
+    const { activeIndex, anchorIndex } = this.lastCursor;
+    this.centerLineAt(activeIndex >= 0 ? activeIndex : anchorIndex, behavior);
   }
 
   private getActiveTabSummary(): TabSummary | undefined {
@@ -739,32 +774,26 @@ class DuetSubPaneController {
 
   private renderChrome(): void {
     const {
-      siteBadge,
       showTitle,
-      headerSubtitle,
+      kickerText,
       pinBtn,
       headerSwitcher,
       tabSelect,
       rewindBtn,
       playPauseBtn,
-      playPauseLabel,
-      playPauseIconWrap,
       focusBtn,
     } = this.elements;
 
     const activeTab = this.getActiveTabSummary();
     const siteId = this.snapshot?.siteId ?? activeTab?.siteId;
-    if (siteId !== undefined) {
-      const badge = siteDisplayBadge(siteId);
-      siteBadge.hidden = false;
-      siteBadge.dataset.site = siteId;
-      siteBadge.textContent = badge.code;
-      siteBadge.title = badge.label;
-    } else {
-      siteBadge.hidden = true;
-      delete siteBadge.dataset.site;
-      siteBadge.textContent = '';
-    }
+    const isPinned = this.tabList !== null && this.tabList.pinnedTabId !== null;
+    const kicker = [
+      siteId === undefined ? statusLabel(this.connectionStatus) : siteDisplayLabel(siteId),
+      this.snapshot === null ? '' : subtitleLanguagePair(this.snapshot),
+      isPinned ? '已锁定' : '',
+    ].filter(Boolean).join(' · ');
+    kickerText.textContent = kicker;
+    kickerText.title = kicker;
 
     const resolvedTitle =
       this.snapshot?.title.trim() ||
@@ -773,22 +802,6 @@ class DuetSubPaneController {
     showTitle.textContent = resolvedTitle;
     showTitle.title = resolvedTitle;
 
-    if (this.snapshot !== null) {
-      const langs = [this.snapshot.topLang, this.snapshot.bottomLang]
-        .map((lang) => lang.trim())
-        .filter((lang) => lang.length > 0)
-        .join(' · ');
-      const countText = `${this.snapshot.lines.length} 句`;
-      headerSubtitle.textContent =
-        langs.length > 0 ? `${langs} · ${countText}` : countText;
-    } else if (activeTab !== undefined) {
-      headerSubtitle.textContent = activeTab.hasSubtitles
-        ? '正在同步字幕…'
-        : '当前标签页暂无双语字幕';
-    } else {
-      headerSubtitle.textContent = '';
-    }
-
     const tabs = this.tabList?.tabs ?? [];
     if (tabs.length > 1) {
       headerSwitcher.hidden = false;
@@ -796,7 +809,7 @@ class DuetSubPaneController {
       for (const tab of tabs) {
         const option = document.createElement('option');
         option.value = String(tab.tabId);
-        const siteLabel = siteDisplayBadge(tab.siteId).label;
+        const siteLabel = siteDisplayLabel(tab.siteId);
         const tabTitle = tab.title.trim() || `标签页 ${tab.tabId}`;
         const stateTag = tab.playing ? ' · 播放中' : '';
         option.textContent = `${siteLabel} · ${tabTitle}${stateTag}`;
@@ -812,25 +825,21 @@ class DuetSubPaneController {
 
     const isConnected = this.connectionStatus === 'connected';
     const hasTarget = this.getActiveTargetTabId() !== undefined;
-    const isPinned = this.tabList !== null && this.tabList.pinnedTabId !== null;
 
     pinBtn.disabled = !isConnected || (!hasTarget && !isPinned);
     pinBtn.setAttribute('aria-pressed', String(isPinned));
-    pinBtn.textContent = isPinned ? '已锁定' : '锁定';
-    pinBtn.title = isPinned
-      ? '取消标签页锁定，恢复自动跟随正在播放的标签页'
-      : '锁定当前剧集标签页';
+    pinBtn.title = isPinned ? '取消锁定' : '锁定当前标签页';
+    pinBtn.setAttribute('aria-label', pinBtn.title);
 
     const isPlaying =
       this.clock !== undefined
         ? !this.clock.paused
         : Boolean(activeTab?.playing);
-    playPauseLabel.textContent = isPlaying ? '暂停' : '播放';
-    playPauseBtn.setAttribute('aria-pressed', String(isPlaying));
-    playPauseBtn.setAttribute('aria-label', isPlaying ? '暂停播放' : '开始播放');
-    playPauseIconWrap.replaceChildren(
-      createSvgIcon(isPlaying ? 'pause' : 'play'),
-    );
+    const playPauseLabel = isPlaying ? '暂停' : '播放';
+    if (playPauseBtn.getAttribute('aria-label') !== playPauseLabel) {
+      playPauseBtn.setAttribute('aria-label', playPauseLabel);
+      playPauseBtn.replaceChildren(createSvgIcon(isPlaying ? 'pause' : 'play'));
+    }
 
     rewindBtn.disabled = !isConnected || !hasTarget;
     playPauseBtn.disabled = !isConnected || !hasTarget;
@@ -839,7 +848,7 @@ class DuetSubPaneController {
 
   private renderEmptyState(): void {
     const { emptyState, emptyTitle, emptyDesc, lyricsList } = this.elements;
-    const hasLines = this.lineButtons.length > 0;
+    const hasLines = this.lyricRows.length > 0;
 
     emptyState.hidden = hasLines;
     lyricsList.hidden = !hasLines;
@@ -953,30 +962,30 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   statusDot.className = 'status-dot';
   statusDot.dataset.status = 'disconnected';
   statusDot.title = statusLabel('disconnected');
-
-  const siteBadge = document.createElement('span');
-  siteBadge.className = 'site-badge';
-  siteBadge.hidden = true;
+  statusDot.setAttribute('role', 'img');
+  statusDot.setAttribute('aria-label', statusDot.title);
 
   const titleWrap = document.createElement('div');
   titleWrap.className = 'header-title-wrap';
+
+  const kicker = document.createElement('div');
+  kicker.className = 'show-kicker';
+  const kickerText = document.createElement('span');
+  kickerText.className = 'show-kicker-text';
+  kicker.append(statusDot, kickerText);
 
   const showTitle = document.createElement('h1');
   showTitle.className = 'show-title';
   showTitle.textContent = 'DuetSub Companion';
 
-  const headerSubtitle = document.createElement('div');
-  headerSubtitle.className = 'header-subtitle';
-
-  titleWrap.append(showTitle, headerSubtitle);
+  titleWrap.append(kicker, showTitle);
 
   const pinBtn = document.createElement('button');
   pinBtn.type = 'button';
   pinBtn.className = 'pin-btn';
-  pinBtn.setAttribute('aria-pressed', 'false');
-  pinBtn.textContent = '锁定';
+  pinBtn.appendChild(createSvgIcon('pin'));
 
-  headerMain.append(statusDot, siteBadge, titleWrap, pinBtn);
+  headerMain.append(titleWrap, pinBtn);
 
   const headerSwitcher = document.createElement('div');
   headerSwitcher.className = 'header-switcher';
@@ -994,8 +1003,8 @@ function buildPaneDom(root: HTMLElement): PaneElements {
 
   const lyricsStage = document.createElement('div');
   lyricsStage.className = 'lyrics-stage mode-bilingual';
-  lyricsStage.setAttribute('role', 'region');
-  lyricsStage.setAttribute('aria-label', '双语字幕歌词流');
+  lyricsStage.id = LYRICS_PANEL_ID;
+  lyricsStage.setAttribute('role', 'tabpanel');
 
   const emptyState = document.createElement('div');
   emptyState.className = 'empty-state';
@@ -1016,15 +1025,6 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   lyricsList.className = 'lyrics-list';
   lyricsList.hidden = true;
 
-  const topSpacer = document.createElement('div');
-  topSpacer.className = 'lyrics-spacer';
-  topSpacer.setAttribute('aria-hidden', 'true');
-
-  const bottomSpacer = document.createElement('div');
-  bottomSpacer.className = 'lyrics-spacer';
-  bottomSpacer.setAttribute('aria-hidden', 'true');
-
-  lyricsList.append(topSpacer, bottomSpacer);
   lyricsStage.append(emptyState, lyricsList);
 
   const resumeFollowBtn = document.createElement('button');
@@ -1042,12 +1042,33 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   dockToast.setAttribute('role', 'status');
   dockToast.hidden = true;
 
+  const modeSegment = document.createElement('div');
+  modeSegment.className = 'mode-seg';
+  modeSegment.setAttribute('role', 'tablist');
+  modeSegment.setAttribute('aria-label', '字幕显示模式');
+  const modeButtons = SUBTITLE_DISPLAY_MODES.map((mode) => {
+    const button = document.createElement('button');
+    const selected = mode === 'bilingual';
+    button.id = `display-mode-${mode}`;
+    button.type = 'button';
+    button.className = selected ? 'mode-seg-btn is-on' : 'mode-seg-btn';
+    button.dataset.displayMode = mode;
+    button.textContent = subtitleDisplayModeLabel(mode);
+    button.setAttribute('role', 'tab');
+    button.setAttribute('aria-controls', LYRICS_PANEL_ID);
+    button.setAttribute('aria-selected', String(selected));
+    button.tabIndex = selected ? 0 : -1;
+    if (selected) lyricsStage.setAttribute('aria-labelledby', button.id);
+    return button;
+  });
+  modeSegment.append(...modeButtons);
+
   const dockControls = document.createElement('div');
   dockControls.className = 'dock-controls';
 
   const rewindBtn = document.createElement('button');
   rewindBtn.type = 'button';
-  rewindBtn.className = 'dock-btn';
+  rewindBtn.className = 'dock-btn dock-rewind-btn';
   rewindBtn.textContent = '-5s';
   rewindBtn.title = '后退 5 秒 (←)';
 
@@ -1056,38 +1077,22 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   playPauseBtn.className = 'dock-btn dock-btn-primary';
   playPauseBtn.title = '播放 / 暂停 (Space)';
 
-  const playPauseIconWrap = document.createElement('span');
-  playPauseIconWrap.style.display = 'inline-flex';
-  playPauseIconWrap.appendChild(createSvgIcon('play'));
-
-  const playPauseLabel = document.createElement('span');
-  playPauseLabel.textContent = '播放';
-
-  playPauseBtn.append(playPauseIconWrap, playPauseLabel);
-
-  const modeBtn = document.createElement('button');
-  modeBtn.type = 'button';
-  modeBtn.className = 'dock-btn dock-mode-btn';
-  modeBtn.textContent = subtitleDisplayModeLabel('bilingual');
-  modeBtn.title = '切换双语 / 仅原文 / 仅译文';
-
   const focusBtn = document.createElement('button');
   focusBtn.type = 'button';
   focusBtn.className = 'dock-btn';
-  focusBtn.textContent = '看画面';
+  focusBtn.append(createSvgIcon('external'), '看画面');
   focusBtn.title = '切回浏览器剧集标签页';
 
-  dockControls.append(rewindBtn, playPauseBtn, modeBtn, focusBtn);
-  dock.append(dockToast, dockControls);
+  dockControls.append(rewindBtn, playPauseBtn, focusBtn);
+  dock.append(dockToast, modeSegment, dockControls);
 
   shell.append(header, stageWrap, dock);
   root.replaceChildren(shell);
 
   return {
     statusDot,
-    siteBadge,
     showTitle,
-    headerSubtitle,
+    kickerText,
     pinBtn,
     headerSwitcher,
     tabSelect,
@@ -1096,32 +1101,34 @@ function buildPaneDom(root: HTMLElement): PaneElements {
     emptyTitle,
     emptyDesc,
     lyricsList,
-    topSpacer,
-    bottomSpacer,
     resumeFollowBtn,
     dockToast,
     rewindBtn,
     playPauseBtn,
-    playPauseLabel,
-    playPauseIconWrap,
-    modeBtn,
+    modeButtons,
     focusBtn,
   };
 }
 
-function createSvgIcon(kind: 'play' | 'pause' | 'captions'): SVGSVGElement {
+function createSvgIcon(kind: 'play' | 'pause' | 'pin' | 'external' | 'captions'): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, 'svg');
-  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('viewBox', kind === 'captions' ? '0 0 16 16' : '0 0 24 24');
   svg.setAttribute('aria-hidden', 'true');
   svg.setAttribute('class', 'icon');
 
   const path = document.createElementNS(SVG_NS, 'path');
   switch (kind) {
     case 'play':
-      path.setAttribute('d', 'M4.5 3.2v9.6a.6.6 0 0 0 .92.51l7.6-4.8a.6.6 0 0 0 0-1.02l-7.6-4.8a.6.6 0 0 0-.92.51Z');
+      path.setAttribute('d', 'M6 4 20 12 6 20Z');
       break;
     case 'pause':
-      path.setAttribute('d', 'M4 3.2a.7.7 0 0 1 .7-.7h1.6a.7.7 0 0 1 .7.7v9.6a.7.7 0 0 1-.7.7H4.7a.7.7 0 0 1-.7-.7V3.2Zm5 0a.7.7 0 0 1 .7-.7h1.6a.7.7 0 0 1 .7.7v9.6a.7.7 0 0 1-.7.7H9.7a.7.7 0 0 1-.7-.7V3.2Z');
+      path.setAttribute('d', 'M7 4h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm8 0h2a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1h-2a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Z');
+      break;
+    case 'pin':
+      path.setAttribute('d', 'M12 17v5 M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1h.5V4h-9v2H8a1 1 0 0 1 1 1z');
+      break;
+    case 'external':
+      path.setAttribute('d', 'M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6 M15 3h6v6 M10 14 21 3');
       break;
     case 'captions':
       path.setAttribute('d', 'M2.5 3.5A1.5 1.5 0 0 0 1 5v6a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 15 11V5a1.5 1.5 0 0 0-1.5-1.5h-11ZM2.5 5h11v6h-11V5Zm2 1.8a.65.65 0 0 0 0 1.3h4.5a.65.65 0 1 0 0-1.3H4.5Zm0 2.4a.65.65 0 0 0 0 1.3h7a.65.65 0 1 0 0-1.3h-7Z');
@@ -1168,6 +1175,15 @@ function statusLabel(status: PaneConnectionStatus): string {
       return exhaustive;
     }
   }
+}
+
+function subtitleLanguagePair({ topLang, bottomLang }: SessionSnapshotMessage): string {
+  const top = topLang.trim();
+  const bottom = bottomLang.trim();
+  if (/^en(?:-|$)/i.test(top) && /^zh-(?:hans(?:-|$)|cn$|sg$)/i.test(bottom)) {
+    return '英 / 简中';
+  }
+  return [top, bottom].filter(Boolean).join(' · ');
 }
 
 function isLinePast(index: number, cursor: LyricsCursor): boolean {

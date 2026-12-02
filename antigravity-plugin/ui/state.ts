@@ -15,7 +15,8 @@ export interface PaneBootstrapPayload {
   readonly activeTick: PlaybackTickMessage | null;
 }
 
-export type SubtitleDisplayMode = 'bilingual' | 'top-only' | 'bottom-only';
+export const SUBTITLE_DISPLAY_MODES = ['bilingual', 'top-only', 'bottom-only'] as const;
+export type SubtitleDisplayMode = (typeof SUBTITLE_DISPLAY_MODES)[number];
 
 export const SCROLL_GUARD_PAUSE_MS = 4_000;
 
@@ -23,10 +24,13 @@ export interface ScrollGuardState {
   readonly pausedUntilMs: number | null;
 }
 
-export interface SiteDisplayBadge {
-  readonly label: string;
-  readonly code: string;
-}
+const SITE_DISPLAY_LABELS: Record<SiteId, string> = {
+  netflix: 'Netflix',
+  max: 'Max',
+  disneyplus: 'Disney+',
+  youtube: 'YouTube',
+  primevideo: 'Prime Video',
+};
 
 export function parsePaneBootstrapPayload(
   raw: unknown,
@@ -80,21 +84,11 @@ export function parsePaneBootstrapPayload(
   };
 }
 
-export function nextSubtitleDisplayMode(
-  mode: SubtitleDisplayMode,
+export function selectSubtitleDisplayMode(
+  current: SubtitleDisplayMode,
+  requested: string | undefined,
 ): SubtitleDisplayMode {
-  switch (mode) {
-    case 'bilingual':
-      return 'top-only';
-    case 'top-only':
-      return 'bottom-only';
-    case 'bottom-only':
-      return 'bilingual';
-    default: {
-      const exhaustive: never = mode;
-      return exhaustive;
-    }
-  }
+  return SUBTITLE_DISPLAY_MODES.find((mode) => mode === requested) ?? current;
 }
 
 export function subtitleDisplayModeLabel(mode: SubtitleDisplayMode): string {
@@ -150,36 +144,29 @@ export function isAutoScrollPaused(
   return remainingScrollPauseMs(state, nowMs) > 0;
 }
 
+export function computeCueProgressRatio(
+  nowMs: number,
+  startMs: number,
+  endMs: number,
+): number {
+  const durationMs = endMs - startMs;
+  if (!Number.isFinite(nowMs) || !Number.isFinite(durationMs) || durationMs <= 0) {
+    return 0;
+  }
+  return Math.max(0, Math.min(1, (nowMs - startMs) / durationMs));
+}
+
 export function formatTimestampMs(ms: number): string {
   const safeMs = Number.isFinite(ms) ? Math.max(0, ms) : 0;
   const totalSeconds = Math.floor(safeMs / 1_000);
   const hours = Math.floor(totalSeconds / 3_600);
-  const minutes = Math.floor((totalSeconds % 3_600) / 60);
-  const seconds = totalSeconds % 60;
-  const paddedSeconds = String(seconds).padStart(2, '0');
-  if (hours > 0) {
-    return `${hours}:${String(minutes).padStart(2, '0')}:${paddedSeconds}`;
-  }
-  return `${minutes}:${paddedSeconds}`;
+  const minutes = String(Math.floor((totalSeconds % 3_600) / 60)).padStart(2, '0');
+  const seconds = String(totalSeconds % 60).padStart(2, '0');
+  return `${hours > 0 ? `${hours}:` : ''}${minutes}:${seconds}`;
 }
 
-export function siteDisplayBadge(siteId: SiteId): SiteDisplayBadge {
-  switch (siteId) {
-    case 'netflix':
-      return { label: 'Netflix', code: 'NF' };
-    case 'max':
-      return { label: 'Max', code: 'MAX' };
-    case 'disneyplus':
-      return { label: 'Disney+', code: 'D+' };
-    case 'youtube':
-      return { label: 'YouTube', code: 'YT' };
-    case 'primevideo':
-      return { label: 'Prime Video', code: 'PV' };
-    default: {
-      const exhaustive: never = siteId;
-      return exhaustive;
-    }
-  }
+export function siteDisplayLabel(siteId: SiteId): string {
+  return SITE_DISPLAY_LABELS[siteId];
 }
 
 export function buildPaneWsUrl(wsUrl: string, sessionToken: string): string {

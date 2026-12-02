@@ -14,14 +14,15 @@ import {
   SCROLL_GUARD_PAUSE_MS,
   buildPaneWsUrl,
   clearManualScroll,
+  computeCueProgressRatio,
   createScrollGuardState,
   formatTimestampMs,
   isAutoScrollPaused,
   markManualScroll,
-  nextSubtitleDisplayMode,
   parsePaneBootstrapPayload,
   remainingScrollPauseMs,
-  siteDisplayBadge,
+  selectSubtitleDisplayMode,
+  siteDisplayLabel,
   subtitleDisplayModeLabel,
   type PaneBootstrapPayload,
 } from '../ui/state';
@@ -284,35 +285,48 @@ describe('pane UI state helpers', () => {
     ).toBeUndefined();
   });
 
-  it('cycles subtitle display modes, formats timestamps, resolves site badges, and builds WS URLs', () => {
-    expect(nextSubtitleDisplayMode('bilingual')).toBe('top-only');
-    expect(nextSubtitleDisplayMode('top-only')).toBe('bottom-only');
-    expect(nextSubtitleDisplayMode('bottom-only')).toBe('bilingual');
+  it('selects any requested subtitle mode directly and ignores unknown selections', () => {
+    expect(selectSubtitleDisplayMode('bilingual', 'bottom-only')).toBe('bottom-only');
+    expect(selectSubtitleDisplayMode('bottom-only', 'top-only')).toBe('top-only');
+    expect(selectSubtitleDisplayMode('top-only', 'bilingual')).toBe('bilingual');
+    expect(selectSubtitleDisplayMode('top-only', 'top-only')).toBe('top-only');
+    expect(selectSubtitleDisplayMode('bottom-only', 'invalid')).toBe('bottom-only');
+    expect(selectSubtitleDisplayMode('top-only', undefined)).toBe('top-only');
 
     expect(subtitleDisplayModeLabel('bilingual')).toBe('双语');
     expect(subtitleDisplayModeLabel('top-only')).toBe('仅原文');
     expect(subtitleDisplayModeLabel('bottom-only')).toBe('仅译文');
+  });
 
-    expect(formatTimestampMs(0)).toBe('0:00');
-    expect(formatTimestampMs(-500)).toBe('0:00');
-    expect(formatTimestampMs(Number.NaN)).toBe('0:00');
-    expect(formatTimestampMs(5_400)).toBe('0:05');
-    expect(formatTimestampMs(65_000)).toBe('1:05');
+  it.each([
+    [500, 1_000, 3_000, 0],
+    [1_000, 1_000, 3_000, 0],
+    [1_500, 1_000, 3_000, 0.25],
+    [3_000, 1_000, 3_000, 1],
+    [4_000, 1_000, 3_000, 1],
+    [1_500, 1_000, 1_000, 0],
+    [1_500, 2_000, 1_000, 0],
+    [NaN, 1_000, 3_000, 0],
+    [1_500, 1_000, Infinity, 0],
+  ])('computes cue progress at %s ms for [%s, %s] as %s', (now, start, end, ratio) => {
+    expect(computeCueProgressRatio(now, start, end)).toBe(ratio);
+  });
+
+  it('formats timestamps, resolves site labels, and builds WS URLs', () => {
+    expect(formatTimestampMs(0)).toBe('00:00');
+    expect(formatTimestampMs(-500)).toBe('00:00');
+    expect(formatTimestampMs(Number.NaN)).toBe('00:00');
+    expect(formatTimestampMs(5_400)).toBe('00:05');
+    expect(formatTimestampMs(65_000)).toBe('01:05');
     expect(formatTimestampMs(3_599_999)).toBe('59:59');
     expect(formatTimestampMs(3_600_000)).toBe('1:00:00');
     expect(formatTimestampMs(3_661_000)).toBe('1:01:01');
 
-    expect(siteDisplayBadge('netflix')).toEqual({ label: 'Netflix', code: 'NF' });
-    expect(siteDisplayBadge('max')).toEqual({ label: 'Max', code: 'MAX' });
-    expect(siteDisplayBadge('disneyplus')).toEqual({
-      label: 'Disney+',
-      code: 'D+',
-    });
-    expect(siteDisplayBadge('youtube')).toEqual({ label: 'YouTube', code: 'YT' });
-    expect(siteDisplayBadge('primevideo')).toEqual({
-      label: 'Prime Video',
-      code: 'PV',
-    });
+    expect(siteDisplayLabel('netflix')).toBe('Netflix');
+    expect(siteDisplayLabel('max')).toBe('Max');
+    expect(siteDisplayLabel('disneyplus')).toBe('Disney+');
+    expect(siteDisplayLabel('youtube')).toBe('YouTube');
+    expect(siteDisplayLabel('primevideo')).toBe('Prime Video');
 
     expect(
       buildPaneWsUrl('ws://127.0.0.1:47821/ws?role=pane', 'tok+1/2='),
