@@ -16,6 +16,7 @@ import {
 const xhrUrls = new WeakMap<XMLHttpRequest, string>();
 const observedTimedText = new Map<string, string>();
 const MAX_OBSERVED_TIMED_TEXT = 8;
+const NETFLIX_COMPANION_SEEK_CHANNEL = 'duetsub-companion-netflix';
 let activeTrackRequest: NetflixTrackRequestMessage | undefined;
 let activeManifestCandidate: unknown;
 
@@ -26,7 +27,12 @@ export function startNetflixMainHook(): void {
   patchJsonParse();
   patchResponseJson();
   patchFetchAndXmlHttpRequest();
-  window.addEventListener('message', onTrackRequest);
+  window.addEventListener('message', onWindowMessage);
+}
+
+function onWindowMessage(event: MessageEvent<unknown>): void {
+  onTrackRequest(event);
+  onCompanionSeek(event);
 }
 
 function patchJsonParse(): void {
@@ -138,6 +144,99 @@ function onTrackRequest(event: MessageEvent<unknown>): void {
   if (ok) activeTrackRequest = message;
   postDuetSubMessage(netflixTrackRequestReady(message, ok));
   if (ok) void replayCachedTimedText(message);
+}
+
+function onCompanionSeek(event: MessageEvent<unknown>): void {
+  if (event.source !== window || !isPlainRecord(event.data)) return;
+  const data = event.data;
+  if (
+    data.channel !== NETFLIX_COMPANION_SEEK_CHANNEL ||
+    data.version !== 1 ||
+    data.type !== 'seek' ||
+    typeof data.requestId !== 'string' ||
+    data.requestId.trim().length === 0 ||
+    typeof data.timeMs !== 'number' ||
+    !Number.isFinite(data.timeMs) ||
+    data.timeMs < 0
+  ) {
+    return;
+  }
+
+  const handled = handleNetflixCompanionSeek(data.timeMs);
+  window.postMessage(
+    {
+      channel: NETFLIX_COMPANION_SEEK_CHANNEL,
+      version: 1,
+      type: 'seek-ack',
+      requestId: data.requestId,
+      handled,
+    },
+    window.location.origin,
+  );
+}
+
+export function handleNetflixCompanionSeek(
+  timeMs: number,
+  netflixRoot: unknown = readGlobalNetflix(),
+): boolean {
+  if (typeof timeMs !== 'number' || !Number.isFinite(timeMs) || timeMs < 0) {
+    return false;
+  }
+
+  try {
+    if (!isPlainRecord(netflixRoot)) return false;
+    const appContext = netflixRoot.appContext;
+    if (!isPlainRecord(appContext)) return false;
+    const state = appContext.state;
+    if (!isPlainRecord(state)) return false;
+    const playerApp = state.playerApp;
+    if (!isPlainRecord(playerApp) || typeof playerApp.getAPI !== 'function') {
+      return false;
+    }
+    const api: unknown = Reflect.apply(playerApp.getAPI, playerApp, []);
+    if (!isPlainRecord(api)) return false;
+    const videoPlayer = api.videoPlayer;
+    if (
+      !isPlainRecord(videoPlayer) ||
+      typeof videoPlayer.getAllPlayerSessionIds !== 'function' ||
+      typeof videoPlayer.getVideoPlayerBySessionId !== 'function'
+    ) {
+      return false;
+    }
+
+    const sessionIds: unknown = Reflect.apply(
+      videoPlayer.getAllPlayerSessionIds,
+      videoPlayer,
+      [],
+    );
+    if (!Array.isArray(sessionIds)) return false;
+
+    const targetMs = Math.round(timeMs);
+    for (const sessionId of sessionIds) {
+      if (typeof sessionId !== 'string' || sessionId.length === 0) continue;
+      const player: unknown = Reflect.apply(
+        videoPlayer.getVideoPlayerBySessionId,
+        videoPlayer,
+        [sessionId],
+      );
+      if (isPlainRecord(player) && typeof player.seek === 'function') {
+        Reflect.apply(player.seek, player, [targetMs]);
+        return true;
+      }
+    }
+    return false;
+  } catch {
+    return false;
+  }
+}
+
+function readGlobalNetflix(): unknown {
+  const root: unknown = globalThis;
+  return isPlainRecord(root) ? root.netflix : undefined;
+}
+
+function isPlainRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function currentObservation(

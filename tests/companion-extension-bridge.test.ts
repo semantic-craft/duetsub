@@ -1,0 +1,1300 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  BACKGROUND_HEARTBEAT_INTERVAL_MS,
+  BACKGROUND_RECONNECT_DELAYS_MS,
+  COMPANION_PORT_STORAGE_KEY,
+  createCompanionBackgroundBridge,
+  detectBrowserHint,
+  type CompanionBackgroundPortLike,
+  type CompanionBackgroundWebSocketLike,
+} from '../src/background/companion-bridge';
+import {
+  COMPANION_DEFAULT_PORT,
+  COMPANION_PORT_NAME,
+  COMPANION_PROTOCOL_VERSION,
+  parseCompanionPortMessage,
+  parseCompanionWireMessage,
+  type CompanionWireMessage,
+} from '../src/companion/protocol';
+import {
+  CompanionContentBridge,
+  NETFLIX_COMPANION_SEEK_CHANNEL,
+  readCompanionTitle,
+  requestNetflixCadmiumSeek,
+  resolveCompanionEpisodeKey,
+  toggleNativePictureInPicture,
+  type CompanionContentPortLike,
+  type CompanionPlaybackDriver,
+  type CompanionVideoLike,
+  type CompanionWindowLike,
+} from '../src/content/companion-bridge';
+import { createToggleView } from '../src/content/toggle-view';
+import { translate } from '../src/i18n';
+import {
+  handleNetflixCompanionSeek,
+  startNetflixMainHook,
+} from '../src/main/netflix-hook';
+
+class FakePortPair {
+  readonly content: CompanionContentPortLike;
+  readonly background: CompanionBackgroundPortLike;
+  readonly contentSent: unknown[] = [];
+  readonly backgroundSent: unknown[] = [];
+  disconnected = false;
+
+  readonly #contentMessageListeners = new Set<(message: unknown) => void>();
+  readonly #contentDisconnectListeners = new Set<() => void>();
+  readonly #bgMessageListeners = new Set<(message: unknown) => void>();
+  readonly #bgDisconnectListeners = new Set<() => void>();
+
+  constructor(
+    name: string,
+    tabId?: number,
+    windowId?: number,
+  ) {
+    this.content = {
+      name,
+      postMessage: (message: unknown) => {
+        if (this.disconnected) throw new Error('Port disconnected');
+        this.contentSent.push(message);
+        for (const listener of [...this.#bgMessageListeners]) {
+          listener(message);
+        }
+      },
+      disconnect: () => {
+        if (this.disconnected) return;
+        this.disconnected = true;
+        for (const listener of [...this.#bgDisconnectListeners]) {
+          listener();
+        }
+      },
+      onMessage: {
+        addListener: (cb) => {
+          this.#contentMessageListeners.add(cb);
+        },
+        removeListener: (cb) => {
+          this.#contentMessageListeners.delete(cb);
+        },
+      },
+      onDisconnect: {
+        addListener: (cb) => {
+          this.#contentDisconnectListeners.add(cb);
+        },
+        removeListener: (cb) => {
+          this.#contentDisconnectListeners.delete(cb);
+        },
+      },
+    };
+
+    this.background = {
+      name,
+      sender:
+        tabId === undefined && windowId === undefined
+          ? undefined
+          : {
+              tab: {
+                ...(tabId === undefined ? {} : { id: tabId }),
+                ...(windowId === undefined ? {} : { windowId }),
+              },
+            },
+      postMessage: (message: unknown) => {
+        if (this.disconnected) throw new Error('Port disconnected');
+        this.backgroundSent.push(message);
+        for (const listener of [...this.#contentMessageListeners]) {
+          listener(message);
+        }
+      },
+      disconnect: () => {
+        if (this.disconnected) return;
+        this.disconnected = true;
+        for (const listener of [...this.#contentDisconnectListeners]) {
+          listener();
+        }
+      },
+      onMessage: {
+        addListener: (cb) => {
+          this.#bgMessageListeners.add(cb);
+        },
+        removeListener: (cb) => {
+          this.#bgMessageListeners.delete(cb);
+        },
+      },
+      onDisconnect: {
+        addListener: (cb) => {
+          this.#bgDisconnectListeners.add(cb);
+        },
+        removeListener: (cb) => {
+          this.#bgDisconnectListeners.delete(cb);
+        },
+      },
+    };
+  }
+
+  simulateServiceWorkerRestart(): void {
+    if (this.disconnected) return;
+    this.disconnected = true;
+    for (const listener of [...this.#contentDisconnectListeners]) {
+      listener();
+    }
+  }
+}
+
+class FakeWebSocket implements CompanionBackgroundWebSocketLike {
+  readonly url: string;
+  readyState = 0;
+  readonly sentFrames: string[] = [];
+  readonly sentMessages: CompanionWireMessage[] = [];
+  closedWith: { readonly code?: number; readonly reason?: string } | null = null;
+
+  readonly #openListeners = new Set<() => void>();
+  readonly #messageListeners = new Set<
+    (event: { readonly data: unknown }) => void
+  >();
+  readonly #errorListeners = new Set<() => void>();
+  readonly #closeListeners = new Set<
+    (event: { readonly code?: number; readonly reason?: string }) => void
+  >();
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    if (this.readyState !== 1) throw new Error('WebSocket is not open');
+    this.sentFrames.push(data);
+    const parsed = parseCompanionWireMessage(JSON.parse(data));
+    if (parsed !== undefined) {
+      this.sentMessages.push(parsed);
+    }
+  }
+
+  close(code?: number, reason?: string): void {
+    this.closedWith = { code, reason };
+    if (this.readyState === 3) return;
+    this.readyState = 3;
+    for (const listener of [...this.#closeListeners]) {
+      listener({ code, reason });
+    }
+  }
+
+  addEventListener(type: 'open', listener: () => void): void;
+  addEventListener(
+    type: 'message',
+    listener: (event: { readonly data: unknown }) => void,
+  ): void;
+  addEventListener(type: 'error', listener: () => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: {
+      readonly code?: number;
+      readonly reason?: string;
+    }) => void,
+  ): void;
+  addEventListener(
+    type: 'open' | 'message' | 'error' | 'close',
+    listener:
+      | (() => void)
+      | ((event: { readonly data: unknown }) => void)
+      | ((event: { readonly code?: number; readonly reason?: string }) => void),
+  ): void {
+    if (type === 'open') {
+      this.#openListeners.add(listener as () => void);
+    } else if (type === 'message') {
+      this.#messageListeners.add(
+        listener as (event: { readonly data: unknown }) => void,
+      );
+    } else if (type === 'error') {
+      this.#errorListeners.add(listener as () => void);
+    } else {
+      this.#closeListeners.add(
+        listener as (event: {
+          readonly code?: number;
+          readonly reason?: string;
+        }) => void,
+      );
+    }
+  }
+
+  emitOpen(): void {
+    this.readyState = 1;
+    for (const listener of [...this.#openListeners]) {
+      listener();
+    }
+  }
+
+  emitServerMessage(message: CompanionWireMessage): void {
+    const serialized = JSON.stringify(message);
+    for (const listener of [...this.#messageListeners]) {
+      listener({ data: serialized });
+    }
+  }
+
+  emitError(): void {
+    for (const listener of [...this.#errorListeners]) {
+      listener();
+    }
+  }
+
+  emitClose(code = 1006, reason = ''): void {
+    this.readyState = 3;
+    for (const listener of [...this.#closeListeners]) {
+      listener({ code, reason });
+    }
+  }
+}
+
+class FakeVideo implements CompanionVideoLike {
+  currentTime = 10;
+  duration = 120;
+  paused = true;
+  playbackRate = 1;
+  playError: Error | undefined;
+  playCalls = 0;
+  pauseCalls = 0;
+
+  async play(): Promise<void> {
+    this.playCalls += 1;
+    if (this.playError !== undefined) {
+      throw this.playError;
+    }
+    this.paused = false;
+  }
+
+  pause(): void {
+    this.pauseCalls += 1;
+    this.paused = true;
+  }
+}
+
+function createFakeWindow(origin = 'https://www.netflix.com'): {
+  readonly win: CompanionWindowLike;
+  readonly posted: Array<{ readonly data: unknown; readonly origin: string }>;
+  dispatchFromSelf: (data: unknown) => void;
+} {
+  const listeners = new Set<(event: MessageEvent<unknown>) => void>();
+  const posted: Array<{ readonly data: unknown; readonly origin: string }> = [];
+  const win: CompanionWindowLike = {
+    location: { origin },
+    postMessage(message: unknown, targetOrigin: string) {
+      posted.push({ data: message, origin: targetOrigin });
+    },
+    addEventListener(_type, listener) {
+      listeners.add(listener);
+    },
+    removeEventListener(_type, listener) {
+      listeners.delete(listener);
+    },
+  };
+  return {
+    win,
+    posted,
+    dispatchFromSelf(data: unknown) {
+      for (const listener of [...listeners]) {
+        listener({
+          source: win,
+          data,
+        } as unknown as MessageEvent<unknown>);
+      }
+    },
+  };
+}
+
+const ORIGINAL_JSON_PARSE = JSON.parse;
+const ORIGINAL_RESPONSE_JSON = Response.prototype.json;
+
+afterEach(() => {
+  JSON.parse = ORIGINAL_JSON_PARSE;
+  Response.prototype.json = ORIGINAL_RESPONSE_JSON;
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
+
+describe('CompanionContentBridge', () => {
+  it('deduplicates repeated snapshots and clears lines when DuetSub is disabled', () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 11, 100);
+    const video = new FakeVideo();
+    const driver: CompanionPlaybackDriver = {
+      siteId: 'youtube',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => video.currentTime * 1_000,
+      getGeneration: () => ({
+        contentGeneration: 1,
+        selectionGeneration: 0,
+        clockGeneration: 1,
+      }),
+    };
+    const bridge = new CompanionContentBridge(driver, {
+      connectPort: () => pair.content,
+    });
+
+    const topCues = [
+      { start: 1_000, end: 3_000, text: 'Hello world', language: 'en' },
+      { start: 4_000, end: 6_000, text: 'Second line', language: 'en' },
+    ];
+    const bottomCues = [
+      { start: 1_000, end: 3_000, text: '你好世界', language: 'zh-Hant' },
+      { start: 4_000, end: 6_000, text: '第二行', language: 'zh-Hant' },
+    ];
+    const baseInput = {
+      enabled: true,
+      siteId: 'youtube' as const,
+      title: 'Demo Video',
+      episodeKey: 'abc123def',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      topLang: 'en',
+      bottomLang: 'zh-Hant',
+      topCues,
+      bottomCues,
+      topMachineTranslated: false,
+      bottomMachineTranslated: true,
+    };
+
+    bridge.syncSnapshot(baseInput);
+    bridge.syncSnapshot(baseInput);
+    bridge.syncSnapshot({
+      ...baseInput,
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 2 },
+    });
+    bridge.syncSnapshot({
+      ...baseInput,
+      topCues: [...topCues],
+      bottomCues: [...bottomCues],
+    });
+
+    expect(pair.contentSent).toHaveLength(1);
+    expect(pair.contentSent[0]).toMatchObject({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-snapshot',
+      siteId: 'youtube',
+      title: 'Demo Video',
+      episodeKey: 'abc123def',
+      topLang: 'en',
+      bottomLang: 'zh-Hant',
+    });
+    const firstSnapshot = parseCompanionPortMessage(pair.contentSent[0]);
+    expect(firstSnapshot?.type).toBe('content-snapshot');
+    if (firstSnapshot?.type === 'content-snapshot') {
+      expect(firstSnapshot.lines).toHaveLength(2);
+      expect(firstSnapshot.lines[0]).toMatchObject({
+        topText: 'Hello world',
+        bottomText: '你好世界',
+        machineTranslated: true,
+      });
+    }
+
+    bridge.syncSnapshot({ ...baseInput, enabled: false });
+    bridge.syncSnapshot({ ...baseInput, enabled: false });
+    expect(pair.contentSent).toHaveLength(2);
+    expect(pair.contentSent[1]).toMatchObject({
+      type: 'content-snapshot',
+      lines: [],
+    });
+
+    bridge.destroy();
+  });
+
+  it('throttles playing ticks to 1000ms while emitting state transitions and forced ticks immediately', () => {
+    let now = 10_000;
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 12, 100);
+    const video = new FakeVideo();
+    video.paused = false;
+    const driver: CompanionPlaybackDriver = {
+      siteId: 'netflix',
+      getVideo: () => video,
+      getPlaybackTimeMs: () => video.currentTime * 1_000,
+      getGeneration: () => ({
+        contentGeneration: 1,
+        selectionGeneration: 0,
+        clockGeneration: 1,
+      }),
+    };
+    const bridge = new CompanionContentBridge(driver, {
+      connectPort: () => pair.content,
+      now: () => now,
+    });
+
+    const gen1 = { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 };
+    bridge.syncTick({ generation: gen1, timeMs: 10_000, paused: false, playbackRate: 1 });
+    expect(pair.contentSent).toHaveLength(1);
+
+    now += 250;
+    bridge.syncTick({ generation: gen1, timeMs: 10_250, paused: false, playbackRate: 1 });
+    now += 500;
+    bridge.syncTick({ generation: gen1, timeMs: 10_750, paused: false, playbackRate: 1 });
+    expect(pair.contentSent).toHaveLength(1);
+
+    now += 250;
+    bridge.syncTick({ generation: gen1, timeMs: 11_000, paused: false, playbackRate: 1 });
+    expect(pair.contentSent).toHaveLength(2);
+
+    now += 100;
+    bridge.syncTick({ generation: gen1, timeMs: 11_100, paused: true, playbackRate: 1 });
+    expect(pair.contentSent).toHaveLength(3);
+
+    now += 3_000;
+    bridge.syncTick({ generation: gen1, timeMs: 11_100, paused: true, playbackRate: 1 });
+    expect(pair.contentSent).toHaveLength(3);
+
+    now += 50;
+    bridge.syncTick({ generation: gen1, timeMs: 25_000, paused: true, playbackRate: 1 }, true);
+    expect(pair.contentSent).toHaveLength(4);
+
+    now += 50;
+    bridge.syncTick({ generation: gen1, timeMs: 25_000, paused: true, playbackRate: 1.5 });
+    expect(pair.contentSent).toHaveLength(5);
+
+    now += 50;
+    bridge.syncTick({
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 2 },
+      timeMs: 25_000,
+      paused: true,
+      playbackRate: 1.5,
+    });
+    expect(pair.contentSent).toHaveLength(6);
+
+    bridge.destroy();
+  });
+
+  it('reconnects with bounded backoff after service worker restart and replays latest snapshot and tick', async () => {
+    vi.useFakeTimers();
+    const pairs: FakePortPair[] = [];
+    const video = new FakeVideo();
+    const bridge = new CompanionContentBridge(
+      {
+        siteId: 'max',
+        getVideo: () => video,
+        getPlaybackTimeMs: () => video.currentTime * 1_000,
+        getGeneration: () => ({
+          contentGeneration: 1,
+          selectionGeneration: 0,
+          clockGeneration: 1,
+        }),
+      },
+      {
+        connectPort: () => {
+          const next = new FakePortPair(COMPANION_PORT_NAME, 21, 100);
+          pairs.push(next);
+          return next.content;
+        },
+        now: () => Date.now(),
+      },
+    );
+
+    bridge.syncSnapshot({
+      enabled: true,
+      siteId: 'max',
+      title: 'The Last of Us',
+      episodeKey: '/video/watch/ep1',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      topLang: 'en',
+      bottomLang: 'zh-Hant',
+      topCues: [{ start: 1_000, end: 2_500, text: 'Run!', language: 'en' }],
+      bottomCues: [{ start: 1_000, end: 2_500, text: '快跑！', language: 'zh-Hant' }],
+      topMachineTranslated: false,
+      bottomMachineTranslated: false,
+    });
+    bridge.syncTick({
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      timeMs: 1_500,
+      paused: false,
+      playbackRate: 1,
+    });
+    expect(pairs).toHaveLength(1);
+    expect(pairs[0].contentSent).toHaveLength(2);
+
+    const expectedDelays = [300, 600, 1_200, 2_000, 2_000];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      pairs[i].simulateServiceWorkerRestart();
+      await vi.advanceTimersByTimeAsync(expectedDelays[i] - 1);
+      expect(pairs).toHaveLength(i + 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(pairs).toHaveLength(i + 2);
+      expect(
+        pairs[i + 1].contentSent.map((m) => parseCompanionPortMessage(m)?.type),
+      ).toEqual(['content-snapshot', 'content-tick']);
+    }
+
+    bridge.destroy();
+    pairs[pairs.length - 1].simulateServiceWorkerRestart();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(pairs).toHaveLength(expectedDelays.length + 1);
+  });
+
+  it('executes remote toggle-play, seek-relative, and seek-to commands with ack and immediate forced tick', async () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 31, 100);
+    const video = new FakeVideo();
+    video.currentTime = 20;
+    video.duration = 100;
+    video.paused = true;
+
+    const bridge = new CompanionContentBridge(
+      {
+        siteId: 'youtube',
+        getVideo: () => video,
+        getPlaybackTimeMs: () => video.currentTime * 1_000,
+        getGeneration: () => ({
+          contentGeneration: 2,
+          selectionGeneration: 1,
+          clockGeneration: 3,
+        }),
+      },
+      {
+        connectPort: () => pair.content,
+        now: () => 50_000,
+      },
+    );
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'cmd-play',
+      action: 'toggle-play',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(2);
+    });
+    expect(video.paused).toBe(false);
+    expect(pair.contentSent[0]).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command-ack',
+      cmdId: 'cmd-play',
+      ok: true,
+      appliedTimeMs: 20_000,
+      paused: false,
+      handledAtEpochMs: 50_000,
+    });
+    expect(pair.contentSent[1]).toMatchObject({
+      type: 'content-tick',
+      timeMs: 20_000,
+      paused: false,
+    });
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'cmd-rel',
+      action: 'seek-relative',
+      deltaMs: -5_000,
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(4);
+    });
+    expect(video.currentTime).toBe(15);
+    expect(pair.contentSent[2]).toMatchObject({
+      type: 'content-command-ack',
+      cmdId: 'cmd-rel',
+      ok: true,
+      appliedTimeMs: 15_000,
+      paused: false,
+    });
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'cmd-clamp-high',
+      action: 'seek-to',
+      timeMs: 250_000,
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(6);
+    });
+    expect(video.currentTime).toBe(100);
+    expect(pair.contentSent[4]).toMatchObject({
+      type: 'content-command-ack',
+      cmdId: 'cmd-clamp-high',
+      ok: true,
+      appliedTimeMs: 100_000,
+    });
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'cmd-pause',
+      action: 'toggle-play',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(8);
+    });
+    expect(video.paused).toBe(true);
+
+    video.playError = new Error('autoplay blocked');
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'cmd-play-fail',
+      action: 'toggle-play',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(10);
+    });
+    expect(pair.contentSent[8]).toMatchObject({
+      type: 'content-command-ack',
+      cmdId: 'cmd-play-fail',
+      ok: false,
+      paused: true,
+      error: 'autoplay blocked',
+    });
+
+    bridge.destroy();
+  });
+
+  it('uses Netflix Cadmium seek first and falls back to video.currentTime when unhandled', async () => {
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 41, 100);
+    const video = new FakeVideo();
+    video.currentTime = 10;
+    const fakeWin = createFakeWindow('https://www.netflix.com');
+
+    const bridge = new CompanionContentBridge(
+      {
+        siteId: 'netflix',
+        getVideo: () => video,
+        getPlaybackTimeMs: () => video.currentTime * 1_000,
+        getGeneration: () => ({
+          contentGeneration: 1,
+          selectionGeneration: 0,
+          clockGeneration: 1,
+        }),
+      },
+      {
+        connectPort: () => pair.content,
+        window: fakeWin.win,
+        netflixSeekTimeoutMs: 40,
+      },
+    );
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'nf-cadmium',
+      action: 'seek-to',
+      timeMs: 42_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(fakeWin.posted).toHaveLength(1);
+    });
+    const req = fakeWin.posted[0].data;
+    expect(req).toMatchObject({
+      channel: NETFLIX_COMPANION_SEEK_CHANNEL,
+      version: 1,
+      type: 'seek',
+      timeMs: 42_000,
+    });
+    const requestId =
+      typeof req === 'object' &&
+      req !== null &&
+      'requestId' in req &&
+      typeof req.requestId === 'string'
+        ? req.requestId
+        : '';
+    expect(requestId.length).toBeGreaterThan(0);
+    fakeWin.dispatchFromSelf({
+      channel: NETFLIX_COMPANION_SEEK_CHANNEL,
+      version: 1,
+      type: 'seek-ack',
+      requestId,
+      handled: true,
+    });
+
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(2);
+    });
+    expect(video.currentTime).toBe(10);
+    expect(pair.contentSent[0]).toMatchObject({
+      type: 'content-command-ack',
+      cmdId: 'nf-cadmium',
+      ok: true,
+      appliedTimeMs: 42_000,
+    });
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'nf-fallback',
+      action: 'seek-to',
+      timeMs: 55_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toHaveLength(4);
+    });
+    expect(video.currentTime).toBe(55);
+    expect(pair.contentSent[2]).toMatchObject({
+      type: 'content-command-ack',
+      cmdId: 'nf-fallback',
+      ok: true,
+      appliedTimeMs: 55_000,
+    });
+
+    bridge.destroy();
+  });
+});
+
+describe('PiP, metadata, and Netflix Cadmium helpers', () => {
+  it('enters and exits native Picture-in-Picture and clears disablePictureInPicture', async () => {
+    let activePip: unknown = null;
+    const video = {
+      disablePictureInPicture: true,
+      requestPictureInPicture: vi.fn(async () => {
+        activePip = video;
+      }),
+    };
+    const doc = {
+      pictureInPictureEnabled: true,
+      get pictureInPictureElement() {
+        return activePip;
+      },
+      exitPictureInPicture: vi.fn(async () => {
+        activePip = null;
+      }),
+    };
+
+    expect(await toggleNativePictureInPicture(video, doc)).toBe(true);
+    expect(video.disablePictureInPicture).toBe(false);
+    expect(video.requestPictureInPicture).toHaveBeenCalledTimes(1);
+
+    expect(await toggleNativePictureInPicture(video, doc)).toBe(false);
+    expect(doc.exitPictureInPicture).toHaveBeenCalledTimes(1);
+
+    expect(
+      await toggleNativePictureInPicture(video, {
+        pictureInPictureEnabled: false,
+        pictureInPictureElement: null,
+      }),
+    ).toBe(false);
+  });
+
+  it('strips site suffixes from titles and resolves episode keys across sites', () => {
+    expect(readCompanionTitle('youtube', { title: 'Coding Lecture - YouTube' })).toBe(
+      'Coding Lecture',
+    );
+    expect(readCompanionTitle('netflix', { title: 'Dark | Netflix' })).toBe('Dark');
+    expect(readCompanionTitle('max', { title: 'Succession | Max' })).toBe('Succession');
+    expect(readCompanionTitle('disneyplus', { title: 'Andor | Disney+' })).toBe('Andor');
+    expect(readCompanionTitle('primevideo', { title: 'Fallout - Prime Video' })).toBe(
+      'Fallout',
+    );
+
+    expect(
+      resolveCompanionEpisodeKey(
+        'netflix',
+        '81262757',
+        'https://www.netflix.com/watch/81262757',
+      ),
+    ).toBe('81262757');
+    expect(
+      resolveCompanionEpisodeKey(
+        'youtube',
+        undefined,
+        'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s',
+      ),
+    ).toBe('dQw4w9WgXcQ');
+    expect(
+      resolveCompanionEpisodeKey(
+        'max',
+        undefined,
+        'https://play.hbomax.com/video/watch/ep-42?lang=en',
+      ),
+    ).toBe('max:/video/watch/ep-42?lang=en');
+    expect(
+      resolveCompanionEpisodeKey(
+        'disneyplus',
+        '/play/abc-123',
+        'https://www.disneyplus.com/play/abc-123',
+      ),
+    ).toBe('/play/abc-123');
+  });
+
+  it('seeks via Netflix Cadmium API when available and round-trips through startNetflixMainHook', async () => {
+    const seek = vi.fn();
+    const netflixRoot = {
+      appContext: {
+        state: {
+          playerApp: {
+            getAPI: () => ({
+              videoPlayer: {
+                getAllPlayerSessionIds: () => ['watch-session-1'],
+                getVideoPlayerBySessionId: (id: string) =>
+                  id === 'watch-session-1' ? { seek } : undefined,
+              },
+            }),
+          },
+        },
+      },
+    };
+
+    expect(handleNetflixCompanionSeek(12_345.6, netflixRoot)).toBe(true);
+    expect(seek).toHaveBeenCalledWith(12_346);
+    expect(handleNetflixCompanionSeek(-100, netflixRoot)).toBe(false);
+    expect(handleNetflixCompanionSeek(5_000, {})).toBe(false);
+
+    const listeners = new Set<(event: MessageEvent<unknown>) => void>();
+    const mainWin = {
+      fetch: vi.fn(),
+      location: {
+        href: 'https://www.netflix.com/watch/81262757',
+        origin: 'https://www.netflix.com',
+      },
+      addEventListener(
+        type: string,
+        listener: (event: MessageEvent<unknown>) => void,
+      ) {
+        if (type === 'message') listeners.add(listener);
+      },
+      removeEventListener(
+        type: string,
+        listener: (event: MessageEvent<unknown>) => void,
+      ) {
+        if (type === 'message') listeners.delete(listener);
+      },
+      postMessage(data: unknown) {
+        queueMicrotask(() => {
+          for (const listener of [...listeners]) {
+            listener({
+              source: mainWin,
+              data,
+            } as unknown as MessageEvent<unknown>);
+          }
+        });
+      },
+    };
+    class DummyXhr {
+      open(): void {}
+      send(): void {}
+    }
+
+    vi.stubGlobal('window', mainWin);
+    vi.stubGlobal('XMLHttpRequest', DummyXhr);
+    vi.stubGlobal('document', {
+      documentElement: { getAttribute: () => null },
+    });
+    vi.stubGlobal('netflix', netflixRoot);
+
+    startNetflixMainHook();
+    const handled = await requestNetflixCadmiumSeek(65_432, mainWin, 200);
+    expect(handled).toBe(true);
+    expect(seek).toHaveBeenLastCalledWith(65_432);
+  });
+});
+
+describe('createCompanionBackgroundBridge', () => {
+  it('tracks multi-tab ports, replays on request-sync, routes commands & focus-tab, pings for MV3 keepalive, and closes WS on last tab disconnect', async () => {
+    vi.useFakeTimers();
+
+    const connectListeners = new Set<(port: CompanionBackgroundPortLike) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const tabUpdates: Array<{ readonly tabId: number; readonly active: boolean }> = [];
+    const windowUpdates: Array<{ readonly windowId: number; readonly focused: boolean }> = [];
+
+    const bridge = createCompanionBackgroundBridge({
+      onConnect: {
+        addListener: (cb) => connectListeners.add(cb),
+        removeListener: (cb) => connectListeners.delete(cb),
+      },
+      storage: {
+        get: async () => ({ [COMPANION_PORT_STORAGE_KEY]: 48_123 }),
+      },
+      tabs: {
+        update: async (tabId, props) => {
+          tabUpdates.push({ tabId, active: props.active });
+          return { windowId: tabId === 101 ? 7 : 9 };
+        },
+      },
+      windows: {
+        update: async (windowId, info) => {
+          windowUpdates.push({ windowId, focused: info.focused });
+        },
+      },
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      userAgent: 'Mozilla/5.0 Tabbit/1.4 Chrome/135.0',
+      now: () => 90_000,
+    });
+
+    const unrelated = new FakePortPair('other-port', 55, 1);
+    const noTab = new FakePortPair(COMPANION_PORT_NAME);
+    const tab1 = new FakePortPair(COMPANION_PORT_NAME, 101, 7);
+    const tab2 = new FakePortPair(COMPANION_PORT_NAME, 202, 9);
+
+    for (const listener of connectListeners) {
+      listener(unrelated.background);
+      listener(noTab.background);
+      listener(tab1.background);
+      listener(tab2.background);
+    }
+    expect(bridge.getTrackedTabIds()).toEqual([101, 202]);
+
+    tab1.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-snapshot',
+      siteId: 'netflix',
+      title: 'Dark',
+      episodeKey: '80100172',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      topLang: 'en',
+      bottomLang: 'zh-Hant',
+      lines: [
+        {
+          id: 'l1',
+          startMs: 1_000,
+          endMs: 3_000,
+          topText: 'Tick tock',
+          bottomText: '滴答滴答',
+          machineTranslated: false,
+        },
+      ],
+    });
+    tab1.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-tick',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      timeMs: 1_200,
+      paused: false,
+      playbackRate: 1,
+      sentAtEpochMs: 90_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
+    expect(sockets[0].url).toBe('ws://127.0.0.1:48123/ws?role=extension');
+    sockets[0].emitOpen();
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'request-sync',
+    });
+    expect(sockets[0].sentMessages.map((m) => m.type)).toEqual([
+      'session-snapshot',
+      'playback-tick',
+    ]);
+    expect(sockets[0].sentMessages[0]).toMatchObject({ tabId: 101, title: 'Dark' });
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 12_345,
+    });
+    expect(sockets[0].sentMessages.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pong',
+      sentAtEpochMs: 12_345,
+    });
+
+    await vi.advanceTimersByTimeAsync(BACKGROUND_HEARTBEAT_INTERVAL_MS);
+    expect(sockets[0].sentMessages.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 90_000,
+    });
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'focus-1',
+      targetTabId: 101,
+      action: 'focus-tab',
+    });
+    await vi.waitFor(() => {
+      expect(sockets[0].sentMessages.at(-1)).toMatchObject({
+        type: 'command-ack',
+        cmdId: 'focus-1',
+        ok: true,
+        browserHint: 'tabbit',
+      });
+    });
+    expect(tabUpdates).toEqual([{ tabId: 101, active: true }]);
+    expect(windowUpdates).toEqual([{ windowId: 7, focused: true }]);
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'seek-2',
+      targetTabId: 202,
+      action: 'seek-to',
+      timeMs: 30_000,
+    });
+    expect(tab2.backgroundSent).toEqual([
+      {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'content-command',
+        cmdId: 'seek-2',
+        action: 'seek-to',
+        timeMs: 30_000,
+      },
+    ]);
+    tab2.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command-ack',
+      cmdId: 'seek-2',
+      ok: true,
+      appliedTimeMs: 30_000,
+      paused: false,
+      handledAtEpochMs: 90_050,
+    });
+    expect(sockets[0].sentMessages.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: 'seek-2',
+      ok: true,
+      appliedTimeMs: 30_000,
+      paused: false,
+      handledAtEpochMs: 90_050,
+    });
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'missing-tab',
+      targetTabId: 999,
+      action: 'toggle-play',
+    });
+    expect(sockets[0].sentMessages.at(-1)).toMatchObject({
+      type: 'command-ack',
+      cmdId: 'missing-tab',
+      ok: false,
+      error: 'tab-not-found',
+    });
+
+    tab1.content.disconnect();
+    expect(bridge.getTrackedTabIds()).toEqual([202]);
+    expect(sockets[0].sentMessages.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'tab-closed',
+      tabId: 101,
+    });
+    expect(sockets[0].readyState).toBe(1);
+
+    tab2.content.disconnect();
+    expect(bridge.getTrackedTabIds()).toEqual([]);
+    expect(sockets[0].sentMessages.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'tab-closed',
+      tabId: 202,
+    });
+    expect(sockets[0].readyState).toBe(3);
+
+    await vi.advanceTimersByTimeAsync(20_000);
+    expect(sockets).toHaveLength(1);
+
+    bridge.dispose();
+  });
+
+  it('uses bounded reconnect backoff while tabs exist and falls back to default port', async () => {
+    vi.useFakeTimers();
+
+    const connectListeners = new Set<(port: CompanionBackgroundPortLike) => void>();
+    const sockets: FakeWebSocket[] = [];
+
+    const bridge = createCompanionBackgroundBridge({
+      onConnect: {
+        addListener: (cb) => connectListeners.add(cb),
+        removeListener: (cb) => connectListeners.delete(cb),
+      },
+      storage: {
+        get: async () => ({}),
+      },
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const tab = new FakePortPair(COMPANION_PORT_NAME, 7, 1);
+    for (const listener of connectListeners) listener(tab.background);
+    tab.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-tick',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      timeMs: 0,
+      paused: false,
+      playbackRate: 1,
+      sentAtEpochMs: 1_000,
+    });
+
+    await vi.waitFor(() => {
+      expect(sockets).toHaveLength(1);
+    });
+    expect(sockets[0].url).toBe(
+      `ws://127.0.0.1:${COMPANION_DEFAULT_PORT}/ws?role=extension`,
+    );
+
+    const delays = [...BACKGROUND_RECONNECT_DELAYS_MS, 2_000];
+    for (let i = 0; i < delays.length; i += 1) {
+      sockets[i].emitError();
+      sockets[i].emitClose(1006);
+      await vi.advanceTimersByTimeAsync(delays[i] - 1);
+      expect(sockets).toHaveLength(i + 1);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(i + 2);
+    }
+
+    expect(detectBrowserHint('Mozilla/5.0 Tabbit/2.0')).toBe('tabbit');
+    expect(detectBrowserHint('Mozilla/5.0 Chrome/135.0')).toBe('chrome');
+
+    bridge.dispose();
+  });
+});
+
+describe('PiP toggle menu integration and i18n', () => {
+  it('renders localized PiP menu button and invokes onTogglePictureInPicture on click', () => {
+    expect(translate('zh-Hant', 'toggle.pip')).toBe('畫中畫');
+    expect(translate('zh-Hans', 'toggle.pip')).toBe('画中画');
+    expect(translate('en', 'toggle.pip')).toBe('Picture-in-Picture');
+    expect(translate('zh-Hant', 'toggle.pipExit')).toBe('退出畫中畫');
+    expect(translate('zh-Hans', 'toggle.pipExit')).toBe('退出画中画');
+    expect(translate('en', 'toggle.pipExit')).toBe('Exit Picture-in-Picture');
+
+    const createdButtons: Array<{
+      className: string;
+      textContent: string;
+      click: () => void;
+    }> = [];
+
+    class MiniNode {
+      readonly tagName: string;
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly attributes = new Map<string, string>();
+      readonly children: MiniNode[] = [];
+      readonly options: Array<{ value: string; disabled: boolean }> = [];
+      readonly classList = {
+        toggle: () => false,
+      };
+      id = '';
+      className = '';
+      type = '';
+      title = '';
+      value = '';
+      disabled = false;
+      hidden = false;
+      textContent = '';
+      parentElement: MiniNode | null = null;
+      readonly #listeners = new Map<string, Array<(event: unknown) => void>>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName;
+      }
+
+      attachShadow(): MiniNode {
+        return new MiniNode('shadow');
+      }
+
+      append(...nodes: MiniNode[]): void {
+        for (const node of nodes) {
+          node.parentElement = this;
+          this.children.push(node);
+          if (this.tagName === 'select' && node.tagName === 'option') {
+            this.options.push(node);
+          }
+        }
+      }
+
+      insertBefore(node: MiniNode): MiniNode {
+        node.parentElement = this;
+        this.children.push(node);
+        return node;
+      }
+
+      replaceChildren(): void {
+        this.children.length = 0;
+        this.options.length = 0;
+      }
+
+      setAttribute(name: string, value: string): void {
+        this.attributes.set(name, value);
+      }
+
+      addEventListener(type: string, cb: (event: unknown) => void): void {
+        const list = this.#listeners.get(type) ?? [];
+        list.push(cb);
+        this.#listeners.set(type, list);
+      }
+
+      removeEventListener(): void {}
+
+      click(): void {
+        for (const cb of this.#listeners.get('click') ?? []) {
+          cb({ stopPropagation() {} });
+        }
+      }
+
+      getBoundingClientRect() {
+        return { top: 600, bottom: 640, right: 900, width: 300, height: 300 };
+      }
+
+      contains(): boolean {
+        return false;
+      }
+
+      remove(): void {}
+    }
+
+    let pipElement: unknown = null;
+    const documentElement = new MiniNode('html');
+    vi.stubGlobal('document', {
+      documentElement,
+      get pictureInPictureElement() {
+        return pipElement;
+      },
+      createElement(tag: string) {
+        const node = new MiniNode(tag);
+        if (tag === 'button') createdButtons.push(node);
+        return node;
+      },
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    vi.stubGlobal('window', {
+      innerWidth: 1_280,
+      innerHeight: 720,
+      setTimeout: globalThis.setTimeout,
+      clearTimeout: globalThis.clearTimeout,
+      addEventListener() {},
+      removeEventListener() {},
+    });
+
+    const onTogglePictureInPicture = vi.fn();
+    const anchor = new MiniNode('div');
+    const view = createToggleView(
+      anchor as unknown as HTMLElement,
+      false,
+      'youtube',
+      {
+        onToggle: vi.fn(),
+        onOpenLanguagePair: vi.fn(),
+        onSelectLanguagePair: vi.fn(),
+        onReloadOfficialTracks: vi.fn(),
+        onAiRetranslateBottom: vi.fn(),
+        onTogglePictureInPicture,
+        onOpenSettings: vi.fn(),
+      },
+    );
+
+    const pipButton = createdButtons.find((btn) => btn.textContent === '畫中畫');
+    expect(pipButton).toBeDefined();
+
+    const pref = { version: 1 as const, top: 'en', bottom: 'zh-Hant' };
+    view.render(true, 'ready', 'zh-Hans', [], pref);
+    expect(pipButton?.textContent).toBe('画中画');
+
+    view.render(true, 'ready', 'en', [], pref);
+    expect(pipButton?.textContent).toBe('Picture-in-Picture');
+
+    pipElement = {};
+    view.render(true, 'ready', 'en', [], pref);
+    expect(pipButton?.textContent).toBe('Exit Picture-in-Picture');
+
+    pipButton?.click();
+    expect(onTogglePictureInPicture).toHaveBeenCalledTimes(1);
+
+    view.destroy();
+  });
+});

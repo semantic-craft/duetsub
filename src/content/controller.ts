@@ -63,6 +63,12 @@ import {
   type UiMessageKey,
 } from '../i18n';
 import { scheduleTranslationBatches } from '../mt/scheduling';
+import {
+  CompanionContentBridge,
+  readCompanionTitle,
+  resolveCompanionEpisodeKey,
+  toggleNativePictureInPicture,
+} from './companion-bridge';
 import { NativeCaptionVisibility } from './native-captions';
 import { createOverlayView, type OverlayView } from './overlay-view';
 import { resolvePlaybackTimeMs } from './playback-clock';
@@ -134,6 +140,7 @@ class PlaybackController {
   readonly #nativeCaptions: NativeCaptionVisibility;
   readonly #overlayView: OverlayView;
   readonly #toggleView: ToggleView;
+  readonly #companion: CompanionContentBridge;
   readonly #restoredPlayerPosition: string | undefined;
 
   #state: PlaybackLifecycleState = INITIAL_PLAYBACK_LIFECYCLE;
@@ -214,10 +221,19 @@ class PlaybackController {
         },
         onReloadOfficialTracks: () => this.#reloadOfficialTracks(),
         onAiRetranslateBottom: () => this.#retranslateBottomWithAi(),
+        onTogglePictureInPicture: () => {
+          void toggleNativePictureInPicture(this.video);
+        },
         onOpenSettings: openOptionsPage,
       },
       target.toggleBefore,
     );
+    this.#companion = new CompanionContentBridge({
+      siteId,
+      getVideo: () => this.video,
+      getPlaybackTimeMs: () => this.#playbackTimeMs(),
+      getGeneration: () => this.#currentGeneration(),
+    });
 
     if (adapter !== undefined) {
       if (adapter.id !== siteId) {
@@ -233,6 +249,9 @@ class PlaybackController {
     chrome.storage.onChanged.addListener(this.#onStorageChanged);
     this.video.addEventListener('seeking', this.#onSeeking);
     this.video.addEventListener('seeked', this.#onSeeked);
+    this.video.addEventListener('play', this.#onPlaybackStateChange);
+    this.video.addEventListener('pause', this.#onPlaybackStateChange);
+    this.video.addEventListener('ratechange', this.#onPlaybackStateChange);
     this.#player.addEventListener('pointermove', this.#onControlsActivity);
     this.#player.addEventListener('focusin', this.#onControlsActivity);
     this.#updateTimer = window.setInterval(
@@ -302,9 +321,13 @@ class PlaybackController {
     chrome.storage.onChanged.removeListener(this.#onStorageChanged);
     this.video.removeEventListener('seeking', this.#onSeeking);
     this.video.removeEventListener('seeked', this.#onSeeked);
+    this.video.removeEventListener('play', this.#onPlaybackStateChange);
+    this.video.removeEventListener('pause', this.#onPlaybackStateChange);
+    this.video.removeEventListener('ratechange', this.#onPlaybackStateChange);
     this.video.removeEventListener('loadeddata', this.#onVideoReady);
     this.#player.removeEventListener('pointermove', this.#onControlsActivity);
     this.#player.removeEventListener('focusin', this.#onControlsActivity);
+    this.#companion.destroy();
     this.#state = reducePlaybackLifecycle(this.#state, {
       type: 'reset-content',
     });
@@ -1154,9 +1177,13 @@ class PlaybackController {
   };
 
   readonly #onSeeked = () => {
-    if (!this.#state.enabled) return;
+    if (!this.#state.enabled) {
+      this.#syncCompanionTick(this.#playbackTimeMs(), true);
+      return;
+    }
     if (this.#adapter === undefined) {
       this.#requestFakeData();
+      this.#syncCompanionTick(this.#playbackTimeMs(), true);
     } else {
       this.#synchronizerState = undefined;
       this.#state = reducePlaybackLifecycle(this.#state, { type: 'seeked' });
@@ -1164,7 +1191,7 @@ class PlaybackController {
       this.#status = this.#topCues.length > 0 && this.#bottomCues.length > 0
         ? this.#readyStatus
         : uiMessage('status.notAcquired');
-      this.#render();
+      this.#render(true);
       if (this.#translationPlan !== undefined) {
         void this.#translatePlan(
           {
@@ -1179,14 +1206,25 @@ class PlaybackController {
     }
   };
 
+  readonly #onPlaybackStateChange = () => {
+    if (this.#destroyed) return;
+    this.#syncCompanionTick(this.#playbackTimeMs(), true);
+  };
+
   #rebindVideo(video: HTMLVideoElement): void {
     this.video.removeEventListener('seeking', this.#onSeeking);
     this.video.removeEventListener('seeked', this.#onSeeked);
+    this.video.removeEventListener('play', this.#onPlaybackStateChange);
+    this.video.removeEventListener('pause', this.#onPlaybackStateChange);
+    this.video.removeEventListener('ratechange', this.#onPlaybackStateChange);
     this.video.removeEventListener('loadeddata', this.#onVideoReady);
 
     this.video = video;
     this.video.addEventListener('seeking', this.#onSeeking);
     this.video.addEventListener('seeked', this.#onSeeked);
+    this.video.addEventListener('play', this.#onPlaybackStateChange);
+    this.video.addEventListener('pause', this.#onPlaybackStateChange);
+    this.video.addEventListener('ratechange', this.#onPlaybackStateChange);
     this.#synchronizerState = undefined;
     this.#acquisitionRevision += 1;
     this.#cancelTranslations();
@@ -1356,7 +1394,7 @@ class PlaybackController {
     this.#render();
   };
 
-  #render(): void {
+  #render(forceCompanionTick = false): void {
     const active = isPlaybackOverlayActive(this.#state);
     const playbackTimeMs = this.#playbackTimeMs();
     const synchronized = active
@@ -1393,6 +1431,48 @@ class PlaybackController {
         bottom: this.#bottomLanguage,
       },
     );
+    this.#syncCompanion(playbackTimeMs, forceCompanionTick);
+  }
+
+  #syncCompanion(playbackTimeMs: number, forceTick = false): void {
+    this.#companion.syncSnapshot({
+      enabled: this.#state.enabled,
+      siteId: this.#siteId,
+      title: readCompanionTitle(this.#siteId),
+      episodeKey: resolveCompanionEpisodeKey(
+        this.#siteId,
+        this.#state.contentIdentity,
+        window.location.href,
+      ),
+      generation: this.#currentGeneration(),
+      topLang: this.#topLanguage,
+      bottomLang: this.#bottomLanguage,
+      topCues: this.#topCues,
+      bottomCues: this.#bottomCues,
+      topMachineTranslated: this.#topMachineTranslated,
+      bottomMachineTranslated: this.#bottomMachineTranslated,
+    });
+    this.#syncCompanionTick(playbackTimeMs, forceTick);
+  }
+
+  #syncCompanionTick(playbackTimeMs: number, force: boolean): void {
+    this.#companion.syncTick(
+      {
+        generation: this.#currentGeneration(),
+        timeMs: playbackTimeMs,
+        paused: this.video.paused,
+        playbackRate: this.video.playbackRate,
+      },
+      force,
+    );
+  }
+
+  #currentGeneration(): PlaybackGeneration {
+    return {
+      contentGeneration: this.#state.contentGeneration,
+      clockGeneration: this.#state.clockGeneration,
+      selectionGeneration: this.#state.selectionGeneration,
+    };
   }
 
   #playbackTimeMs(): number {

@@ -1182,7 +1182,6 @@ function isSameSnapshot(
     left.generation.contentGeneration !== right.generation.contentGeneration ||
     left.generation.selectionGeneration !==
       right.generation.selectionGeneration ||
-    left.generation.clockGeneration !== right.generation.clockGeneration ||
     left.lines.length !== right.lines.length
   ) {
     return false;

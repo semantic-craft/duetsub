@@ -14,6 +14,7 @@ export interface ToggleViewCallbacks {
   ) => void;
   readonly onReloadOfficialTracks: () => void;
   readonly onAiRetranslateBottom: () => void;
+  readonly onTogglePictureInPicture?: () => void;
   readonly onOpenSettings: () => void;
 }
 
@@ -161,6 +162,7 @@ export function createToggleView(
   const swap = menuButton('交換上下');
   const reloadOfficial = menuButton('重新載入官方字幕');
   const retranslate = menuButton('用 AI 重譯下方字幕');
+  const pip = menuButton('畫中畫');
   const settings = menuButton('打開設定');
   popover.append(
     status,
@@ -168,6 +170,7 @@ export function createToggleView(
     swap,
     reloadOfficial,
     retranslate,
+    pip,
     settings,
   );
   shadow.append(style, button, languageButton);
@@ -180,6 +183,7 @@ export function createToggleView(
   let catalog: readonly OfficialLanguageOption[] = [];
   let chooserSignature = '';
   let renderedLanguage: UiLanguage | undefined;
+  let renderedPipActive: boolean | undefined;
 
   const layoutPopover = () => {
     const triggerRect = host.getBoundingClientRect();
@@ -294,6 +298,10 @@ export function createToggleView(
     callbacks.onAiRetranslateBottom();
     hidePopover();
   });
+  pip.addEventListener('click', () => {
+    callbacks.onTogglePictureInPicture?.();
+    hidePopover();
+  });
   settings.addEventListener('click', () => {
     callbacks.onOpenSettings();
     hidePopover();
@@ -303,6 +311,7 @@ export function createToggleView(
 
   return {
     render(enabled, statusText, language, nextCatalog, preference) {
+      const pipActive = Boolean(document.pictureInPictureElement);
       if (language !== renderedLanguage) {
         renderedLanguage = language;
         button.setAttribute('aria-label', translate(language, 'toggle.aria'));
@@ -329,8 +338,19 @@ export function createToggleView(
           language,
           'toggle.retranslate',
         );
+        renderedPipActive = pipActive;
+        pip.textContent = translate(
+          language,
+          pipActive ? 'toggle.pipExit' : 'toggle.pip',
+        );
         settings.textContent = translate(language, 'toggle.openSettings');
         chooserSignature = '';
+      } else if (pipActive !== renderedPipActive) {
+        renderedPipActive = pipActive;
+        pip.textContent = translate(
+          language,
+          pipActive ? 'toggle.pipExit' : 'toggle.pip',
+        );
       }
       button.classList.toggle('enabled', enabled);
       button.setAttribute('aria-pressed', String(enabled));
