@@ -3,10 +3,15 @@
   "version": "0.2.2",
   "private": true,
   "type": "module",
+  "workspaces": [
+    "antigravity-plugin"
+  ],
   "scripts": {
     "dev": "wxt",
-    "build": "wxt build",
-    "check": "tsc --noEmit",
+    "build": "wxt build && npm run plugin:build",
+    "check": "tsc --noEmit && tsc -p antigravity-plugin/tsconfig.json --noEmit",
+    "plugin:build": "node antigravity-plugin/scripts/build.mjs",
+    "plugin:install": "node antigravity-plugin/scripts/install-local.mjs",
     "postinstall": "wxt prepare",
     "release:build": "npm test && npm run check && wxt zip -b chrome && node scripts/verify-release.mjs",
     "store:build": "npm test && npm run check && wxt build -b chrome --mode store && node scripts/package-store.mjs && node scripts/verify-release.mjs store",

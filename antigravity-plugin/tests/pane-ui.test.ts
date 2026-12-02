@@ -1,0 +1,595 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  COMPANION_PROTOCOL_VERSION,
+  parseCompanionWireMessage,
+  type CommandAckMessage,
+  type CompanionGeneration,
+  type PlaybackTickMessage,
+  type SessionSnapshotMessage,
+  type TabClosedMessage,
+  type TabListMessage,
+} from '../../src/companion/protocol';
+import {
+  SCROLL_GUARD_PAUSE_MS,
+  buildPaneWsUrl,
+  clearManualScroll,
+  createScrollGuardState,
+  formatTimestampMs,
+  isAutoScrollPaused,
+  markManualScroll,
+  nextSubtitleDisplayMode,
+  parsePaneBootstrapPayload,
+  remainingScrollPauseMs,
+  siteDisplayBadge,
+  subtitleDisplayModeLabel,
+  type PaneBootstrapPayload,
+} from '../ui/state';
+import {
+  CompanionPaneWsClient,
+  PANE_RECONNECT_DELAYS_MS,
+  WS_READY_STATE_CLOSED,
+  WS_READY_STATE_CONNECTING,
+  WS_READY_STATE_OPEN,
+  type PaneConnectionStatus,
+  type WebSocketCloseEventLike,
+  type WebSocketLike,
+  type WebSocketMessageEventLike,
+} from '../ui/ws-client';
+
+const baseGen: CompanionGeneration = {
+  contentGeneration: 1,
+  selectionGeneration: 0,
+  clockGeneration: 1,
+};
+
+function makeTabList(
+  overrides: Partial<TabListMessage> = {},
+): TabListMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'tab-list',
+    tabs: [
+      {
+        tabId: 101,
+        siteId: 'netflix',
+        title: 'Dark S01E01',
+        episodeKey: 'nf-80100172',
+        playing: true,
+        hasSubtitles: true,
+      },
+    ],
+    activeTabId: 101,
+    pinnedTabId: null,
+    ...overrides,
+  };
+}
+
+function makeSnapshot(
+  overrides: Partial<SessionSnapshotMessage> = {},
+): SessionSnapshotMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'session-snapshot',
+    tabId: 101,
+    siteId: 'netflix',
+    title: 'Dark S01E01',
+    episodeKey: 'nf-80100172',
+    generation: baseGen,
+    topLang: 'de',
+    bottomLang: 'zh-Hans',
+    lines: [
+      {
+        id: 'line-0-1000-4000',
+        startMs: 1_000,
+        endMs: 4_000,
+        topText: 'Die Frage ist nicht wo.',
+        bottomText: '问题不在于在哪里。',
+        machineTranslated: false,
+      },
+    ],
+    ...overrides,
+  };
+}
+
+function makeTick(
+  overrides: Partial<PlaybackTickMessage> = {},
+): PlaybackTickMessage {
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'playback-tick',
+    tabId: 101,
+    generation: baseGen,
+    timeMs: 1_500,
+    paused: false,
+    playbackRate: 1,
+    sentAtEpochMs: 1_700_000_000_000,
+    ...overrides,
+  };
+}
+
+function makeBootstrap(
+  overrides: Partial<PaneBootstrapPayload> = {},
+): PaneBootstrapPayload {
+  return {
+    wsUrl: 'ws://127.0.0.1:47821/ws?role=pane',
+    sessionToken: 'token-initial-abc',
+    port: 47821,
+    tabList: makeTabList(),
+    activeSnapshot: makeSnapshot(),
+    activeTick: makeTick(),
+    ...overrides,
+  };
+}
+
+class FakeWebSocket implements WebSocketLike {
+  readonly url: string;
+  readyState: number = WS_READY_STATE_CONNECTING;
+  readonly sentFrames: string[] = [];
+  closeCalls = 0;
+
+  private readonly openListeners: Array<() => void> = [];
+  private readonly messageListeners: Array<
+    (event: WebSocketMessageEventLike) => void
+  > = [];
+  private readonly errorListeners: Array<() => void> = [];
+  private readonly closeListeners: Array<
+    (event: WebSocketCloseEventLike) => void
+  > = [];
+
+  constructor(url: string) {
+    this.url = url;
+  }
+
+  send(data: string): void {
+    if (this.readyState !== WS_READY_STATE_OPEN) {
+      throw new Error('Socket is not open');
+    }
+    this.sentFrames.push(data);
+  }
+
+  close(code = 1000, reason = ''): void {
+    this.closeCalls += 1;
+    if (this.readyState === WS_READY_STATE_CLOSED) return;
+    this.readyState = WS_READY_STATE_CLOSED;
+    for (const listener of [...this.closeListeners]) {
+      listener({ code, reason });
+    }
+  }
+
+  addEventListener(type: 'open', listener: () => void): void;
+  addEventListener(
+    type: 'message',
+    listener: (event: WebSocketMessageEventLike) => void,
+  ): void;
+  addEventListener(type: 'error', listener: () => void): void;
+  addEventListener(
+    type: 'close',
+    listener: (event: WebSocketCloseEventLike) => void,
+  ): void;
+  addEventListener(
+    ...args:
+      | ['open', () => void]
+      | ['message', (event: WebSocketMessageEventLike) => void]
+      | ['error', () => void]
+      | ['close', (event: WebSocketCloseEventLike) => void]
+  ): void {
+    switch (args[0]) {
+      case 'open':
+        this.openListeners.push(args[1]);
+        break;
+      case 'message':
+        this.messageListeners.push(args[1]);
+        break;
+      case 'error':
+        this.errorListeners.push(args[1]);
+        break;
+      case 'close':
+        this.closeListeners.push(args[1]);
+        break;
+    }
+  }
+
+  emitOpen(): void {
+    this.readyState = WS_READY_STATE_OPEN;
+    for (const listener of [...this.openListeners]) {
+      listener();
+    }
+  }
+
+  emitMessage(data: unknown): void {
+    for (const listener of [...this.messageListeners]) {
+      listener({ data });
+    }
+  }
+
+  emitJson(payload: unknown): void {
+    this.emitMessage(JSON.stringify(payload));
+  }
+
+  emitError(): void {
+    for (const listener of [...this.errorListeners]) {
+      listener();
+    }
+  }
+
+  emitClose(code = 1006, reason = ''): void {
+    this.readyState = WS_READY_STATE_CLOSED;
+    for (const listener of [...this.closeListeners]) {
+      listener({ code, reason });
+    }
+  }
+}
+
+describe('pane UI state helpers', () => {
+  it('parses valid bootstrap payloads with populated and null active fields', () => {
+    const full = makeBootstrap();
+    expect(parsePaneBootstrapPayload(full)).toEqual(full);
+
+    const idle = makeBootstrap({
+      tabList: makeTabList({ tabs: [], activeTabId: null }),
+      activeSnapshot: null,
+      activeTick: null,
+    });
+    expect(parsePaneBootstrapPayload(idle)).toEqual(idle);
+  });
+
+  it('rejects invalid bootstrap payloads at the boundary', () => {
+    const valid = makeBootstrap();
+
+    expect(parsePaneBootstrapPayload(null)).toBeUndefined();
+    expect(parsePaneBootstrapPayload(undefined)).toBeUndefined();
+    expect(parsePaneBootstrapPayload([])).toBeUndefined();
+    expect(parsePaneBootstrapPayload({ ...valid, sessionToken: '' })).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, sessionToken: '   ' }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, wsUrl: 'http://127.0.0.1:47821/ws' }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, wsUrl: 'not-a-url' }),
+    ).toBeUndefined();
+    expect(parsePaneBootstrapPayload({ ...valid, port: 0 })).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, port: 70_000 }),
+    ).toBeUndefined();
+    expect(parsePaneBootstrapPayload({ ...valid, port: 47821.5 })).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, tabList: makeTick() }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({
+        ...valid,
+        tabList: { ...valid.tabList, version: 2 },
+      }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, activeSnapshot: makeTick() }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({
+        ...valid,
+        activeSnapshot: { ...makeSnapshot(), lines: [{ bad: true }] },
+      }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({ ...valid, activeTick: makeSnapshot() }),
+    ).toBeUndefined();
+    expect(
+      parsePaneBootstrapPayload({
+        ...valid,
+        activeTick: { ...makeTick(), playbackRate: 0 },
+      }),
+    ).toBeUndefined();
+  });
+
+  it('cycles subtitle display modes, formats timestamps, resolves site badges, and builds WS URLs', () => {
+    expect(nextSubtitleDisplayMode('bilingual')).toBe('top-only');
+    expect(nextSubtitleDisplayMode('top-only')).toBe('bottom-only');
+    expect(nextSubtitleDisplayMode('bottom-only')).toBe('bilingual');
+
+    expect(subtitleDisplayModeLabel('bilingual')).toBe('双语');
+    expect(subtitleDisplayModeLabel('top-only')).toBe('仅原文');
+    expect(subtitleDisplayModeLabel('bottom-only')).toBe('仅译文');
+
+    expect(formatTimestampMs(0)).toBe('0:00');
+    expect(formatTimestampMs(-500)).toBe('0:00');
+    expect(formatTimestampMs(Number.NaN)).toBe('0:00');
+    expect(formatTimestampMs(5_400)).toBe('0:05');
+    expect(formatTimestampMs(65_000)).toBe('1:05');
+    expect(formatTimestampMs(3_599_999)).toBe('59:59');
+    expect(formatTimestampMs(3_600_000)).toBe('1:00:00');
+    expect(formatTimestampMs(3_661_000)).toBe('1:01:01');
+
+    expect(siteDisplayBadge('netflix')).toEqual({ label: 'Netflix', code: 'NF' });
+    expect(siteDisplayBadge('max')).toEqual({ label: 'Max', code: 'MAX' });
+    expect(siteDisplayBadge('disneyplus')).toEqual({
+      label: 'Disney+',
+      code: 'D+',
+    });
+    expect(siteDisplayBadge('youtube')).toEqual({ label: 'YouTube', code: 'YT' });
+    expect(siteDisplayBadge('primevideo')).toEqual({
+      label: 'Prime Video',
+      code: 'PV',
+    });
+
+    expect(
+      buildPaneWsUrl('ws://127.0.0.1:47821/ws?role=pane', 'tok+1/2='),
+    ).toBe('ws://127.0.0.1:47821/ws?role=pane&token=tok%2B1%2F2%3D');
+    expect(buildPaneWsUrl('ws://127.0.0.1:47821/ws', 'abc')).toBe(
+      'ws://127.0.0.1:47821/ws?token=abc',
+    );
+    expect(
+      buildPaneWsUrl('ws://127.0.0.1:47821/ws?role=pane&token=old', 'new'),
+    ).toBe('ws://127.0.0.1:47821/ws?role=pane&token=new');
+  });
+
+  it('enforces 4000ms manual scroll pause, resets on continued wheel activity, auto-resumes, and cancels cleanly', () => {
+    const initial = createScrollGuardState();
+    expect(isAutoScrollPaused(initial, 1_000)).toBe(false);
+    expect(remainingScrollPauseMs(initial, 1_000)).toBe(0);
+
+    const paused = markManualScroll(initial, 1_000);
+    expect(isAutoScrollPaused(paused, 1_000)).toBe(true);
+    expect(remainingScrollPauseMs(paused, 1_000)).toBe(SCROLL_GUARD_PAUSE_MS);
+    expect(isAutoScrollPaused(paused, 4_999)).toBe(true);
+    expect(remainingScrollPauseMs(paused, 4_999)).toBe(1);
+    expect(isAutoScrollPaused(paused, 5_000)).toBe(false);
+    expect(remainingScrollPauseMs(paused, 5_000)).toBe(0);
+
+    const extended = markManualScroll(paused, 3_500);
+    expect(isAutoScrollPaused(extended, 5_000)).toBe(true);
+    expect(remainingScrollPauseMs(extended, 5_000)).toBe(2_500);
+    expect(isAutoScrollPaused(extended, 7_499)).toBe(true);
+    expect(isAutoScrollPaused(extended, 7_500)).toBe(false);
+
+    const cleared = clearManualScroll(extended);
+    expect(isAutoScrollPaused(cleared, 3_600)).toBe(false);
+    expect(remainingScrollPauseMs(cleared, 3_600)).toBe(0);
+  });
+});
+
+describe('CompanionPaneWsClient', () => {
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  it('connects with token query param, routes incoming messages, answers ping with pong, and tracks command RTT', async () => {
+    vi.useFakeTimers();
+    let clockNow = 10_000;
+    const sockets: FakeWebSocket[] = [];
+    const statuses: PaneConnectionStatus[] = [];
+    const tabLists: TabListMessage[] = [];
+    const snapshots: SessionSnapshotMessage[] = [];
+    const ticks: PlaybackTickMessage[] = [];
+    const closedTabs: TabClosedMessage[] = [];
+    const acks: CommandAckMessage[] = [];
+
+    const client = new CompanionPaneWsClient({
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      nowMs: () => clockNow,
+      onStatusChange: (status) => statuses.push(status),
+      onTabList: (msg) => tabLists.push(msg),
+      onSnapshot: (msg) => snapshots.push(msg),
+      onTick: (msg) => ticks.push(msg),
+      onTabClosed: (msg) => closedTabs.push(msg),
+      onCommandAck: (msg) => acks.push(msg),
+    });
+
+    client.updateBootstrap(makeBootstrap());
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].url).toBe(
+      'ws://127.0.0.1:47821/ws?role=pane&token=token-initial-abc',
+    );
+    expect(statuses).toEqual(['connecting']);
+
+    sockets[0].emitOpen();
+    expect(statuses).toEqual(['connecting', 'connected']);
+    expect(client.getStatus()).toBe('connected');
+
+    const incomingTabList = makeTabList({ pinnedTabId: 101 });
+    const incomingSnapshot = makeSnapshot();
+    const incomingTick = makeTick({ timeMs: 2_300 });
+    const incomingClosed: TabClosedMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'tab-closed',
+      tabId: 999,
+    };
+
+    sockets[0].emitMessage('not-json');
+    sockets[0].emitJson({ version: 99, type: 'tab-list' });
+    sockets[0].emitJson(incomingTabList);
+    sockets[0].emitJson(incomingSnapshot);
+    sockets[0].emitJson(incomingTick);
+    sockets[0].emitJson(incomingClosed);
+
+    expect(tabLists).toEqual([incomingTabList]);
+    expect(snapshots).toEqual([incomingSnapshot]);
+    expect(ticks).toEqual([incomingTick]);
+    expect(closedTabs).toEqual([incomingClosed]);
+
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'ping',
+      sentAtEpochMs: 1_700_000_001_234,
+    });
+    expect(sockets[0].sentFrames).toHaveLength(1);
+    expect(parseCompanionWireMessage(JSON.parse(sockets[0].sentFrames[0]))).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pong',
+      sentAtEpochMs: 1_700_000_001_234,
+    });
+
+    const commandPromise = client.sendCommand(
+      { action: 'seek-to', timeMs: 1_000 },
+      101,
+    );
+    expect(sockets[0].sentFrames).toHaveLength(2);
+    const sentCommand = parseCompanionWireMessage(
+      JSON.parse(sockets[0].sentFrames[1]),
+    );
+    expect(sentCommand?.type).toBe('companion-command');
+    if (sentCommand?.type !== 'companion-command') {
+      throw new Error('Expected companion-command frame');
+    }
+    expect(sentCommand.action).toBe('seek-to');
+    expect(sentCommand.targetTabId).toBe(101);
+
+    clockNow += 37;
+    const ackFrame: CommandAckMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: sentCommand.cmdId,
+      ok: true,
+      appliedTimeMs: 1_000,
+      paused: false,
+      handledAtEpochMs: 1_700_000_002_000,
+    };
+    sockets[0].emitJson(ackFrame);
+
+    const result = await commandPromise;
+    expect(result).toEqual({ ack: ackFrame, rttMs: 37 });
+    expect(acks).toEqual([ackFrame]);
+
+    const failCmdPromise = client.sendCommand({ action: 'focus-tab', tabId: 404 });
+    const failSent = parseCompanionWireMessage(
+      JSON.parse(sockets[0].sentFrames[2]),
+    );
+    if (failSent?.type !== 'companion-command') {
+      throw new Error('Expected companion-command frame');
+    }
+    clockNow += 12;
+    const errorAck: CommandAckMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: failSent.cmdId,
+      ok: false,
+      handledAtEpochMs: 1_700_000_002_100,
+      error: 'Target tab closed',
+    };
+    sockets[0].emitJson(errorAck);
+    expect(await failCmdPromise).toEqual({ ack: errorAck, rttMs: 12 });
+
+    const timeoutPromise = client.sendCommand({ action: 'toggle-play' });
+    const timeoutExpectation = expect(timeoutPromise).rejects.toThrow(
+      /timed out/i,
+    );
+    await vi.advanceTimersByTimeAsync(5_000);
+    await timeoutExpectation;
+
+    client.dispose();
+    expect(client.getStatus()).toBe('disconnected');
+    await expect(
+      client.sendCommand({ action: 'toggle-play' }),
+    ).rejects.toThrow(/disposed/i);
+  });
+
+  it('reconnects with bounded backoff and refreshes rotated sessionToken via fetchBootstrap after server restart', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+    const statuses: PaneConnectionStatus[] = [];
+
+    let bootstrapCalls = 0;
+    const client = new CompanionPaneWsClient({
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      fetchBootstrap: async () => {
+        bootstrapCalls += 1;
+        if (bootstrapCalls === 1) {
+          throw new Error('MCP server restarting');
+        }
+        if (bootstrapCalls <= 4) {
+          return undefined;
+        }
+        return makeBootstrap({
+          wsUrl: 'ws://127.0.0.1:47829/ws?role=pane',
+          sessionToken: 'token-rotated-xyz',
+          port: 47829,
+        });
+      },
+      onStatusChange: (status) => statuses.push(status),
+    });
+
+    client.updateBootstrap(makeBootstrap());
+    sockets[0].emitOpen();
+
+    sockets[0].emitError();
+    sockets[0].emitClose(1006);
+    expect(client.getStatus()).toBe('reconnecting');
+    expect(sockets).toHaveLength(1);
+
+    const expectedDelays = [...PANE_RECONNECT_DELAYS_MS, 1_500];
+    for (let i = 0; i < expectedDelays.length; i += 1) {
+      const delay = expectedDelays[i];
+      await vi.advanceTimersByTimeAsync(delay - 1);
+      expect(sockets).toHaveLength(i + 1);
+
+      await vi.advanceTimersByTimeAsync(1);
+      expect(sockets).toHaveLength(i + 2);
+
+      if (i < expectedDelays.length - 1) {
+        sockets[i + 1].emitClose(1006);
+      }
+    }
+
+    const recoveredSocket = sockets[sockets.length - 1];
+    expect(recoveredSocket.url).toBe(
+      'ws://127.0.0.1:47829/ws?role=pane&token=token-rotated-xyz',
+    );
+    recoveredSocket.emitOpen();
+    expect(client.getStatus()).toBe('connected');
+
+    recoveredSocket.emitClose(1006);
+    await vi.advanceTimersByTimeAsync(PANE_RECONNECT_DELAYS_MS[0]);
+    expect(sockets).toHaveLength(expectedDelays.length + 2);
+    expect(statuses[statuses.length - 1]).toBe('reconnecting');
+
+    client.dispose();
+  });
+
+  it('keeps identical bootstrap connections alive, switches on rotated bootstrap, and rejects pending commands on dispose', async () => {
+    vi.useFakeTimers();
+    const sockets: FakeWebSocket[] = [];
+
+    const client = new CompanionPaneWsClient({
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const initial = makeBootstrap();
+    client.updateBootstrap(initial);
+    sockets[0].emitOpen();
+
+    client.updateBootstrap(makeBootstrap());
+    expect(sockets).toHaveLength(1);
+    expect(sockets[0].closeCalls).toBe(0);
+
+    client.updateBootstrap(makeBootstrap({ sessionToken: 'token-fresh-2' }));
+    expect(sockets).toHaveLength(2);
+    expect(sockets[0].closeCalls).toBe(1);
+    expect(sockets[1].url).toBe(
+      'ws://127.0.0.1:47821/ws?role=pane&token=token-fresh-2',
+    );
+    sockets[1].emitOpen();
+
+    const pending = client.sendCommand({ action: 'seek-relative', deltaMs: -5_000 });
+    const pendingExpectation = expect(pending).rejects.toThrow(/disposed/i);
+    client.dispose();
+    await pendingExpectation;
+
+    expect(sockets[1].closeCalls).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(sockets).toHaveLength(2);
+  });
+});
