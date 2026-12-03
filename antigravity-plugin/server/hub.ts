@@ -19,6 +19,7 @@ import {
   COMPANION_DEFAULT_PORT,
   COMPANION_PROTOCOL_VERSION,
   COMPANION_STABLE_EXTENSION_ID,
+  COMPANION_STORE_EXTENSION_ID,
   parseCompanionWireMessage,
   type CommandAckMessage,
   type CompanionCommandMessage,
@@ -831,6 +832,7 @@ function resolveAllowedExtensionOrigins(
 ): ReadonlySet<string> {
   const origins = new Set<string>([
     `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`,
+    `chrome-extension://${COMPANION_STORE_EXTENSION_ID}`,
   ]);
 
   const envIds = env.DUETSUB_ALLOWED_EXTENSION_IDS ?? '';

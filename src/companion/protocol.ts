@@ -5,6 +5,8 @@ export const COMPANION_PROTOCOL_VERSION = 1;
 export const COMPANION_DEFAULT_PORT = 47821;
 export const COMPANION_STABLE_EXTENSION_ID =
   'nopbidmmkeonplhniidecfeibhnanmig';
+export const COMPANION_STORE_EXTENSION_ID =
+  'gacjhmmjoinbahljhhnbimhdmpafhdkg';
 export const COMPANION_PORT_NAME = 'duetsub-companion';
 export const COMPANION_SITE_IDS: readonly SiteId[] = [
   'netflix',

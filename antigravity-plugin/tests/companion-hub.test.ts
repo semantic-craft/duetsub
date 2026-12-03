@@ -10,6 +10,7 @@ import { WebSocket, type RawData } from 'ws';
 import {
   COMPANION_PROTOCOL_VERSION,
   COMPANION_STABLE_EXTENSION_ID,
+  COMPANION_STORE_EXTENSION_ID,
   parseCompanionWireMessage,
   type CommandAckMessage,
   type CompanionCommandMessage,
@@ -464,6 +465,21 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'request-sync',
     });
+
+    const storeExt = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: `chrome-extension://${COMPANION_STORE_EXTENSION_ID}`,
+    });
+    expect(
+      await storeExt.nextMessage(
+        (msg): msg is Extract<CompanionWireMessage, { type: 'request-sync' }> =>
+          msg.type === 'request-sync',
+      ),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'request-sync',
+    });
+    await storeExt.close();
+    await vi.waitFor(() => expect(hub.getDiagnostics().extensionConnections).toBe(1));
 
     const pane = await openClient(
       `${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`,
