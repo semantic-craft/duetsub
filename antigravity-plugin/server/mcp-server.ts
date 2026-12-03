@@ -59,7 +59,7 @@ export function createCompanionMcpServer(
 
   const server = new McpServer({
     name: 'duetsub-companion',
-    version: '0.2.2',
+    version: '0.3.0',
   });
 
   registerAppResource(

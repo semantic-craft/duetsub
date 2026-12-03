@@ -21,6 +21,7 @@ Why viewers choose DuetSub:
 - **Two official tracks, one screen.** Keep the original beside the language you understand instead of replacing it.
 - **Controls where you need them.** Choose the top and bottom languages, swap their positions, or reload official tracks inside the player.
 - **Built for real playback.** Subtitles stay aligned through seeking and in-player episode or video changes; disabling DuetSub restores the platform's native captions.
+- **Optional local companion.** Sync live bilingual subtitles and playback controls over `127.0.0.1` to an optional local companion pane or macOS floating overlay on your own computer.
 - **AI only when you ask.** DuetSub contacts a compatible translation service you configure—such as DeepSeek, Qwen, or OpenAI—or a local model only when you explicitly retranslate the bottom subtitles. Translation uses scene and adjacent-cue context. Official subtitles remain the default, and DuetSub does not operate its own translation service.
 - **Private by design.** No DuetSub cloud, subscription, analytics, video download, DRM bypass, or remote code execution.
 
@@ -30,7 +31,7 @@ Supported players:
 
 - Netflix
 - Prime Video
-- Max at play.hbomax.com
+- Max at play.hbomax.com and www.hbomax.com
 - Disney+
 - YouTube creator-provided captions
 
@@ -66,6 +67,7 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在同一画面同步显�
 - **两条官方字幕，同一画面。** 原文和熟悉的语言并排出现，不必为了看懂而放弃原文。
 - **控件就在播放器里。** 选择上下字幕、一键交换位置或重新加载官方字幕，无须离开视频。
 - **为真实播放而设计。** 拖动进度、站内换集或换视频后继续保持同步；关闭 DuetSub 即恢复平台原生字幕。
+- **可选本机伴侣视图。** 通过 `127.0.0.1` 本机回环将实时双语字幕与控播同步到你电脑上的可选伴侣侧栏或 macOS 悬浮字幕条。
 - **只有你主动要求，才使用 AI。** 只有在你主动重译下方字幕时，DuetSub 才会调用你自行配置的兼容翻译服务（例如 DeepSeek、Qwen 或 OpenAI）或本地模型，并结合场景和相邻字幕进行翻译。官方字幕始终优先，DuetSub 不提供自有翻译云服务。
 - **隐私边界清楚。** 没有 DuetSub 云服务、订阅收费、行为分析、视频下载、DRM 绕过或远程代码执行。
 
@@ -75,7 +77,7 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在同一画面同步显�
 
 - Netflix
 - Prime Video
-- Max（play.hbomax.com）
+- Max（play.hbomax.com 与 www.hbomax.com）
 - Disney+
 - YouTube 创作者提供的字幕
 
@@ -111,6 +113,7 @@ DuetSub 是一款免費、開源的 Chrome 擴充功能，可在同一畫面同�
 - **兩條官方字幕，同一畫面。** 原文和熟悉的語言並排出現，不必為了看懂而放棄原文。
 - **控件就在播放器裡。** 選擇上下字幕、一鍵交換位置或重新載入官方字幕，無須離開影片。
 - **為真實播放而設計。** 拖曳進度、站內換集或換影片後繼續維持同步；關閉 DuetSub 即恢復平台原生字幕。
+- **可選本機伴侶視圖。** 透過 `127.0.0.1` 本機迴路將即時雙語字幕與控播同步到你電腦上的可選伴侶側欄或 macOS 懸浮字幕列。
 - **只有你主動要求，才使用 AI。** 只有在你主動重譯下方字幕時，DuetSub 才會呼叫你自行設定的相容翻譯服務（例如 DeepSeek、Qwen 或 OpenAI）或本機模型，並結合場景和相鄰字幕進行翻譯。官方字幕始終優先，DuetSub 不提供自有翻譯雲端服務。
 - **隱私邊界清楚。** 沒有 DuetSub 雲端服務、訂閱收費、行為分析、影片下載、DRM 繞過或遠端程式碼執行。
 
@@ -120,7 +123,7 @@ DuetSub 是一款免費、開源的 Chrome 擴充功能，可在同一畫面同�
 
 - Netflix
 - Prime Video
-- Max（play.hbomax.com）
+- Max（play.hbomax.com 與 www.hbomax.com）
 - Disney+
 - YouTube 創作者提供的字幕
 
@@ -134,6 +137,29 @@ https://github.com/semantic-craft/duetsub
 如果 DuetSub 讓你更輕鬆地看懂一部作品，歡迎在 GitHub 為專案加星，讓更多需要雙語字幕的人找到它。
 
 DuetSub 是獨立專案，與上述串流平台不存在隸屬或官方合作關係。
+
+## Version 0.3.0 update notes / 版本 0.3.0 更新说明
+
+### English
+
+- Adds optional local loopback (`127.0.0.1`) companion synchronization for the DuetSub side pane and macOS floating subtitle overlay, including click-to-seek and playback controls.
+- Supports Max playback on `www.hbomax.com` alongside `play.hbomax.com`, including fallback manifests and pre-watch playback metadata matching.
+- Routes Disney+ companion playback commands through the native player's program clock and reads Netflix episode titles from player metadata.
+- Adds an in-player Picture-in-Picture toggle and hardens MV3 background reconnects, multi-tab generation isolation, and translation cancellation.
+
+### 简体中文
+
+- 新增基于本机回环（`127.0.0.1`）的可选双语字幕伴侣同步，支持本机侧栏与 macOS 悬浮字幕条的实时台词滚动、点按跳转与控播。
+- 在 `play.hbomax.com` 之外支持 `www.hbomax.com` 播放域名，补齐备用播放清单与预取元数据匹配。
+- Disney+ 伴侣控播改走原生播放器节目时钟，并支持读取 Netflix 播放器剧集标题。
+- 新增播放器内原生画中画切换，加固 MV3 后台宽限期重连、切集世代隔离与翻译取消回收。
+
+### 繁體中文
+
+- 新增基於本機迴路（`127.0.0.1`）的可選雙語字幕伴侶同步，支援本機側欄與 macOS 懸浮字幕列的即時台詞捲動、點按跳轉與控播。
+- 在 `play.hbomax.com` 之外支援 `www.hbomax.com` 播放網域，補齊備用播放清單與預取中繼資料比對。
+- Disney+ 伴侶控播改走原生播放器節目時鐘，並支援讀取 Netflix 播放器劇集標題。
+- 新增播放器內原生子母畫面切換，加固 MV3 背景寬限期重連、換集世代隔離與翻譯取消回收。
 
 ## Version 0.2.2 update notes / 版本 0.2.2 更新说明
 
@@ -294,9 +320,13 @@ Display two synchronized subtitle languages together on supported video players,
 
 Stores the per-site on/off preference, interface language, official top/bottom language preference, optional translation settings, API key, and local translation cache inside the browser profile.
 
+### webRequest
+
+Observes Prime Video subtitle delivery URLs on `https://*.amazon.pv-cdn.net/*` in read-only mode so DuetSub can load the complete official subtitle track selected by the viewer without modifying network requests.
+
 ### Netflix, Prime Video, Max, Disney+, and YouTube host access
 
-Required to insert the DuetSub player control, observe subtitle responses already available to the signed-in user, synchronize cues to the current video, and render or restore subtitle layers.
+Required on Netflix, Prime Video, Max (`play.hbomax.com` and `www.hbomax.com`), Disney+, and YouTube to insert the DuetSub player control, observe subtitle responses already available to the signed-in user, synchronize cues to the current video, and render or restore subtitle layers.
 
 ### Optional HTTPS host access
 

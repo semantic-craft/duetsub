@@ -2,7 +2,7 @@
 
 [English](README.md) | [简体中文](README.zh-CN.md)
 
-### 继续看，也保留原文；看懂剧情，不错过语气。
+### 继续看，也保留原文。看懂剧情，不错过语气。
 
 DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video、Max、Disney+ 和 YouTube 的播放画面中同步显示两种字幕。
 
@@ -14,10 +14,11 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video
 
 ## 为什么选择 DuetSub
 
-- **官方字幕优先。** 播放器选单只列出当前节目经过验证的官方字幕语言；选择语言对本身不会调用机器翻译，AI 重译始终需要单独主动触发。
+- **官方字幕优先。** 播放器选单只列出当前节目经过验证的官方字幕语言。选择语言对本身不会调用机器翻译，AI 重译始终需要单独主动触发。
 - **自由组合官方语言。** 英文在上、中文在下，日语在上、韩语在下，或当前节目实际提供的任意两种官方语言，都可以自由组合。
 - **为真实播放场景设计。** DuetSub 跟随真实视频时钟，处理拖动进度和站内换集，并在关闭时恢复平台原生字幕。
-- **翻译服务由你选择。** 可选补位支持 DeepSeek、阿里云百炼千问、火山方舟豆包、其他 OpenAI 兼容 HTTPS 端点，以及本机 Ollama / LM Studio。
+- **可选本机伴侣面板与浮窗。** 通过本机回环 `127.0.0.1` 将实时双语字幕同步到 Antigravity 侧栏或 macOS 原生悬浮字幕条，支持点按台词跳转与远程控播。
+- **翻译服务由你选择。** 可选补位支持 DeepSeek、阿里云百炼千问、火山方舟豆包、其他 OpenAI 兼容 HTTPS 端点，以及本机 Ollama 或 LM Studio。
 - **隐私边界清楚。** 没有 DuetSub 云服务、订阅收费、行为分析、视频下载、DRM 绕过或远程代码执行。
 
 ## 支持的播放器
@@ -26,7 +27,7 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video
 | --- | --- |
 | Netflix | 支持 |
 | Prime Video | 支持 |
-| Max（`play.hbomax.com`） | 支持；必要时使用经过验证的英文 CC 对齐策略 |
+| Max（`play.hbomax.com` 与 `www.hbomax.com`） | 支持，含备用播放清单与经过验证的英文 CC 对齐策略 |
 | Disney+ | 支持从当前节目完整的官方 HLS 字幕目录自由配对 |
 | YouTube | 支持创作者提供的官方字幕 |
 
@@ -36,25 +37,35 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 点击独立的 **“语言”** 按钮，可以：
 
-- 选择上方和下方的官方字幕语言；
-- 一键交换上下位置；
-- 播放器异常时重新载入官方字幕；
-- 用 AI 以上方字幕为源重译下方字幕；
+- 选择上方和下方的官方字幕语言，
+- 一键交换上下位置，
+- 播放器异常时重新载入官方字幕，
+- 用 AI 以上方字幕为源重译下方字幕，
+- 切换原生画中画（Picture-in-Picture），以及
 - 不离开视频即可打开设置。
 
 选单内容来自当前节目，而不是预置的静态语言大全。如果 DuetSub 无法可靠确认字幕归属或时间轴，它会安全停止显示，并保留平台原生字幕。
 
+## 可选本机伴侣侧栏与 macOS 原生浮窗
+
+当存在活跃播放标签页时，DuetSub 可通过本机回环 WebSocket（`127.0.0.1:47821`）与仓库内置的两套桌面伴侣视图配对：
+
+- **Antigravity 伴侣侧栏（`antigravity-plugin/`）**：MCP App 侧栏面板，提供实时双语滚动、显示模式切换（双语、仅原文、仅译文）、点击台词精准跳转、快退 5 秒、播放与暂停、标签锁定以及一键切回浏览器窗口。
+- **macOS 原生浮窗（`macos-overlay/`）**：零外部依赖的 SwiftPM macOS 13+ 非抢焦 `NSPanel` 悬浮字幕条，带台词进度细线、点穿锁定与状态栏控制菜单。
+
+两套伴侣均严格限制在 `127.0.0.1` 本机回环通信，并校验扩展 Origin 与本机 `0600` 会话令牌。未运行伴侣服务时，扩展在浏览器播放器内独立工作。
+
 ## 可选 AI 翻译
 
-两条官方字幕都可用时，DuetSub 默认不会连接任何翻译服务。只有补位确有需要，或你主动点击 **“用 AI 重译下方字幕”** 时，才会连接已配置的端点。主动重译只发送当前上方字幕，并在已保存的下方语言偏好为英文、简体中文或繁体中文时按该语言生成结果；点击 **“重新加载官方字幕”** 即可恢复官方语言对。
+两条官方字幕都可用时，DuetSub 默认不会连接任何翻译服务。只有补位确有需要，或你主动点击 **“用 AI 重译下方字幕”** 时，才会连接已配置的端点。主动重译只发送当前上方字幕，并在已保存的下方语言偏好为英文、简体中文或繁体中文时按该语言生成结果。点击 **“重新加载官方字幕”** 即可恢复官方语言对。
 
-只有标准的英文 / 繁体中文补位需要翻译时，DuetSub 才会把必要的字幕文本发送到你明确配置并授权的端点。千问使用 Responses API，Workspace ID 由用户自行填写；新建千问配置默认使用 `qwen3.7-plus`，已有模型选择保持不变，联网搜索默认关闭。API key、语言偏好和本地翻译缓存均保存在 `chrome.storage.local`。
+只有标准的英文与繁体中文补位需要翻译时，DuetSub 才会把必要的字幕文本发送到你明确配置并授权的端点。千问使用 Responses API，Workspace ID 由用户自行填写。新建千问配置默认使用 `qwen3.7-plus`，已有模型选择保持不变，联网搜索默认关闭。API key、语言偏好和本地翻译缓存均保存在 `chrome.storage.local`。
 
 设置界面支持简体中文、繁体中文和英文。
 
 ## 从 GitHub 安装
 
-1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.2.1-chrome.zip`。
+1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.3.0-chrome.zip`。
 2. 解压到一个长期保留的文件夹。
 3. 打开 `chrome://extensions`，启用 **开发者模式**，点击 **加载已解压的扩展程序**。
 4. 选择刚才解压的文件夹。
@@ -65,19 +76,19 @@ GitHub 独立版本使用固定扩展 ID：
 nopbidmmkeonplhniidecfeibhnanmig
 ```
 
-Chrome 应用商店版本单独构建且不包含 `manifest.key`，商店会分配并维护自己的项目身份。
+Chrome 应用商店版本（`gacjhmmjoinbahljhhnbimhdmpafhdkg`）单独构建且不包含 `manifest.key`，商店会分配并维护自己的项目身份。两套正式扩展 ID 均受本机伴侣 Hub 支持。
 
 ## 验证情况
 
-自动化测试覆盖字幕解析、轨道归属、播放生命周期、拖动进度、原生字幕恢复、翻译批处理与缓存，以及发布包边界。
+自动化检查覆盖字幕解析、轨道归属、播放生命周期世代、拖动进度、原生字幕恢复、翻译批处理与取消回收、多标签伴侣仲裁、本机回环握手鉴权以及发布包边界。
 
-`0.2.1` 候选版本修复了 Prime Video 当前字幕选单读取、官方轨道选择和原生字幕隐藏，并确保宿主播放器自动隐藏或裁切控件时，播放器内选项菜单仍可操作。本轮重新核对了 Prime Video 与 YouTube 的登录态播放，并在 Netflix、Max 截取了对应双语渲染；集成构建另行通过完整自动化发布与商店打包检查。Disney+ 支持沿用 `0.2.0` 候选版本的验证，但本轮当前网络被重定向到地区不可用页面，因此没有把新的 Disney+ 截图计为通过。
+`0.3.0` 版本新增 Antigravity 双语伴侣侧栏与 macOS 原生 `NSPanel` 浮窗，支持 `www.hbomax.com` 播放域名、备用播放清单与预取元数据，接入 Disney+ 原生节目时钟远程控播与 Netflix 剧集标题同步，并加固了 MV3 后台宽限期重连过户与多窗口 MCP 会话复用。
 
 详细证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
 ## 开发
 
-需要当前版本的 Node.js 和 npm。
+需要当前版本的 Node.js 和 npm。构建 macOS 原生浮窗需要 macOS 13 及以上系统与 Swift 工具链。
 
 ```bash
 npm ci
@@ -86,15 +97,24 @@ npm run check
 npm run build
 ```
 
-构建并验证 GitHub 独立发布包：
+安装本机 Antigravity 伴侣侧栏插件：
+
+```bash
+npm run plugin:install
+```
+
+构建并测试 macOS 原生浮窗：
+
+```bash
+cd macos-overlay
+swift test
+swift build -c release
+```
+
+构建并验证 GitHub 独立发布包与 Chrome 应用商店发布包：
 
 ```bash
 npm run release:build
-```
-
-构建并验证 Chrome 应用商店发布包：
-
-```bash
 npm run store:build
 ```
 
@@ -102,7 +122,9 @@ npm run store:build
 
 ## 仓库边界
 
-- `src/` 和 `entrypoints/`：扩展运行时代码。
+- `src/` 和 `entrypoints/`：Chrome 扩展运行时代码与共享伴侣协议。
+- `antigravity-plugin/`：Antigravity MCP 伴侣侧栏与本机回环 WebSocket Hub。
+- `macos-overlay/`：独立 SwiftPM macOS `NSPanel` 双语悬浮字幕条。
 - `tests/`：合成或最小化测试数据与行为测试。
 - `research/upstream/`：保留原始许可证和来源记录的参考文件。
 - `research/proprietary/`：除边界说明外均被忽略，专有研究材料不得公开发布。

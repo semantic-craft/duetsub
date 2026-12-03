@@ -114,7 +114,7 @@ class DuetSubPaneController {
 
   constructor(root: HTMLElement) {
     this.elements = buildPaneDom(root);
-    this.app = new App({ name: 'DuetSub Companion', version: '0.2.2' }, {});
+    this.app = new App({ name: 'DuetSub Companion', version: '0.3.0' }, {});
     this.wsClient = new CompanionPaneWsClient({
       fetchBootstrap: () => this.refreshBootstrapForReconnect(),
       onStatusChange: (status) => this.handleConnectionStatus(status),

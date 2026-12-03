@@ -1,7 +1,7 @@
 {
   "name": "duetsub-companion",
   "displayName": "DuetSub Companion",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Sync live bilingual subtitles from DuetSub streaming tabs into an Antigravity side pane with click-to-seek and playback controls.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [

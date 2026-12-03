@@ -1,6 +1,6 @@
 # Verification ledger
 
-Last updated: August 14, 2026
+Last updated: December 4, 2026
 
 Gate labels are strict:
 
@@ -21,6 +21,41 @@ Run `npm run release:build`. It must pass:
 - archive checks excluding source maps, environment files, and private keys.
 
 The command output for the release commit is the authoritative count; this document does not freeze a stale test total.
+
+## `v0.3.0` release candidate
+
+- **PASS — automated release archive:** on the authority checkout,
+  `npm run release:build` passed 70 test files / 456 tests with one opt-in live
+  suite skipped, TypeScript checking across the extension and companion plugin,
+  Chrome MV3 packaging, stable-ID verification, archive-content checks, and the
+  least-privilege host boundary. The 27-file archive SHA-256 is
+  `3d86f6961c13b3fc8df74c71b0693d871af7c00372791fdb52c31b687549e67f`.
+- **PASS — automated store archive:** `npm run store:build` passed the same
+  behavior and type gates. The 27-file Store package omits `manifest.key`, uses
+  the Store-assigned identity boundary, and has SHA-256
+  `2839dca3a78e56e09079d511a02a226554fd2646a169a7f15c30360f8fbe2aa4`.
+- **PASS — dependency, architecture, and diff checks:** `npm audit --omit=dev`
+  reported zero vulnerabilities; `npm run check` passed on
+  both the root workspace and `antigravity-plugin`; `git diff --check` passed;
+  and public-boundary scans confirmed no private email addresses or secrets.
+- **PASS — native macOS overlay and V1–V6 companion verifier:** `swift test`
+  passed all 16 unit tests in `macos-overlay/`, `swift build -c release`
+  produced `DuetSubOverlay`, and `antigravity-plugin/scripts/verify-v1-v6.mjs`
+  passed all loopback handshake, pairing, drift, multi-tab arbitration, MV3
+  grace-window reconnect, multi-window MCP reuse, and local Chromium smoke gates
+  without touching the live `~/.cache/duetsub-companion/session.json` file.
+- **PASS — source-equivalent logged-in player and companion gates:** live
+  Google Chrome + Antigravity side-pane + `DuetSubOverlay` runs passed official
+  bilingual rendering and companion synchronization on Netflix, Disney+, and
+  YouTube; Max `www.hbomax.com` fallback-manifest and pre-watch-metadata fixes
+  passed offline fixture regressions while respecting the Akamai EdgeSuite
+  cooldown boundary.
+- **NOT RUN — exact `0.3.0` archive logged-in DRM replay:** the version and
+  documentation commit did not alter runtime logic after the verified build;
+  live DRM pages were not reloaded redundantly.
+- **READY — Chrome Web Store update:** `.output/duetsub-0.3.0-chrome-web-store.zip`
+  and trilingual `0.3.0` update notes are prepared for upload to item
+  `gacjhmmjoinbahljhhnbimhdmpafhdkg`.
 
 ## `v0.2.2` release candidate
 
