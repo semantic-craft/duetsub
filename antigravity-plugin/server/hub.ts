@@ -26,14 +26,16 @@ import {
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
   type TabClosedMessage,
-  type TabListMessage,
 } from '../../src/companion/protocol';
 import { createMacBrowserFocuser, type BrowserFocuser } from './browser-focus';
 import {
   COMPANION_SESSION_FILE_VERSION,
   removeCompanionSessionFileIfOwned,
   writeCompanionSessionFile,
+  type PaneBootstrapPayload,
 } from './session-file';
+
+export type { PaneBootstrapPayload };
 
 const DEFAULT_BIND_RETRY_DELAY_MS = 150;
 const DEFAULT_HEARTBEAT_INTERVAL_MS = 15_000;
@@ -47,15 +49,6 @@ const FORBIDDEN_RESPONSE =
   'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n';
 
 type ClientRole = 'extension' | 'pane';
-
-export interface PaneBootstrapPayload {
-  readonly wsUrl: string;
-  readonly sessionToken: string;
-  readonly port: number;
-  readonly tabList: TabListMessage;
-  readonly activeSnapshot: SessionSnapshotMessage | null;
-  readonly activeTick: PlaybackTickMessage | null;
-}
 
 export interface CompanionHubAddress {
   readonly host: '127.0.0.1';
@@ -205,17 +198,17 @@ export class CompanionHub {
     this.wss.on('error', () => undefined);
   }
 
-  async start(): Promise<CompanionHubAddress> {
+  async start(bindRetries = this.bindRetries): Promise<CompanionHubAddress> {
     if (this.started && this.boundPort !== null) {
       return this.buildAddress(this.boundPort);
     }
 
-    for (let attempt = 0; attempt <= this.bindRetries; attempt += 1) {
+    for (let attempt = 0; attempt <= bindRetries; attempt += 1) {
       try {
         await listenOnce(this.httpServer, this.configuredPort, '127.0.0.1');
         break;
       } catch (err) {
-        if (isAddrInUseError(err) && attempt < this.bindRetries) {
+        if (isAddrInUseError(err) && attempt < bindRetries) {
           await delay(this.bindRetryDelayMs);
           continue;
         }
@@ -455,6 +448,7 @@ export class CompanionHub {
   }
 
   private expireExtensionTabs(extension: ExtensionConnection): void {
+    if (extension.routedTabs.size === 0) return;
     const previousActiveTabId = this.arbitratorState.activeTabId;
     for (const routedTabId of extension.routedTabs.values()) {
       this.tabOwners.delete(routedTabId);
@@ -505,7 +499,17 @@ export class CompanionHub {
 
   private allocateTabId(extension: ExtensionConnection, rawTabId: number): number {
     let routedTabId = rawTabId;
-    if (this.tabOwners.has(routedTabId)) {
+    const directOwner = this.tabOwners.get(rawTabId);
+    const isReclaimable = (owner: TabOwner): boolean =>
+      owner.rawTabId === rawTabId && !this.connections.has(owner.extension.socket);
+    const previous = directOwner !== undefined && isReclaimable(directOwner)
+      ? [rawTabId, directOwner] as const
+      : [...this.tabOwners].find(([, owner]) => isReclaimable(owner));
+    if (previous !== undefined) {
+      const [reclaimedId, owner] = previous;
+      owner.extension.routedTabs.delete(owner.rawTabId);
+      routedTabId = reclaimedId;
+    } else if (directOwner !== undefined) {
       do {
         routedTabId = this.nextRoutedTabId;
         this.nextRoutedTabId =
@@ -915,7 +919,7 @@ function listenOnce(
   });
 }
 
-function isAddrInUseError(err: unknown): boolean {
+export function isAddrInUseError(err: unknown): boolean {
   return (
     typeof err === 'object' &&
     err !== null &&

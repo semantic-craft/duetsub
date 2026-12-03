@@ -2,9 +2,9 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
-import { CompanionHub } from './hub';
+import { CompanionHub, isAddrInUseError, type PaneBootstrapPayload } from './hub';
 import { createCompanionMcpServer } from './mcp-server';
-import { resolveDefaultSessionFilePath } from './session-file';
+import { probeCompanionSession, resolveDefaultSessionFilePath } from './session-file';
 
 function getRuntimeDir(): string {
   if (typeof __dirname === 'string' && __dirname.length > 0) {
@@ -38,10 +38,32 @@ async function loadPaneHtml(): Promise<string> {
 }
 
 async function main(): Promise<void> {
-  const hub = new CompanionHub({ bindRetries: 10, sessionFilePath: resolveDefaultSessionFilePath() });
-  await hub.start();
+  const sessionFilePath = resolveDefaultSessionFilePath();
+  const hub = new CompanionHub({ sessionFilePath });
+  const { port } = hub.getBootstrapPayload();
 
-  const mcpServer = createCompanionMcpServer({ hub, loadPaneHtml });
+  async function startOrReuse(bindRetries: number): Promise<PaneBootstrapPayload> {
+    try {
+      await hub.start(bindRetries);
+      return hub.getBootstrapPayload();
+    } catch (err) {
+      if (sessionFilePath === null || !isAddrInUseError(err)) throw err;
+      const payload = await probeCompanionSession(sessionFilePath, port);
+      if (payload === undefined) throw err;
+      return payload;
+    }
+  }
+
+  await startOrReuse(10);
+  let acquiring: Promise<PaneBootstrapPayload> | undefined;
+  function getBootstrapPayload(): Promise<PaneBootstrapPayload> | PaneBootstrapPayload {
+    if (acquiring !== undefined) return acquiring;
+    if (hub.getAddress() !== null) return hub.getBootstrapPayload();
+    acquiring = startOrReuse(0).finally(() => { acquiring = undefined; });
+    return acquiring;
+  }
+
+  const mcpServer = createCompanionMcpServer({ hub, loadPaneHtml, getBootstrapPayload });
   const transport = new StdioServerTransport();
 
   let shuttingDown = false;
@@ -54,6 +76,7 @@ async function main(): Promise<void> {
       void 0;
     }
     try {
+      await acquiring?.catch(() => undefined);
       await hub.stop();
     } catch {
       void 0;

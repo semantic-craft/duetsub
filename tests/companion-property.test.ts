@@ -513,7 +513,7 @@ describe('arbitrator state machine', () => {
         const context = `arbitrator seed=${0x91f000 + tabCount} step=${step}`;
         const tabId = random(1, tabCount);
         const existing = model.find((tab) => tab.tabId === tabId);
-        const current = existing?.generation ?? randomGeneration(random);
+        const current = existing?.lastTick?.generation ?? existing?.generation ?? randomGeneration(random);
         const genMode = random(0, 4);
         const generation = genMode === 0 ? advanceGeneration(current, random)
           : genMode === 1 ? { contentGeneration: 0, selectionGeneration: 0, clockGeneration: 0 }
@@ -537,7 +537,9 @@ describe('arbitrator state machine', () => {
         const beforeList = selectTabListMessage(before);
         const result = reduceArbitrator(before, event);
         const stale = (event.type === 'tick' || event.type === 'snapshot')
-          && existing !== undefined && generationOrder(event.message.generation, existing.generation) < 0;
+          && existing !== undefined
+          && generationOrder(event.message.generation, event.type === 'tick' && existing.lastTick
+            ? existing.lastTick.generation : existing.generation) < 0;
         const unknown = existing === undefined && (event.type === 'tick' || event.type === 'tab-closed'
           || (event.type === 'pin-tab' && event.tabId !== null));
         if (stale || unknown) {
@@ -566,7 +568,11 @@ describe('arbitrator state machine', () => {
                 lastPlayingSeq: 0, lastActiveSeq: 0, lastSeenSeq: seq,
               });
             } else {
-              if (generationOrder(event.message.generation, existing.generation) > 0) delete existing.lastTick;
+              const { contentGeneration: content, selectionGeneration: selection, clockGeneration: clock } =
+                event.message.generation;
+              const cached = existing.lastTick?.generation;
+              if (cached && (cached.contentGeneration !== content || cached.selectionGeneration !== selection
+                || cached.clockGeneration < clock)) delete existing.lastTick;
               Object.assign(existing, {
                 ...summary({ ...event.message, playing: existing.playing, hasSubtitles: event.message.lines.length > 0 }),
                 generation: event.message.generation, lastSeenSeq: seq,
@@ -578,7 +584,7 @@ describe('arbitrator state machine', () => {
             const playing = !event.message.paused;
             if (playing && !existing.playing) existing.lastPlayingSeq = seq;
             Object.assign(existing, {
-              playing, generation: event.message.generation, lastTick: event.message, lastSeenSeq: seq,
+              playing, lastTick: event.message, lastSeenSeq: seq,
             });
           } else if (event.type === 'tab-closed' && existing !== undefined) {
             model.splice(model.indexOf(existing), 1);

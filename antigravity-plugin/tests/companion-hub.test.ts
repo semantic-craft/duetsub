@@ -1,5 +1,6 @@
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -28,7 +29,7 @@ import {
   CompanionHub,
   type CompanionHubOptions,
 } from '../server/hub';
-import { resolveDefaultSessionFilePath } from '../server/session-file';
+import { probeCompanionSession, resolveDefaultSessionFilePath } from '../server/session-file';
 import {
   PANE_RESOURCE_URI,
   createCompanionMcpServer,
@@ -306,6 +307,26 @@ describe('CompanionHub and MCP App server', () => {
     });
     await hub.stop();
     await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it('closes a successful session probe without terminating the socket', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-session-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+    const { hub, port } = await startHub({ sessionFilePath });
+    const close = vi.spyOn(WebSocket.prototype, 'close');
+    const terminate = vi.spyOn(WebSocket.prototype, 'terminate');
+    try {
+      expect(await probeCompanionSession(sessionFilePath, port)).toEqual(hub.getBootstrapPayload());
+      expect(close).toHaveBeenCalledTimes(1);
+      const probe = close.mock.contexts[0];
+      if (!(probe instanceof WebSocket)) throw new Error('Missing probe socket');
+      if (probe.readyState !== WebSocket.CLOSED) await once(probe, 'close');
+      expect(terminate).not.toHaveBeenCalled();
+    } finally {
+      close.mockRestore();
+      terminate.mockRestore();
+    }
   });
 
   it('resolves the default path without enabling discovery for ordinary Hub instances', async () => {
@@ -749,6 +770,67 @@ describe('CompanionHub and MCP App server', () => {
     expect(replayedSnapshot.title).toBe('Severance S02E01');
     expect(replayedTick.timeMs).toBe(4_500);
     expect(recoveryMs).toBeLessThan(3_000);
+  });
+
+  it.each([false, true])('reclaims a pinned route after worker disconnect (collision: %s)', async (collision) => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const { hub, wsBaseUrl } = await startHub();
+      const { wsUrl, sessionToken } = hub.getBootstrapPayload();
+      const pane = await openClient(`${wsUrl}&token=${sessionToken}`);
+      const connect = async () => {
+        const client = await openClient(`${wsBaseUrl}?role=extension`, { Origin: VALID_EXTENSION_ORIGIN });
+        await client.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+        return client;
+      };
+      if (collision) {
+        const other = await connect();
+        other.send(makeSnapshot(42, { title: 'Other browser' }));
+        await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'tab-list' && msg.tabs.length === 1);
+      }
+      const worker = await connect();
+      worker.send(makeSnapshot(42));
+      const list = await pane.nextMessage(
+        (msg): msg is TabListMessage => msg.type === 'tab-list' && msg.tabs.length === (collision ? 2 : 1),
+      );
+      const route = list.tabs.find((tab) => tab.title === 'Show 42')?.tabId;
+      expect(route).toBe(collision ? Number.MAX_SAFE_INTEGER : 42);
+      if (route === undefined) throw new Error('Missing route');
+
+      pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'companion-command', cmdId: 'pin', action: 'pin-tab', tabId: route });
+      await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'command-ack' && msg.cmdId === 'pin' && msg.ok);
+      await worker.close();
+      await vi.waitFor(() => expect(hub.getDiagnostics().extensionConnections).toBe(collision ? 1 : 0));
+
+      const restarted = await connect();
+      restarted.send(makeSnapshot(42, { topLang: 'ja' }));
+      restarted.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 1 });
+      await restarted.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+      expect(hub.getBootstrapPayload()).toMatchObject({
+        activeSnapshot: { topLang: 'ja' },
+        tabList: { activeTabId: route, pinnedTabId: route, tabs: list.tabs },
+      });
+
+      pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'companion-command', cmdId: 'resumed', action: 'toggle-play' });
+      const command = await restarted.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'companion-command');
+      expect(command).toMatchObject({ cmdId: 'resumed', targetTabId: 42 });
+      restarted.send({
+        version: COMPANION_PROTOCOL_VERSION, type: 'command-ack', cmdId: 'resumed', ok: true, handledAtEpochMs: Date.now(),
+      });
+      await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'command-ack' && msg.cmdId === 'resumed' && msg.ok);
+
+      const broadcast = vi.fn((data: RawData) => JSON.parse(rawDataToText(data)).type);
+      pane.ws.on('message', broadcast);
+      await vi.advanceTimersByTimeAsync(5_000);
+      pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 2 });
+      await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+      expect(hub.getBootstrapPayload().tabList).toMatchObject({
+        activeTabId: route, pinnedTabId: route, tabs: list.tabs,
+      });
+      expect(broadcast.mock.results.map(({ value }) => value)).toEqual(['pong']);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('handles pin-tab locally, switches active snapshot, and focuses the owning extension peer', async () => {

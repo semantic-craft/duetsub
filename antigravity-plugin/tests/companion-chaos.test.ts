@@ -246,7 +246,7 @@ describe('CompanionHub resilience', () => {
     expect(await side.next('command-ack')).toMatchObject({ cmdId: 'remaining', ok: true });
   });
 
-  it('does not transfer ownership to a new socket with the same Origin during disconnect grace', async () => {
+  it('only expires tabs the replacement did not replay during grace', async () => {
     vi.useFakeTimers({
       toFake: ['setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'],
     });
@@ -254,27 +254,22 @@ describe('CompanionHub resilience', () => {
     const old = await extension(hub);
     const side = await pane(hub);
     old.send(snapshot('Old'));
+    old.send({ ...snapshot('Unclaimed'), tabId: 102 });
     const initial = await side.next('session-snapshot');
+    await side.next('tab-list', (message) => message.tabs.length === 2);
     old.ws.close();
     await old.closed;
     const replacement = await extension(hub);
     replacement.send(snapshot('New'));
-    const list = await side.next('tab-list', (message) => message.tabs.length === 2);
-    const newId = list.tabs.find((tab) => tab.title === 'New')?.tabId;
-    expect(newId).toBeDefined();
-    expect(newId).not.toBe(initial.tabId);
-    command(side, 'old', initial.tabId);
-    expect(await side.next('command-ack')).toMatchObject({ cmdId: 'old', ok: false, error: 'extension-disconnected' });
-    await replacement.barrier();
-    expect(replacement.messages.filter((message) => message.type === 'companion-command')).toEqual([]);
+    const replay = await side.next('session-snapshot', (message) => message.title === 'New');
+    expect(replay.tabId).toBe(initial.tabId);
+
     await vi.advanceTimersByTimeAsync(500);
-    expect(hub.getBootstrapPayload().tabList.tabs).toEqual([
-      expect.objectContaining({ tabId: newId, title: 'New' }),
-    ]);
     const surviving = await side.next('tab-list', (message) =>
       message.tabs.length === 1 && message.tabs[0].title === 'New',
     );
-    expect(surviving.activeTabId).toBe(newId);
+    expect(surviving.tabs).toEqual([expect.objectContaining({ tabId: initial.tabId, title: 'New' })]);
+    expect(surviving.activeTabId).toBe(initial.tabId);
   });
 
   it('translates explicit tab closes and ignores late ticks by socket ownership', async () => {

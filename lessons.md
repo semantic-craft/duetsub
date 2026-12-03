@@ -32,6 +32,15 @@
 - 验证点：用 `DUETSUB_SESSION_FILE` 指向受控哨兵文件运行验证脚本，检查脚本退出 0 且文件内容保持原样。
 - 复发记录：Seen 1x (2026-12-03)。
 
+### 伴侣会话发现的模块依赖
+
+**会话发现层提供 bootstrap 类型，Hub 依赖发现层并重导出类型。**
+
+- 起因与后果：双窗口复用让会话探针从 Hub 反向导入类型，宿主结构门禁报 `module-cycle`。
+- 修复与证据：将类型移到[会话发现层](antigravity-plugin/server/session-file.ts)，由 [Hub](antigravity-plugin/server/hub.ts) 重导出。
+- 验证点：运行 `npm run check` 与 `npm test`，确认会话发现层不反向导入 Hub。
+- 复发记录：Seen 1x (2026-12-03)。
+
 ### Max 播放域名与备用清单
 
 **用实际播放页确认注入域名，并以已观察的清单匹配同一分支的官方字幕目录。**

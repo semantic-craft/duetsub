@@ -12,6 +12,7 @@ export const PANE_RESOURCE_URI = 'ui://duetsub-companion/pane.html';
 export interface CreateCompanionMcpServerOptions {
   readonly hub: CompanionHub;
   readonly loadPaneHtml: () => Promise<string>;
+  readonly getBootstrapPayload?: () => Promise<PaneBootstrapPayload> | PaneBootstrapPayload;
 }
 
 function buildResourceUiMeta(port: number) {
@@ -54,7 +55,7 @@ function toStructuredBootstrap(
 export function createCompanionMcpServer(
   options: CreateCompanionMcpServerOptions,
 ): McpServer {
-  const { hub, loadPaneHtml } = options;
+  const { hub, loadPaneHtml, getBootstrapPayload = () => hub.getBootstrapPayload() } = options;
 
   const server = new McpServer({
     name: 'duetsub-companion',
@@ -74,7 +75,7 @@ export function createCompanionMcpServer(
     },
     async () => {
       const html = await loadPaneHtml();
-      const { port } = hub.getBootstrapPayload();
+      const { port } = await getBootstrapPayload();
       return {
         contents: [
           {
@@ -108,7 +109,7 @@ export function createCompanionMcpServer(
       },
     },
     async () => {
-      const payload = hub.getBootstrapPayload();
+      const payload = await getBootstrapPayload();
       return {
         content: [
           {
@@ -140,7 +141,7 @@ export function createCompanionMcpServer(
       },
     },
     async () => {
-      const payload = hub.getBootstrapPayload();
+      const payload = await getBootstrapPayload();
       return {
         content: [
           {

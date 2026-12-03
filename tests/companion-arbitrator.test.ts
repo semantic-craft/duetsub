@@ -258,7 +258,8 @@ describe('companion multi-tab arbitrator', () => {
       message: makeTick(1, { generation: gen(3, 2, 6), timeMs: 9_000 }),
     });
     expect(seekTick.accepted).toBe(true);
-    expect(seekTick.state.tabs.get(1)?.generation).toEqual(gen(3, 2, 6));
+    expect(seekTick.state.tabs.get(1)?.generation).toEqual(gen(3, 2, 5));
+    expect(seekTick.state.tabs.get(1)?.lastTick?.generation).toEqual(gen(3, 2, 6));
 
     const preSeekTick = reduceArbitrator(seekTick.state, {
       type: 'tick',
@@ -268,6 +269,23 @@ describe('companion multi-tab arbitrator', () => {
     if (!preSeekTick.accepted) {
       expect(preSeekTick.reason).toBe('stale-generation');
     }
+  });
+
+  it('keeps an early episode tick separate and pairs it with the next matching snapshot', () => {
+    const earlyTick = makeTick(1, { generation: gen(2, 0, 1), timeMs: 3_000 });
+    const early = applyAll(INITIAL_ARBITRATOR_STATE, [
+      { type: 'snapshot', message: makeSnapshot(1, { generation: gen(1, 0, 0), episodeKey: 'e1' }) },
+      { type: 'tick', message: earlyTick },
+    ]);
+    expect(early.tabs.get(1)).toMatchObject({ episodeKey: 'e1', generation: gen(1, 0, 0), lastTick: earlyTick });
+    const matching = applyAll(early, [
+      { type: 'snapshot', message: makeSnapshot(1, { generation: gen(2, 0, 0), episodeKey: 'e2' }) },
+    ]);
+    expect(matching.tabs.get(1)).toMatchObject({ episodeKey: 'e2', generation: gen(2, 0, 0), lastTick: earlyTick });
+    const changedTracks = applyAll(matching, [
+      { type: 'snapshot', message: makeSnapshot(1, { generation: gen(2, 1, 0), episodeKey: 'e2' }) },
+    ]);
+    expect(changedTracks.tabs.get(1)?.lastTick).toBeUndefined();
   });
 
   it('rejects ticks, pins, and closes for unknown tabs and emits deterministic tab-list summaries', () => {

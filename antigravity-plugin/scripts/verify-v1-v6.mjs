@@ -762,10 +762,19 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
   await extQueue.waitFor((m) => m.type === 'request-sync', 'smoke-request-sync');
 
   const receivedCommands = [];
+  let rejectNextSeek = false;
   extWs.on('message', (data) => {
     const msg = JSON.parse(data.toString('utf8'));
     if (msg.type === 'companion-command') {
       receivedCommands.push(msg);
+      if (rejectNextSeek) {
+        rejectNextSeek = false;
+        extWs.send(JSON.stringify({
+          version: 1, type: 'command-ack', cmdId: msg.cmdId,
+          ok: false, error: 'superseded', handledAtEpochMs: Date.now(),
+        }));
+        return;
+      }
       const nextTimeMs =
         msg.action === 'seek-to'
           ? msg.timeMs
@@ -1010,6 +1019,54 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         cmd.expectedContentGeneration === 1,
     );
 
+    const evaluatePane = async (expression) =>
+      (await paneCdp.send('Runtime.evaluate', { expression, returnByValue: true })).result.value;
+    const waitForPane = async (expression) => {
+      const deadline = Date.now() + 2_000;
+      do {
+        if (await evaluatePane(expression)) return true;
+        await new Promise((r) => setTimeout(r, 50));
+      } while (Date.now() < deadline);
+      return false;
+    };
+    const captureRegression = async (name) => {
+      if (!screenshotDir) return;
+      const png = await paneCdp.send('Page.captureScreenshot', { format: 'png' });
+      await writeFile(path.join(screenshotDir, name + '.png'), Buffer.from(png.data, 'base64'));
+    };
+    rejectNextSeek = true;
+    await evaluatePane(`[1, 2].forEach(index => document.querySelectorAll('.lyric-line')[index].click())`);
+    const finalSeekLanded = await waitForPane(
+      `document.querySelectorAll('.lyric-line')[2]?.classList.contains('is-active') === true`,
+    );
+    const rapidSeekPass = finalSeekLanded && receivedCommands.at(-1)?.timeMs === 8000 &&
+      await evaluatePane(`document.querySelector('.dock-toast')?.hidden === true`);
+    await captureRegression('pane-rapid-seek');
+
+    extWs.send(JSON.stringify({
+      version: 1, type: 'playback-tick', tabId: 404,
+      generation: { contentGeneration: 2, selectionGeneration: 0, clockGeneration: 1 },
+      timeMs: 14_000, paused: true, playbackRate: 1, sentAtEpochMs: Date.now(),
+    }));
+    const clearsOldCursor = await waitForPane(
+      `!document.querySelector('.lyric-line.is-active') && document.querySelector('.show-title')?.textContent.includes('smoke')`,
+    );
+    const hidesOldCue = clearsOldCursor && await evaluatePane(
+      `!document.querySelector('.lyric-line.is-seeking')`,
+    );
+    await captureRegression('pane-early-tick');
+    extWs.send(JSON.stringify({
+      version: 1, type: 'session-snapshot', tabId: 404, siteId: 'youtube',
+      title: 'Smoke episode 2', episodeKey: 'smoke-live-2',
+      generation: { contentGeneration: 2, selectionGeneration: 0, clockGeneration: 0 },
+      topLang: 'en', bottomLang: 'zh-Hans',
+      lines: lines.map((line) => ({ ...line, topText: 'Episode 2: ' + line.topText })),
+    }));
+    const reusesEarlyTick = await waitForPane(
+      `document.querySelector('.lyric-line.is-active .lyric-top')?.textContent.includes('Episode 2: Scene 4') === true`,
+    );
+    await captureRegression('pane-matching-snapshot');
+
     const smokeVal = smokeCheck.result.value;
     const paneVal = paneInitial.result.value;
     const interVal = interactionCheck.result.value;
@@ -1026,6 +1083,9 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         interVal.capsuleVisible && interVal.capsuleHiddenAfterClick,
       displayModeCycle: interVal.modes,
       clickLineSeekTriggered: seekTriggered,
+      rapidSeekPass,
+      hidesOldCue,
+      reusesEarlyTick,
       consoleErrors: [...paneCdp.errors, ...smokeCdp.errors],
       screenshots: {
         dark: screenshotDarkPath,
@@ -1041,6 +1101,9 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         interVal.capsuleHiddenAfterClick &&
         JSON.stringify(interVal.modes) === JSON.stringify(['仅原文', '仅译文', '双语']) &&
         seekTriggered &&
+        rapidSeekPass &&
+        hidesOldCue &&
+        reusesEarlyTick &&
         paneCdp.errors.length === 0,
     };
   } finally {

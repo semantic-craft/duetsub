@@ -1,7 +1,6 @@
 import type { SiteId } from '../core/contracts';
 import {
   COMPANION_PROTOCOL_VERSION,
-  compareCompanionGeneration,
   isStaleGeneration,
   type CompanionGeneration,
   type PairedSubtitleLine,
@@ -132,9 +131,12 @@ function handleSnapshot(
 
   const nextSeq = state.seq + 1;
   const hasSubtitles = message.lines.length > 0;
-  const generationAdvanced =
-    existing !== undefined &&
-    compareCompanionGeneration(message.generation, existing.generation) > 0;
+  const lastTick = existing?.lastTick;
+  const canKeepTick =
+    lastTick !== undefined &&
+    lastTick.generation.contentGeneration === message.generation.contentGeneration &&
+    lastTick.generation.selectionGeneration === message.generation.selectionGeneration &&
+    !isStaleGeneration(lastTick.generation, message.generation);
 
   const updatedTab: ArbitratedTab = {
     tabId: message.tabId,
@@ -147,9 +149,7 @@ function handleSnapshot(
     lines: message.lines,
     playing: existing?.playing ?? false,
     hasSubtitles,
-    ...(generationAdvanced || existing?.lastTick === undefined
-      ? {}
-      : { lastTick: existing.lastTick }),
+    ...(canKeepTick ? { lastTick } : {}),
     lastPlayingSeq: existing?.lastPlayingSeq ?? 0,
     lastActiveSeq: existing?.lastActiveSeq ?? 0,
     lastSeenSeq: nextSeq,
@@ -194,7 +194,11 @@ function handleTick(
   if (existing === undefined) {
     return rejected(state, 'unknown-tab');
   }
-  if (isStaleGeneration(message.generation, existing.generation)) {
+  if (
+    isStaleGeneration(message.generation, existing.generation) ||
+    (existing.lastTick !== undefined &&
+      isStaleGeneration(message.generation, existing.lastTick.generation))
+  ) {
     return rejected(state, 'stale-generation');
   }
 
@@ -204,7 +208,6 @@ function handleTick(
 
   const updatedTab: ArbitratedTab = {
     ...existing,
-    generation: message.generation,
     playing,
     lastTick: message,
     lastPlayingSeq: becamePlaying ? nextSeq : existing.lastPlayingSeq,

@@ -133,7 +133,12 @@ public final class OverlayViewModel {
         if let activeTabId, activeTabId != incoming.tabId { return }
         if let snapshot, snapshot.tabId == incoming.tabId {
             if incoming.generation < snapshot.generation { return }
-            if let tick = clock.tick, incoming.generation < tick.generation { return }
+            if let tick = clock.tick {
+                let incomingScope = (incoming.generation.contentGeneration, incoming.generation.selectionGeneration)
+                let tickScope = (tick.generation.contentGeneration, tick.generation.selectionGeneration)
+                if incomingScope < tickScope { return }
+                if incomingScope != tickScope { clock = SubtitleClock() }
+            }
             if snapshot.episodeKey != incoming.episodeKey &&
                 snapshot.generation.contentGeneration == incoming.generation.contentGeneration {
                 clock = SubtitleClock()

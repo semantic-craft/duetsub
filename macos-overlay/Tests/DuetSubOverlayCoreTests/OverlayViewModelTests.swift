@@ -96,7 +96,8 @@ final class OverlayViewModelTests: XCTestCase {
         model.receive(.sessionSnapshot(fixtureSnapshot), nowPerfMs: 0, nowEpochMs: 10000)
         model.receive(.playbackTick(fixtureTick()), nowPerfMs: 0, nowEpochMs: 10000)
         let newGeneration = CompanionGeneration(contentGeneration: 2, selectionGeneration: 0, clockGeneration: 0)
-        model.receive(.playbackTick(fixtureTick(time: 4200, paused: true, generation: newGeneration)),
+        let earlyClock = CompanionGeneration(contentGeneration: 2, selectionGeneration: 0, clockGeneration: 1)
+        model.receive(.playbackTick(fixtureTick(time: 4200, paused: true, generation: earlyClock)),
                       nowPerfMs: 100, nowEpochMs: 10000)
         XCTAssertNil(model.diagnostics(at: 100).activeLine)
         XCTAssertNil(model.makeCommand(.togglePlay))

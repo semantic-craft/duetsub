@@ -425,7 +425,8 @@ class DuetSubPaneController {
       return;
     }
 
-    if (this.snapshot !== null && isSameSnapshot(this.snapshot, message)) {
+    const sameSnapshot = this.snapshot !== null && isSameSnapshot(this.snapshot, message);
+    if (sameSnapshot && this.snapshot?.generation.clockGeneration === message.generation.clockGeneration) {
       return;
     }
 
@@ -443,9 +444,11 @@ class DuetSubPaneController {
       this.resumeAutoFollow(false);
     }
 
-    this.rebuildLyricsDom(message.lines);
-    this.lastCursor = EMPTY_CURSOR;
-    this.lastCenteredIndex = -1;
+    if (!sameSnapshot) {
+      this.rebuildLyricsDom(message.lines);
+      this.lastCursor = EMPTY_CURSOR;
+      this.lastCenteredIndex = -1;
+    }
     this.renderChrome();
     this.renderEmptyState();
     this.updateCursorVisuals(
@@ -636,12 +639,20 @@ class DuetSubPaneController {
     }
   }
 
+  private get matchingClock(): PlaybackClockState | undefined {
+    const { snapshot, clock } = this;
+    return snapshot !== null &&
+      clock !== undefined &&
+      clock.tabId === snapshot.tabId &&
+      clock.generation.contentGeneration === snapshot.generation.contentGeneration &&
+      clock.generation.selectionGeneration === snapshot.generation.selectionGeneration &&
+      !isStaleGeneration(clock.generation, snapshot.generation)
+      ? clock
+      : undefined;
+  }
+
   private shouldRunAnimationLoop(): boolean {
-    return (
-      this.clock !== undefined &&
-      !this.clock.paused &&
-      this.lyricRows.length > 0
-    );
+    return this.matchingClock?.paused === false && this.lyricRows.length > 0;
   }
 
   private syncAnimationLoop(): void {
@@ -679,11 +690,15 @@ class DuetSubPaneController {
       return;
     }
 
-    const currentTimeMs =
-      this.clock === undefined
-        ? 0
-        : estimatePlaybackTimeMs(this.clock, nowPerfMs);
-    const cursor = locateLyricsCursor(this.snapshot.lines, currentTimeMs);
+    const clock = this.matchingClock;
+    const currentTimeMs = clock === undefined ? undefined : estimatePlaybackTimeMs(clock, nowPerfMs);
+    const cursor = currentTimeMs === undefined
+      ? EMPTY_CURSOR
+      : locateLyricsCursor(this.snapshot.lines, currentTimeMs);
+    if (clock === undefined) {
+      this.lastCenteredIndex = -1;
+      this.clearSeekingFeedback();
+    }
 
     const cursorChanged =
       cursor.activeIndex !== this.lastCursor.activeIndex ||
@@ -695,7 +710,7 @@ class DuetSubPaneController {
       this.lastCursor = cursor;
     }
 
-    if (cursor.activeIndex >= 0) {
+    if (cursor.activeIndex >= 0 && currentTimeMs !== undefined) {
       const line = this.snapshot.lines[cursor.activeIndex];
       const ratio = computeCueProgressRatio(currentTimeMs, line.startMs, line.endMs);
       this.lyricRows[cursor.activeIndex].meterFill.style.transform = `scaleX(${ratio})`;
@@ -905,6 +920,7 @@ class DuetSubPaneController {
     try {
       const { ack } = await this.wsClient.sendCommand(action, targetTabId, expectation);
       if (!ack.ok) {
+        if (ack.error === 'superseded') return;
         this.showToast(ack.error ?? '控制指令未生效', 'error', false);
         return;
       }
