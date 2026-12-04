@@ -2,6 +2,10 @@ import { describe, expect, it, vi } from 'vitest';
 
 import type { Cue } from '../src/core/contracts';
 import {
+  convertCuesToSimplified,
+  convertCuesToTraditional,
+} from '../src/mt/opencc';
+import {
   subtitleTranslationSystemPrompt,
   translateCueBatch,
 } from '../src/mt/translator';
@@ -493,6 +497,30 @@ describe('translation HTTP seam', () => {
     expect(prompt).not.toContain('max_reading_units');
     expect(prompt).not.toContain('reading_target_units');
     expect(prompt).not.toContain('hard ceiling');
+  });
+
+  it('keeps Chinese target system prompts script-pure across profiles and protocols', () => {
+    const stripExplicitZhHansFragmentExample = (prompt: string) =>
+      prompt.replace(/FRAGMENTED DIALOGUE EXAMPLE[\s\S]*?(?=\n\nSEMANTIC COMPLETENESS EXAMPLES)/u, '');
+
+    for (const profile of ['film-tv', 'youtube'] as const) {
+      for (const protocol of ['separator', 'qwen-function'] as const) {
+        const zhHant = stripExplicitZhHansFragmentExample(
+          subtitleTranslationSystemPrompt(profile, 'zh-Hant', protocol),
+        );
+        const zhHans = stripExplicitZhHansFragmentExample(
+          subtitleTranslationSystemPrompt(profile, 'zh-Hans', protocol),
+        );
+        const hantCheck = convertCuesToTraditional([
+          { start: 0, end: 1, text: zhHant, language: 'zh-Hant' },
+        ])[0]!.text;
+        const hansCheck = convertCuesToSimplified([
+          { start: 0, end: 1, text: zhHans, language: 'zh-Hans' },
+        ])[0]!.text;
+        expect(zhHant, `${profile}/${protocol} zh-Hant prompt contains Simplified forms`).toBe(hantCheck);
+        expect(zhHans, `${profile}/${protocol} zh-Hans prompt contains Traditional forms`).toBe(hansCheck);
+      }
+    }
   });
 
   it('retries a successful response whose segment format is invalid', async () => {

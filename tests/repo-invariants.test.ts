@@ -198,6 +198,20 @@ describe('repository invariants', () => {
       expect(readFileSync(resolve(ROOT, 'README.zh-CN.md'), 'utf8')).toContain(archiveName);
     });
 
+    it('documents every Max playback hostname from entrypoints/max.content.ts in README and PRIVACY docs', () => {
+      const maxEntrypoint = readFileSync(resolve(ROOT, 'entrypoints/max.content.ts'), 'utf8');
+      const block = maxEntrypoint.match(/matches\s*:\s*\[([\s\S]*?)\]/u)?.[1] ?? '';
+      const hostnames = [...block.matchAll(/'https:\/\/([^/'"]+)\/\*'/gu)].map((m) => m[1]!);
+      expect(hostnames.length).toBeGreaterThan(0);
+
+      for (const docPath of ['README.md', 'README.zh-CN.md', 'PRIVACY.md'] as const) {
+        const content = readFileSync(resolve(ROOT, docPath), 'utf8');
+        for (const hostname of hostnames) {
+          expect(content, `${docPath} must document Max playback host ${hostname}`).toContain(hostname);
+        }
+      }
+    });
+
     it('keeps antigravity-plugin/mcp_config.json server entrypoint aligned with build.mjs', () => {
       const mcpConfig = readJson<{
         mcpServers: { duetsub?: { args?: string[] } };
