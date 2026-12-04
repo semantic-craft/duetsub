@@ -520,6 +520,17 @@ function validateResult(
   if (capture?.httpStatus !== 200) {
     failures.push(`HTTP ${capture?.httpStatus ?? 'missing'}`);
   }
+  const payload = readRecord(capture?.payload);
+  if (payload?.status !== undefined && payload.status !== 'completed') {
+    failures.push(`response status ${String(payload.status)}`);
+  }
+  const outputTokensDetails = readRecord(readRecord(payload?.usage)?.output_tokens_details);
+  if (
+    typeof outputTokensDetails?.reasoning_tokens === 'number' &&
+    outputTokensDetails.reasoning_tokens !== 0
+  ) {
+    failures.push(`reasoning_tokens ${outputTokensDetails.reasoning_tokens} !== 0`);
+  }
   if (result.status !== 'ok') {
     failures.push(`translation status ${result.status}`);
     return failures;

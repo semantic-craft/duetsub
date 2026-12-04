@@ -6,6 +6,7 @@ import type { ConfigEnv, UserManifestFn } from 'wxt';
 import { readDisneyContentIdentity } from '../src/adapters/disney-location';
 import { readMaxContentIdentity } from '../src/adapters/max-location';
 import { readNetflixWatchIdentity } from '../src/adapters/netflix-location';
+import { youtubeVideoIdFromUrl } from '../src/adapters/youtube-url';
 import config from '../wxt.config';
 
 const ROOT = resolve(import.meta.dirname, '..');
@@ -108,6 +109,13 @@ describe('release-channel manifest', () => {
         readNetflixWatchIdentity(`${origin}/watch/80144894`),
         `src/adapters/netflix-location.ts must accept ${origin}`,
       ).toBe('80144894');
+    }
+    for (const pattern of readEntrypointMatches('entrypoints/youtube.content.ts')) {
+      const origin = pattern.replace(/\/\*$/, '');
+      expect(
+        youtubeVideoIdFromUrl(`${origin}/watch?v=iG9CE55wbtY`),
+        `src/adapters/youtube-url.ts must accept ${origin}`,
+      ).toBe('iG9CE55wbtY');
     }
   });
 });

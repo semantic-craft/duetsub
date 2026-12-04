@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
 const root = resolve(import.meta.dirname, '..');
@@ -24,6 +24,23 @@ const expectedId = 'nopbidmmkeonplhniidecfeibhnanmig';
 
 assert(manifest.manifest_version === 3, 'manifest_version must be 3');
 assert(manifest.version === version, 'package and manifest versions differ');
+const lockfile = readJson('package-lock.json');
+assert(
+  lockfile.version === version && lockfile.packages?.['']?.version === version,
+  'package-lock.json versions differ from package.json',
+);
+assert(
+  readJson('antigravity-plugin/package.json').version === version,
+  'antigravity-plugin/package.json version differs from package.json',
+);
+assert(
+  readJson('antigravity-plugin/plugin.json').version === version,
+  'antigravity-plugin/plugin.json version differs from package.json',
+);
+assert(
+  existsSync(resolve(root, `docs/releases/v${version}.md`)),
+  `missing release notes docs/releases/v${version}.md`,
+);
 assert(
   manifest.name === '__MSG_extensionName__' &&
     manifest.description === '__MSG_extensionDescription__' &&
