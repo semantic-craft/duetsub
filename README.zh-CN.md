@@ -65,7 +65,7 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 ## 从 GitHub 安装
 
-1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.3.0-chrome.zip`。
+1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.4.0-chrome.zip`。
 2. 解压到一个长期保留的文件夹。
 3. 打开 `chrome://extensions`，启用 **开发者模式**，点击 **加载已解压的扩展程序**。
 4. 选择刚才解压的文件夹。
@@ -82,7 +82,7 @@ Chrome 应用商店版本（`gacjhmmjoinbahljhhnbimhdmpafhdkg`）单独构建且
 
 自动化检查覆盖字幕解析、轨道归属、播放生命周期世代、拖动进度、原生字幕恢复、翻译批处理与取消回收、多标签伴侣仲裁、本机回环握手鉴权以及发布包边界。
 
-`0.3.0` 版本新增 Antigravity 双语伴侣侧栏与 macOS 原生 `NSPanel` 浮窗，支持 `www.hbomax.com` 播放域名、备用播放清单与预取元数据，接入 Disney+ 原生节目时钟远程控播与 Netflix 剧集标题同步，并加固了 MV3 后台宽限期重连过户与多窗口 MCP 会话复用。
+`0.4.0` 版本新增「边写代码边看剧」原生 DRM 画中画侧栏吸附与 400ms 自动返回 IDE、macOS `NSPanel` 浮窗一键隐藏/退出与全局快捷键（`⌃⌥D` / `⌃⌥L`），并重构了多站点站内按钮（YouTube 与 Max 紧凑无边框分体按钮、Netflix 与 Disney+ 右侧贴边悬浮胶囊）。
 
 详细证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 

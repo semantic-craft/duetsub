@@ -65,7 +65,7 @@ The settings interface is available in English, Simplified Chinese, and Traditio
 
 ## Install from GitHub
 
-1. Download `duetsub-0.3.0-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
+1. Download `duetsub-0.4.0-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
 2. Unzip the archive to a permanent folder.
 3. Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**.
 4. Select the unzipped folder.
@@ -82,7 +82,7 @@ The Chrome Web Store package (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) is built separ
 
 Automated checks cover subtitle parsing, track ownership, lifecycle generations, seeking, native-subtitle restoration, translation batching and cancellation, multi-tab companion arbitration, loopback handshake security, and release-package invariants.
 
-The `0.3.0` release adds the Antigravity side-pane companion and native macOS `NSPanel` overlay, supports Max playback on `www.hbomax.com` including fallback manifests and pre-watch metadata, routes Disney+ remote playback through its native program clock, reads Netflix episode titles from player metadata, and hardens MV3 worker reconnects and multi-window MCP session reuse.
+The `0.4.0` release adds DRM-safe Watch-While-Coding Picture-in-Picture docking for the Antigravity side pane, instant hide/quit and global hotkeys (`⌃⌥D` / `⌃⌥L`) for the macOS `NSPanel` overlay, a top-layer one-click PiP prompt with 400 ms IDE auto-return, and redesigned in-player controls (compact borderless split buttons on YouTube and Max, plus a Readfrog-style edge floating dock on Netflix and Disney+).
 
 See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the evidence ledger.
 
