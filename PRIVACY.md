@@ -1,6 +1,6 @@
 # DuetSub Privacy Policy
 
-Effective date: December 4, 2026
+Effective date: December 7, 2026
 
 DuetSub is a browser extension for displaying bilingual subtitles. The project does not operate a DuetSub server and does not sell, share, or use personal data for advertising, analytics, profiling, or creditworthiness.
 
@@ -23,7 +23,7 @@ The manual Official Pair menu contains only machine-verifiable official subtitle
 
 ## Optional local companion sync
 
-When a supported player tab is active, DuetSub can connect over a local loopback WebSocket (`ws://127.0.0.1:47821`) to an optional open-source DuetSub companion view running on the same computer, such as the DuetSub Companion side pane or the macOS desktop subtitle overlay. Over this local loopback connection, the extension exchanges only the active title, paired subtitle lines, playback clock state, and user-initiated playback or tab-focus commands.
+When a supported player tab is active, DuetSub probes a local loopback WebSocket (`ws://127.0.0.1:47821`) to pair with an optional open-source DuetSub companion view running on the same computer, such as the Antigravity side pane or the macOS desktop subtitle overlay. When a local companion is connected, the extension exchanges only the active site identifier, content identity, title, selected top and bottom language codes, paired subtitle lines, playback clock and Picture-in-Picture state, and user-initiated playback or tab-focus commands.
 
 No companion traffic leaves `127.0.0.1` or reaches any external server. When no local companion process is running on the user's computer, no companion data is transmitted.
 
@@ -51,7 +51,7 @@ DuetSub does not collect or transmit to any project server:
 
 ## Permissions
 
-- `storage` stores extension settings, per-site toggle state, and the local translation cache.
+- `storage` stores extension settings and per-site toggle state in `chrome.storage.local` (translated subtitle cues are cached locally in the extension's IndexedDB storage).
 - `webRequest` observes Prime Video subtitle delivery URLs on `https://*.amazon.pv-cdn.net/*` in read-only mode so DuetSub can load the complete official subtitle track selected by the viewer without modifying network requests.
 - Access to Netflix, Prime Video, Max (`play.hbomax.com` and `www.hbomax.com`), Disney+, and YouTube is required to insert the player control, read subtitle responses already available to the signed-in viewer, synchronize playback, and render the overlay.
 - Access to arbitrary HTTPS origins is optional and is requested only for the exact translation host selected by the user.

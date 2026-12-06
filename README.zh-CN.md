@@ -17,7 +17,8 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video
 - **官方字幕优先。** 播放器选单只列出当前节目经过验证的官方字幕语言。选择语言对本身不会调用机器翻译，AI 重译始终需要单独主动触发。
 - **自由组合官方语言。** 英文在上、中文在下，日语在上、韩语在下，或当前节目实际提供的任意两种官方语言，都可以自由组合。
 - **为真实播放场景设计。** DuetSub 跟随真实视频时钟，处理拖动进度和站内换集，并在关闭时恢复平台原生字幕。
-- **可选本机伴侣面板与浮窗。** 通过本机回环 `127.0.0.1` 将实时双语字幕同步到 Antigravity 侧栏或 macOS 原生悬浮字幕条，支持点按台词跳转与远程控播。
+- **贴合各站播放器的原生级控件。** YouTube 与 Max 采用紧凑无边框 `[=] ▾` 分体按钮嵌入原生控制栏；Netflix 与 Disney+ 采用右侧贴边半透明悬浮胶囊，不挤占底部进度条与原生按钮。
+- **商店版纯粹开箱即用，接入 Antigravity 原地解锁桌面全功能。** Chrome 应用商店版无需任何后台程序，装上即是纯粹的站内官方双语字幕扩展；克隆本仓接入 Antigravity 与 macOS 原生组件后，无需卸载商店版即可原地激活 IDE 实时字幕侧栏、DRM 画中画自动吸附，以及画中画内透明点穿双语字幕与画框外悬停控制条。
 - **翻译服务由你选择。** 可选补位支持 DeepSeek、阿里云百炼千问、火山方舟豆包、其他 OpenAI 兼容 HTTPS 端点，以及本机 Ollama 或 LM Studio。
 - **隐私边界清楚。** 没有 DuetSub 云服务、订阅收费、行为分析、视频下载、DRM 绕过或远程代码执行。
 
@@ -41,19 +42,41 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 - 一键交换上下位置，
 - 播放器异常时重新载入官方字幕，
 - 用 AI 以上方字幕为源重译下方字幕，
-- 切换原生画中画（Picture-in-Picture），以及
+- 切换浏览器原生画中画（注：画中画小窗内叠加双语字幕需配合下方 macOS 伴侣组件），以及
 - 不离开视频即可打开设置。
 
 选单内容来自当前节目，而不是预置的静态语言大全。如果 DuetSub 无法可靠确认字幕归属或时间轴，它会安全停止显示，并保留平台原生字幕。
 
-## 可选本机伴侣侧栏与 macOS 原生浮窗
+## Chrome 应用商店版 vs. Antigravity 与 GitHub 桌面增强版
 
-当存在活跃播放标签页时，DuetSub 可通过本机回环 WebSocket（`127.0.0.1:47821`）与仓库内置的两套桌面伴侣视图配对：
+DuetSub 的浏览器扩展在商店渠道与 GitHub 渠道运行同一套核心代码，并在本仓库开源提供桌面伴侣组件：
 
-- **Antigravity 伴侣侧栏（`antigravity-plugin/`）**：MCP App 侧栏面板，提供实时双语滚动、显示模式切换（双语、仅原文、仅译文）、点击台词精准跳转、快退 5 秒、播放与暂停、标签锁定以及一键切回浏览器窗口。
-- **macOS 原生浮窗（`macos-overlay/`）**：零外部依赖的 SwiftPM macOS 13+ 非抢焦 `NSPanel` 悬浮字幕条，带台词进度细线、点穿锁定与状态栏控制菜单。
+| 功能维度 | Chrome 应用商店版（`gacjhmmjoinbahljhhnbimhdmpafhdkg`） | 商店版或 GitHub 扩展 + 本仓桌面伴侣（`antigravity-plugin/` + `macos-overlay/`） | GitHub 独立解压版（`nopbidmmkeonplhniidecfeibhnanmig`） |
+| --- | --- | --- | --- |
+| 五大平台（Netflix、Prime Video、Max、Disney+、YouTube）官方双语配对 | 开箱即用 | 支持 | 开箱即用 |
+| 分站点定制控件（YouTube/Max 内嵌 `[=] ▾` 分体按钮、Netflix/Disney+ 右侧贴边胶囊） | 开箱即用 | 支持 | 开箱即用 |
+| 可选自带端点 AI 缺轨补位与下方字幕重译 | 开箱即用 | 支持 | 开箱即用 |
+| 浏览器原生画中画切换（纯浏览器默认仅显示视频画面） | 开箱即用 | 支持 | 开箱即用 |
+| Antigravity 实时歌词侧栏（大字高亮当前句、点台词跳播、`-5s`、控播、锁标签） | 安装 `antigravity-plugin/` 后原地激活 | 内置支持 | 安装 `antigravity-plugin/` 后原地激活 |
+| 边写代码边看剧：DRM 画中画自动吸附侧栏 + 400ms 自动切回 IDE | 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活（macOS） |
+| 画中画内透明点穿双语字幕 + 画框外 6px 悬停全功能控制胶囊 | 构建 `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 构建 `DuetSubOverlay.app` 后激活（macOS） |
+| 独立 macOS 桌面悬浮字幕条（`⌃⌥D` 显隐、`⌃⌥L` 点穿锁定） | 构建 `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 构建 `DuetSubOverlay.app` 后激活（macOS） |
+| 免等待商店审核排队、发版即刻获取更新 | 需等待 Chrome 商店审核 | 取决于所用扩展渠道 | 下载 `duetsub-0.4.1-chrome.zip` 即刻更新 |
 
-两套伴侣均严格限制在 `127.0.0.1` 本机回环通信，并校验扩展 Origin 与本机 `0600` 会话令牌。未运行伴侣服务时，扩展在浏览器播放器内独立工作。
+### 在保留商店版的前提下激活 Antigravity 与 macOS 伴侣功能
+
+本机伴侣 Hub（`127.0.0.1:47821`）对扩展连接严格校验精确 `chrome-extension://` Origin（同时信任商店版 ID `gacjhmmjoinbahljhhnbimhdmpafhdkg` 与 GitHub 固定 ID `nopbidmmkeonplhniidecfeibhnanmig`），对侧栏与原生浮窗校验本机 `0600` 会话令牌。已安装 Chrome 应用商店版的用户**无需卸载重装**，只需在本地执行：
+
+```bash
+git clone https://github.com/semantic-craft/duetsub.git
+cd duetsub
+npm ci
+npm run plugin:install
+# macOS 13+（启用画中画自动吸附、画中画内透明双语字幕与外框悬停控制条）：
+npm run overlay:build-app
+```
+
+安装完成后，在 Antigravity 打开 DuetSub 侧栏或在浏览器进入画中画，伴侣服务就会按需后台静默拉起 `DuetSubOverlay.app --hidden`。未安装桌面伴侣时，浏览器扩展在网页播放器内完全独立运行。
 
 ## 可选 AI 翻译
 
@@ -63,7 +86,9 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 设置界面支持简体中文、繁体中文和英文。
 
-## 从 GitHub 安装
+## 从 GitHub 安装独立解压版（可选免审抢先渠道）
+
+如果你希望在 Chrome 应用商店审核通过前第一时间体验新版本，或进行本地二次开发，可使用独立解压包：
 
 1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.4.1-chrome.zip`。
 2. 解压到一个长期保留的文件夹。
@@ -103,12 +128,11 @@ npm run build
 npm run plugin:install
 ```
 
-构建并测试 macOS 原生浮窗：
+构建、测试并签名 macOS 原生浮窗应用包：
 
 ```bash
-cd macos-overlay
-swift test
-swift build -c release
+cd macos-overlay && swift test && cd ..
+npm run overlay:build-app
 ```
 
 构建并验证 GitHub 独立发布包与 Chrome 应用商店发布包：

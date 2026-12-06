@@ -1,6 +1,6 @@
 # Verification ledger
 
-Last updated: December 4, 2026
+Last updated: December 7, 2026
 
 Gate labels are strict:
 
@@ -21,6 +21,31 @@ Run `npm run release:build`. It must pass:
 - archive checks excluding source maps, environment files, and private keys.
 
 The command output for the release commit is the authoritative count; this document does not freeze a stale test total.
+
+## `v0.4.1` release candidate
+
+- **PASS — automated release archive:** `npm run release:build` passed 71 test
+  files / 486 tests with one opt-in live suite skipped, TypeScript checking across
+  the extension and companion plugin, Chrome MV3 packaging, stable-ID verification,
+  archive-content checks, and the least-privilege host boundary. The 27-file
+  archive SHA-256 is
+  `3f36925531d4f514b0ce3bf3f235b3d7b7c66c439d2859d0a2a2714f5c562fa3`.
+- **PASS — automated store archive:** `npm run store:build` passed the same
+  behavior and type gates. The 27-file Store package omits `manifest.key`, uses
+  the Store-assigned identity boundary, and has SHA-256
+  `489e3ddf2994b2a13cc15d87f02f03996d86bf7028d0f5d6ae0d35b27694a050`.
+- **PASS — native macOS unified overlay:** `swift test` passed all 32 unit tests
+  in `macos-overlay/`, `npm run overlay:build-app` produced and verified the
+  Developer ID signed `DuetSubOverlay.app`, and real macOS window-compositor
+  captures plus live Netflix PiP playback verified quiet-watch, hover-controls,
+  and compact docked states.
+- **PASS — live multi-site player gates (`0.4.x` runtime):** live Google Chrome
+  runs verified official bilingual synchronization, in-player split/edge controls,
+  and native DRM Picture-in-Picture docking across Netflix, YouTube, Disney+, and
+  Max.
+- **READY — Chrome Web Store update:** `.output/duetsub-0.4.1-chrome-web-store.zip`
+  and trilingual `0.4.1` Store listing and update notes in `store-assets/listing.md`
+  are prepared for upload to item `gacjhmmjoinbahljhhnbimhdmpafhdkg`.
 
 ## `v0.3.0` release candidate
 

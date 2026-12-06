@@ -17,7 +17,8 @@ If DuetSub makes a show easier to understand, [star the project on GitHub](https
 - **Official subtitles first.** The player menu lists only official languages verified for the current title. Selecting a pair does not invoke machine translation, and the AI action is always separate and explicit.
 - **Any available official pair.** Put English above Chinese, Japanese above Korean, or any other two official languages the title provides.
 - **Built for real playback.** DuetSub follows the video clock, handles seeking and in-player title changes, and restores the native subtitle layer when disabled.
-- **Optional local companion.** Follow live bilingual subtitles, click a line to seek, or control playback from an Antigravity side pane or the standalone macOS floating panel over `127.0.0.1`.
+- **In-player controls that fit each site.** YouTube and Max use a compact borderless `[=] ▾` split control inside the native bar. Netflix and Disney+ use a translucent right-edge floating dock so native controls never crowd or sink.
+- **Standalone in the browser, expandable with Antigravity.** The Chrome Web Store extension works out of the box with zero background apps. Installing the open-source companion from GitHub unlocks the Antigravity live lyrics side pane, DRM-safe Picture-in-Picture docking, and transparent click-through bilingual captions inside Chrome PiP on macOS without reinstalling the extension.
 - **Your endpoint, your choice.** Optional fallback supports DeepSeek, Qwen through Alibaba Cloud Model Studio, Doubao through Volcengine Ark, another OpenAI-compatible HTTPS endpoint, or a local Ollama or LM Studio service.
 - **Private by design.** There is no DuetSub cloud service, subscription, analytics tracking, video download, DRM bypass, or remote code execution.
 
@@ -41,19 +42,41 @@ The dedicated **Language** button opens a menu where you can:
 - swap the two lines,
 - reload official subtitle tracks if a player gets stuck,
 - use AI to retranslate the bottom subtitles from the current top subtitles,
-- toggle Picture-in-Picture, and
+- toggle native browser Picture-in-Picture (in-PiP bilingual captions require the optional macOS companion below), and
 - open settings without leaving the video.
 
 The menu is generated from the current title instead of a static all-language catalog. If DuetSub cannot verify ownership or timing, it fails closed and leaves the native subtitles intact.
 
-## Optional local companion pane and macOS overlay
+## Chrome Web Store vs. Antigravity and GitHub companion
 
-When an active player tab is open, DuetSub can pair over loopback WebSocket (`127.0.0.1:47821`) with two local desktop views included in this repository:
+DuetSub ships one browser extension runtime across two installation channels, plus optional local desktop companions in this repository.
 
-- **Antigravity Companion (`antigravity-plugin/`)**: an MCP App side pane with live bilingual scrolling, display-mode switching, click-to-seek, 5-second rewind, play/pause, tab pinning, and browser-window focus.
-- **macOS Native Overlay (`macos-overlay/`)**: a zero-dependency SwiftPM macOS 13+ non-activating `NSPanel` floating subtitle bar with cue progress, click-through lock, and menu bar controls.
+| Capability | Chrome Web Store (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) | Store or GitHub extension + GitHub companion (`antigravity-plugin/` + `macos-overlay/`) | GitHub unpacked release (`nopbidmmkeonplhniidecfeibhnanmig`) |
+| --- | --- | --- | --- |
+| Official dual-subtitle pairing on Netflix, Prime Video, Max, Disney+, and YouTube | Included out of the box | Included | Included |
+| Site-tailored in-player controls (`[=] ▾` split button and right-edge floating dock) | Included out of the box | Included | Included |
+| Optional user-configured AI fallback and bottom-line retranslation | Included out of the box | Included | Included |
+| Native browser Picture-in-Picture toggle (video only by browser default) | Included out of the box | Included | Included |
+| Antigravity live bilingual side pane (large active line, click-to-seek, `-5s`, play/pause, tab pin) | Activate by installing `antigravity-plugin/` | Included | Activate by installing `antigravity-plugin/` |
+| Watch-While-Coding DRM PiP auto-docking into Antigravity side pane + 400 ms IDE focus return | Activate by installing `antigravity-plugin/` + `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by installing `antigravity-plugin/` + `DuetSubOverlay.app` (macOS) |
+| Transparent click-through bilingual captions inside Chrome PiP + outside-frame hover control strip | Activate by building `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by building `DuetSubOverlay.app` (macOS) |
+| Standalone macOS desktop subtitle bar (`⌃⌥D` hide/show, `⌃⌥L` click-through lock) | Activate by building `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by building `DuetSubOverlay.app` (macOS) |
+| Immediate release updates without waiting for Chrome Web Store review queue | Waits for Store review | Uses whichever extension channel you installed | Immediate via `duetsub-0.4.1-chrome.zip` |
 
-Both views stay strictly on `127.0.0.1` and require an exact extension Origin or local `0600` session token. When no local companion is running, the extension operates standalone inside the player.
+### Activate Antigravity and macOS companion features (keep your Store install)
+
+The local Companion Hub (`127.0.0.1:47821`) authenticates both the Chrome Web Store ID (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) and the GitHub unpacked ID (`nopbidmmkeonplhniidecfeibhnanmig`), while companion panes authenticate with a local `0600` session token. If you already installed DuetSub from the Chrome Web Store, keep it installed and run:
+
+```bash
+git clone https://github.com/semantic-craft/duetsub.git
+cd duetsub
+npm ci
+npm run plugin:install
+# On macOS 13+ (enables PiP auto-docking, in-PiP transparent bilingual captions, and hover control strip):
+npm run overlay:build-app
+```
+
+Once installed, opening the DuetSub pane in Antigravity or entering Picture-in-Picture automatically launches `DuetSubOverlay.app --hidden` on demand. When no local companion is running, the extension operates standalone inside the browser player.
 
 ## Optional AI translation
 
@@ -63,7 +86,9 @@ When the standard English and Traditional Chinese fallback needs translation, Du
 
 The settings interface is available in English, Simplified Chinese, and Traditional Chinese.
 
-## Install from GitHub
+## Install unpacked release from GitHub (optional early-access channel)
+
+Use the standalone GitHub archive when you want a new release immediately before Chrome Web Store review completes, or when developing locally:
 
 1. Download `duetsub-0.4.1-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
 2. Unzip the archive to a permanent folder.
@@ -103,12 +128,11 @@ Install the local Antigravity Companion plugin:
 npm run plugin:install
 ```
 
-Build and test the native macOS overlay:
+Build, test, and sign the native macOS overlay app bundle:
 
 ```bash
-cd macos-overlay
-swift test
-swift build -c release
+cd macos-overlay && swift test && cd ..
+npm run overlay:build-app
 ```
 
 Create and verify the standalone and Chrome Web Store archives:

@@ -19,13 +19,13 @@ DuetSub is a free, open-source Chrome extension that places two synchronized sub
 Why viewers choose DuetSub:
 
 - **Two official tracks, one screen.** Keep the original beside the language you understand instead of replacing it.
-- **Controls where you need them.** Choose the top and bottom languages, swap their positions, or reload official tracks inside the player.
+- **Controls tailored to each player.** Choose the top and bottom languages, swap their positions, toggle native Picture-in-Picture, or reload official tracks inside the player, with a compact split button on YouTube and Max and a translucent right-edge dock on Netflix and Disney+.
 - **Built for real playback.** Subtitles stay aligned through seeking and in-player episode or video changes; disabling DuetSub restores the platform's native captions.
-- **Optional local companion.** Sync live bilingual subtitles and playback controls over `127.0.0.1` to an optional local companion pane or macOS floating overlay on your own computer.
-- **AI only when you ask.** DuetSub contacts a compatible translation service you configure—such as DeepSeek, Qwen, or OpenAI—or a local model only when you explicitly retranslate the bottom subtitles. Translation uses scene and adjacent-cue context. Official subtitles remain the default, and DuetSub does not operate its own translation service.
+- **Standalone in Chrome, expandable with Antigravity.** Out of the box, this Store edition runs standalone inside the video player with zero background apps. Developers can optionally pair this exact Store install over `127.0.0.1` with the open-source Antigravity side pane and macOS overlay on GitHub to unlock click-to-seek lyrics, DRM-safe Picture-in-Picture side-pane docking, and transparent click-through bilingual captions inside Chrome PiP.
+- **Optional AI fallback and retranslation.** Two available official tracks never contact a translation service by default. DuetSub contacts an endpoint you configure and authorize, such as DeepSeek, Qwen, Doubao, an OpenAI-compatible HTTPS service, or a local model, only when a standard English or Traditional Chinese fallback line is missing or when you explicitly click **Use AI to retranslate bottom subtitles**. Official subtitles remain the default, and DuetSub does not operate its own translation service.
 - **Private by design.** No DuetSub cloud, subscription, analytics, video download, DRM bypass, or remote code execution.
 
-Two available official tracks do not contact a translation service. Only the explicit **Use AI to retranslate bottom subtitles** action replaces the bottom official line; **Reload official subtitles** restores it.
+When two verified official tracks are available, DuetSub uses them locally without contacting any translation endpoint. Choosing **Use AI to retranslate bottom subtitles** translates from the current top track, and **Reload official subtitles** restores the official pair.
 
 Supported players:
 
@@ -65,13 +65,13 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在同一画面同步显�
 为什么选择 DuetSub：
 
 - **两条官方字幕，同一画面。** 原文和熟悉的语言并排出现，不必为了看懂而放弃原文。
-- **控件就在播放器里。** 选择上下字幕、一键交换位置或重新加载官方字幕，无须离开视频。
+- **贴合各站播放器的原生控件。** 在播放器内选择上下字幕、一键交换位置、切换原生画中画或重新加载官方字幕；YouTube 与 Max 使用紧凑分体按钮，Netflix 与 Disney+ 使用右侧贴边悬浮胶囊，不挤占原生控制栏。
 - **为真实播放而设计。** 拖动进度、站内换集或换视频后继续保持同步；关闭 DuetSub 即恢复平台原生字幕。
-- **可选本机伴侣视图。** 通过 `127.0.0.1` 本机回环将实时双语字幕与控播同步到你电脑上的可选伴侣侧栏或 macOS 悬浮字幕条。
-- **只有你主动要求，才使用 AI。** 只有在你主动重译下方字幕时，DuetSub 才会调用你自行配置的兼容翻译服务（例如 DeepSeek、Qwen 或 OpenAI）或本地模型，并结合场景和相邻字幕进行翻译。官方字幕始终优先，DuetSub 不提供自有翻译云服务。
+- **商店版纯粹独立运行，接入 Antigravity 解锁更多桌面能力。** 商店版装上即可在网页播放器内纯粹独立使用，无需安装任何后台程序；开发者还可在保留商店版的前提下，通过 `127.0.0.1` 本机回环接入 GitHub 开源的 Antigravity 侧栏插件与 macOS 原生浮窗，额外解锁实时台词跳转控播、原生画中画侧栏自动吸附，以及画中画内透明点穿双语字幕与外框悬停控制条。
+- **可选 AI 缺轨补位与主动重译。** 两条官方字幕都可用时，DuetSub 默认不会连接任何翻译服务。仅当标准英文或繁体中文补位缺失，或你主动点击 **“用 AI 重译下方字幕”** 时，DuetSub 才会调用你自行配置并授权的兼容翻译端点（例如 DeepSeek、千问、豆包、OpenAI 兼容服务或本机模型），并结合场景与相邻字幕进行翻译。DuetSub 不运营自有翻译云服务。
 - **隐私边界清楚。** 没有 DuetSub 云服务、订阅收费、行为分析、视频下载、DRM 绕过或远程代码执行。
 
-两条官方字幕都可用时，DuetSub 不会连接翻译服务。只有主动点击 **“用 AI 重译下方字幕”** 才会替换官方下方字幕；点击 **“重新加载官方字幕”** 即可恢复。
+两条经过验证的官方字幕同时可用时，字幕完全在本机渲染。主动重译后，点击 **“重新加载官方字幕”** 即可随时恢复官方语言对。
 
 支持：
 
@@ -111,13 +111,13 @@ DuetSub 是一款免費、開源的 Chrome 擴充功能，可在同一畫面同�
 為什麼選擇 DuetSub：
 
 - **兩條官方字幕，同一畫面。** 原文和熟悉的語言並排出現，不必為了看懂而放棄原文。
-- **控件就在播放器裡。** 選擇上下字幕、一鍵交換位置或重新載入官方字幕，無須離開影片。
+- **貼合各站播放器的原生控制項。** 在播放器內選擇上下字幕、一鍵交換位置、切換原生子母畫面或重新載入官方字幕；YouTube 與 Max 使用緊湊分體按鈕，Netflix 與 Disney+ 使用右側貼邊懸浮膠囊，不擠壓原生控制列。
 - **為真實播放而設計。** 拖曳進度、站內換集或換影片後繼續維持同步；關閉 DuetSub 即恢復平台原生字幕。
-- **可選本機伴侶視圖。** 透過 `127.0.0.1` 本機迴路將即時雙語字幕與控播同步到你電腦上的可選伴侶側欄或 macOS 懸浮字幕列。
-- **只有你主動要求，才使用 AI。** 只有在你主動重譯下方字幕時，DuetSub 才會呼叫你自行設定的相容翻譯服務（例如 DeepSeek、Qwen 或 OpenAI）或本機模型，並結合場景和相鄰字幕進行翻譯。官方字幕始終優先，DuetSub 不提供自有翻譯雲端服務。
+- **商店版純粹獨立運作，接入 Antigravity 解鎖更多桌面能力。** 商店版安裝後即可於網頁播放器內獨立使用，無須背景程式；開發者亦可在保留商店版的前提下，透過 `127.0.0.1` 本機迴路接入 GitHub 開源的 Antigravity 側欄外掛與 macOS 原生浮窗，額外解鎖即時台詞跳轉控播、子母畫面側欄自動吸附，以及子母畫面內透明點穿雙語字幕與外框懸停控制列。
+- **可選 AI 缺軌補位與主動重譯。** 兩條官方字幕皆可用時，DuetSub 預設不會連接任何翻譯服務。僅當標準英文或繁體中文補位缺失，或你主動點擊 **「用 AI 重譯下方字幕」** 時，DuetSub 才會呼叫你自行設定並授權的相容翻譯端點（例如 DeepSeek、千問、豆包、OpenAI 相容服務或本機模型），並結合場景與相鄰字幕進行翻譯。DuetSub 不營運自有翻譯雲端服務。
 - **隱私邊界清楚。** 沒有 DuetSub 雲端服務、訂閱收費、行為分析、影片下載、DRM 繞過或遠端程式碼執行。
 
-兩條官方字幕都可用時，DuetSub 不會連接翻譯服務。只有主動點擊 **「用 AI 重譯下方字幕」** 才會替換官方下方字幕；點擊 **「重新載入官方字幕」** 即可恢復。
+兩條經驗證的官方字幕同時可用時，字幕完全在本機渲染。主動重譯後，點擊 **「重新載入官方字幕」** 即可隨時恢復官方語言對。
 
 支援：
 
@@ -137,6 +137,29 @@ https://github.com/semantic-craft/duetsub
 如果 DuetSub 讓你更輕鬆地看懂一部作品，歡迎在 GitHub 為專案加星，讓更多需要雙語字幕的人找到它。
 
 DuetSub 是獨立專案，與上述串流平台不存在隸屬或官方合作關係。
+
+## Version 0.4.1 update notes / 版本 0.4.1 更新说明
+
+### English
+
+- Redesigns in-player DuetSub controls across supported sites: compact borderless `[=] ▾` split controls on YouTube and Max, plus a translucent right-edge floating dock on Netflix and Disney+ that stays clear of native bars and gesture layers.
+- Adds one-click Picture-in-Picture activation and local loopback (`127.0.0.1`) Picture-in-Picture state reporting for optional Antigravity side-pane auto-docking, transparent click-through in-PiP bilingual captions, and an outside-frame hover control strip on macOS.
+- Supports Max playback on `www.hbomax.com` alongside `play.hbomax.com`, routes Disney+ remote seek/play commands through the native program clock, and preserves Netflix episode titles across watch sessions.
+- Works standalone in the browser out of the box, while pairing directly with the open-source Antigravity and macOS companions on GitHub without reinstalling the Store extension.
+
+### 简体中文
+
+- 重构多站点播放器内控件适配：YouTube 与 Max 采用紧凑无边框 `[=] ▾` 分体按钮，Netflix 与 Disney+ 采用右侧贴边半透明悬浮胶囊，避开底部原生控制栏与手势层。
+- 新增一键画中画引导与本机回环（`127.0.0.1`）画中画状态同步；配合 GitHub 开源的 Antigravity 侧栏与 macOS 组件即可直接激活侧栏自动吸附、画中画内透明点穿双语字幕与画框外悬停控制胶囊。
+- 支持 `www.hbomax.com` 与 `play.hbomax.com` 双域名播放，Disney+ 远程跳播走原生节目时钟，并保持 Netflix 剧集标题稳定同步。
+- 商店版开箱独立运行零依赖，同时支持不卸载直接配对 GitHub 桌面伴侣组件。
+
+### 繁體中文
+
+- 重構多站點播放器內控制項適配：YouTube 與 Max 採用緊湊無邊框 `[=] ▾` 分體按鈕，Netflix 與 Disney+ 採用右側貼邊半透明懸浮膠囊，避開底部原生控制列與手勢層。
+- 新增一鍵子母畫面引導與本機迴路（`127.0.0.1`）子母畫面狀態同步；配合 GitHub 開源的 Antigravity 側欄與 macOS 組件即可直接啟用側欄自動吸附、子母畫面內透明點穿雙語字幕與畫框外懸停控制膠囊。
+- 支援 `www.hbomax.com` 與 `play.hbomax.com` 雙網域播放，Disney+ 遠端跳播改走原生節目時鐘，並維持 Netflix 劇集標題穩定同步。
+- 商店版開箱獨立運作零依賴，同時支援免移除直接配對 GitHub 桌面伴侶組件。
 
 ## Version 0.3.0 update notes / 版本 0.3.0 更新说明
 
@@ -318,7 +341,7 @@ Display two synchronized subtitle languages together on supported video players,
 
 ### storage
 
-Stores the per-site on/off preference, interface language, official top/bottom language preference, optional translation settings, API key, and local translation cache inside the browser profile.
+Stores the per-site on/off preference, interface language, official top/bottom language preference, optional translation settings, and API key in `chrome.storage.local` (translated cues are cached locally in IndexedDB inside the browser profile).
 
 ### webRequest
 
