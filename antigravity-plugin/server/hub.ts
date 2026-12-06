@@ -659,6 +659,9 @@ export class CompanionHub {
       routedTabId = this.allocateTabId(extension, rawTabId);
     }
     const routed = { ...message, tabId: routedTabId };
+    const previousPipActive =
+      routed.type === 'playback-tick' &&
+      this.arbitratorState.tabs.get(routedTabId)?.lastTick?.pip?.active === true;
     const result = reduceArbitrator(
       this.arbitratorState,
       routed.type === 'session-snapshot'
@@ -681,6 +684,14 @@ export class CompanionHub {
     }
     this.arbitratorState = result.state;
     this.broadcastArbitratorUpdate(result, routed);
+
+    if (
+      routed.type === 'playback-tick' &&
+      routed.pip?.active === true &&
+      !previousPipActive
+    ) {
+      this.maybeLaunchOverlayApp(false);
+    }
 
     if (routed.type === 'playback-tick' && this.pendingPipReturn !== null) {
       const nowMs = this.now();

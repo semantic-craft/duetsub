@@ -38,6 +38,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: OverlayOptions
     private let model = OverlayViewModel()
     private var panel: SubtitlePanel!
+    private var pipCaptionPanel: PipCaptionPanel!
+    private var pipCaptionsEnabled = true
     private var client: WebSocketClient!
     private var watcher: SessionFileWatcher!
     private var hotkeys: HotkeyController!
@@ -47,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let lockItem = NSMenuItem(title: "点穿锁定 (⌃⌥L)", action: nil, keyEquivalent: "")
     private let dockItem = NSMenuItem(title: "吸附到 AGY 侧栏", action: nil, keyEquivalent: "")
+    private let pipCaptionsItem = NSMenuItem(title: "画中画内字幕", action: nil, keyEquivalent: "")
     private let visibilityItem = NSMenuItem(title: "隐藏字幕条 (⌃⌥D)", action: nil, keyEquivalent: "")
     private var modeItems: [NSMenuItem] = []
     private var signals: [DispatchSourceSignal] = []
@@ -63,6 +66,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.dockEnabled = options.dockEnabled
 
         panel = SubtitlePanel(controlsVisible: options.controlsVisible)
+        pipCaptionPanel = PipCaptionPanel()
         panel.onCommand = { [weak self] action in self?.send(action) }
         panel.onCycleMode = { [weak self] in
             self?.model.cycleDisplayMode()
@@ -87,6 +91,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self.refresh()
             self.broadcastOverlayStateIfNeeded()
         }
+        docker.onPipFrameChange = { [weak self] _ in
+            guard let self else { return }
+            self.syncRefreshTimer()
+            self.refresh()
+        }
         docker.update(
             dockEnabled: model.dockEnabled,
             pipState: model.pipState,
@@ -105,6 +114,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 self.lastSentDockStatus = nil
             }
             self.syncDocker()
+            self.syncRefreshTimer()
             self.refresh()
             self.broadcastOverlayStateIfNeeded()
         }, onMessage: { [weak self] message in
@@ -130,6 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher?.stop()
         client?.stop()
         signals.forEach { $0.cancel() }
+        pipCaptionPanel?.orderOut(nil)
         panel?.orderOut(nil)
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
     }
@@ -168,6 +179,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockItem.action = #selector(toggleDock)
         dockItem.target = self
         menu.addItem(dockItem)
+
+        pipCaptionsItem.action = #selector(togglePipCaptions)
+        pipCaptionsItem.target = self
+        menu.addItem(pipCaptionsItem)
 
         addMenuItem("重置位置", action: #selector(resetPosition), to: menu)
 
@@ -214,8 +229,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
 
         syncDocker()
+        syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
+    }
+
+    private var needsRefreshTimer: Bool {
+        panel.isVisible || (pipCaptionsEnabled && model.pipState?.active == true && docker.trackedPipFrame != nil)
+    }
+
+    private func syncRefreshTimer() {
+        if needsRefreshTimer {
+            startRefreshTimer()
+        } else {
+            stopRefreshTimer()
+        }
     }
 
     private func syncDocker() {
@@ -254,14 +282,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleRenderTick() {
-        guard panel.isVisible else {
+        guard needsRefreshTimer else {
             stopRefreshTimer()
             return
         }
-        if model.isLocked {
-            panel.setTemporaryUnlock(NSEvent.modifierFlags.contains(.option))
-        } else {
-            panel.setTemporaryUnlock(false)
+        if panel.isVisible {
+            if model.isLocked {
+                panel.setTemporaryUnlock(NSEvent.modifierFlags.contains(.option))
+            } else {
+                panel.setTemporaryUnlock(false)
+            }
         }
         refresh()
     }
@@ -275,12 +305,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let now = Self.monotonicMs
         let snapshot = model.diagnostics(at: now)
         if panel.isVisible { panel.render(snapshot) }
+        pipCaptionPanel.render(snapshot: snapshot, pipFrame: pipCaptionsEnabled ? docker.trackedPipFrame : nil)
         let summary = snapshot.title.map { "DuetSub · \($0)" } ?? snapshot.state.label
         if summaryItem.title != summary { summaryItem.title = summary }
         let lockState: NSControl.StateValue = snapshot.isLocked ? .on : .off
         if lockItem.state != lockState { lockItem.state = lockState }
         let dockState: NSControl.StateValue = snapshot.dockEnabled ? .on : .off
         if dockItem.state != dockState { dockItem.state = dockState }
+        let pipCaptionsState: NSControl.StateValue = pipCaptionsEnabled ? .on : .off
+        if pipCaptionsItem.state != pipCaptionsState { pipCaptionsItem.state = pipCaptionsState }
         let visibilityTitle = snapshot.isVisible ? "隐藏字幕条 (⌃⌥D)" : "显示字幕条 (⌃⌥D)"
         if visibilityItem.title != visibilityTitle { visibilityItem.title = visibilityTitle }
         for (mode, item) in zip(DisplayMode.allCases, modeItems) {
@@ -337,8 +370,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func toggleDock() {
         model.dockEnabled.toggle()
         syncDocker()
+        syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
+    }
+
+    @objc private func togglePipCaptions() {
+        pipCaptionsEnabled.toggle()
+        if !pipCaptionsEnabled {
+            pipCaptionPanel.hideIfNeeded()
+        }
+        syncRefreshTimer()
+        refresh()
     }
 
     @objc private func resetPosition() { panel.resetPosition() }
@@ -352,9 +395,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func hidePanel() {
-        stopRefreshTimer()
         model.isVisible = false
         panel.orderOut(nil)
+        syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
     }
@@ -363,7 +406,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.isVisible = true
         panel.render(model.diagnostics(at: Self.monotonicMs))
         panel.orderFrontRegardless()
-        startRefreshTimer()
+        syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
     }

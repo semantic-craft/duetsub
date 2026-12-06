@@ -1507,6 +1507,23 @@ describe('CompanionHub and MCP App server', () => {
     await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
     expect(launches).toHaveLength(2);
   });
+
+  it('auto-launches the native overlay helper silently when browser enters PiP directly', async () => {
+    const launches: Array<{ showPanel: boolean }> = [];
+    const { wsBaseUrl } = await startHub({
+      ensureOverlayApp: (opts) => {
+        launches.push(opts);
+      },
+    });
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    ext.send(makeSnapshot(21));
+    ext.send(makeTick(21, { timeMs: 1_000, pip: { active: true, aspectRatio: 16 / 9 } }));
+
+    await vi.waitFor(() => expect(launches).toEqual([{ showPanel: false }]));
+  });
 });
 
 describe('macOS browser focus', () => {
