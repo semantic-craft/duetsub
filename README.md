@@ -65,7 +65,7 @@ The settings interface is available in English, Simplified Chinese, and Traditio
 
 ## Install from GitHub
 
-1. Download `duetsub-0.4.0-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
+1. Download `duetsub-0.4.1-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
 2. Unzip the archive to a permanent folder.
 3. Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**.
 4. Select the unzipped folder.
@@ -82,7 +82,7 @@ The Chrome Web Store package (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) is built separ
 
 Automated checks cover subtitle parsing, track ownership, lifecycle generations, seeking, native-subtitle restoration, translation batching and cancellation, multi-tab companion arbitration, loopback handshake security, and release-package invariants.
 
-The `0.4.0` release adds DRM-safe Watch-While-Coding Picture-in-Picture docking for the Antigravity side pane, instant hide/quit and global hotkeys (`⌃⌥D` / `⌃⌥L`) for the macOS `NSPanel` overlay, a top-layer one-click PiP prompt with 400 ms IDE auto-return, and redesigned in-player controls (compact borderless split buttons on YouTube and Max, plus a Readfrog-style edge floating dock on Netflix and Disney+).
+The `0.4.1` release unifies the macOS `DuetSubOverlay.app` into a single caption and control engine that renders transparent click-through bilingual subtitles (with a subtle dark translucent text scrim) directly inside Chrome Picture-in-Picture windows plus an out-of-frame proximity hover control strip (`-5s`, Play/Pause, Bilingual/Original/Translation toggle, Dock/Float toggle, Focus tab, Hide), auto-launches `DuetSubOverlay.app --hidden` on demand from the Companion Hub, and enlarges the active subtitle line in the Antigravity side pane.
 
 See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the evidence ledger.
 

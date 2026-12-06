@@ -37,8 +37,7 @@ struct OverlayOptions {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     private let options: OverlayOptions
     private let model = OverlayViewModel()
-    private var panel: SubtitlePanel!
-    private var pipCaptionPanel: PipCaptionPanel!
+    private var overlay: UnifiedSubtitleOverlay!
     private var pipCaptionsEnabled = true
     private var client: WebSocketClient!
     private var watcher: SessionFileWatcher!
@@ -65,17 +64,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         model.dockEnabled = options.dockEnabled
 
-        panel = SubtitlePanel(controlsVisible: options.controlsVisible)
-        pipCaptionPanel = PipCaptionPanel()
-        panel.onCommand = { [weak self] action in self?.send(action) }
-        panel.onCycleMode = { [weak self] in
+        overlay = UnifiedSubtitleOverlay(controlsVisible: options.controlsVisible)
+        overlay.onCommand = { [weak self] action in self?.send(action) }
+        overlay.onCycleMode = { [weak self] in
             self?.model.cycleDisplayMode()
             self?.refresh()
         }
-        panel.onToggleLock = { [weak self] in self?.toggleLock() }
-        panel.onHide = { [weak self] in self?.hidePanel() }
-        panel.onQuit = { [weak self] in self?.quit() }
-        panel.onResetPosition = { [weak self] in self?.resetPosition() }
+        overlay.onToggleDock = { [weak self] in self?.toggleOrRedock() }
+        overlay.onToggleLock = { [weak self] in self?.toggleLock() }
+        overlay.onHideDesktop = { [weak self] in self?.hidePanel() }
+        overlay.onHidePip = { [weak self] in self?.setPipCaptionsEnabled(false) }
+        overlay.onQuit = { [weak self] in self?.quit() }
+        overlay.onResetPosition = { [weak self] in self?.resetPosition() }
 
         createMenu()
 
@@ -140,8 +140,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         watcher?.stop()
         client?.stop()
         signals.forEach { $0.cancel() }
-        pipCaptionPanel?.orderOut(nil)
-        panel?.orderOut(nil)
+        overlay?.shutdown()
         if let statusItem { NSStatusBar.system.removeStatusItem(statusItem) }
     }
 
@@ -216,7 +215,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         model.receive(message, nowPerfMs: Self.monotonicMs, nowEpochMs: Date().timeIntervalSince1970 * 1000)
 
         if case .overlayControl(let control) = message {
-            if model.isVisible != panel.isVisible {
+            if model.isVisible != overlay.desktopVisible {
                 if model.isVisible {
                     showPanel()
                 } else {
@@ -235,7 +234,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private var needsRefreshTimer: Bool {
-        panel.isVisible || (pipCaptionsEnabled && model.pipState?.active == true && docker.trackedPipFrame != nil)
+        overlay.desktopVisible || (pipCaptionsEnabled && model.pipState?.active == true && docker.trackedPipFrame != nil)
     }
 
     private func syncRefreshTimer() {
@@ -286,11 +285,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             stopRefreshTimer()
             return
         }
-        if panel.isVisible {
+        if overlay.desktopVisible && !overlay.pipOverlayActive {
             if model.isLocked {
-                panel.setTemporaryUnlock(NSEvent.modifierFlags.contains(.option))
+                overlay.setDesktopTemporaryUnlock(NSEvent.modifierFlags.contains(.option))
             } else {
-                panel.setTemporaryUnlock(false)
+                overlay.setDesktopTemporaryUnlock(false)
             }
         }
         refresh()
@@ -304,8 +303,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func refresh() {
         let now = Self.monotonicMs
         let snapshot = model.diagnostics(at: now)
-        if panel.isVisible { panel.render(snapshot) }
-        pipCaptionPanel.render(snapshot: snapshot, pipFrame: pipCaptionsEnabled ? docker.trackedPipFrame : nil)
+        overlay.render(
+            snapshot: snapshot,
+            pipFrameAX: docker.trackedPipFrame,
+            pipCaptionsEnabled: pipCaptionsEnabled,
+            nowMs: now
+        )
         let summary = snapshot.title.map { "DuetSub · \($0)" } ?? snapshot.state.label
         if summaryItem.title != summary { summaryItem.title = summary }
         let lockState: NSControl.StateValue = snapshot.isLocked ? .on : .off
@@ -363,12 +366,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleLock() {
         model.isLocked.toggle()
-        if !model.isLocked { panel.setTemporaryUnlock(false) }
+        if !model.isLocked { overlay.setDesktopTemporaryUnlock(false) }
         refresh()
     }
 
     @objc private func toggleDock() {
-        model.dockEnabled.toggle()
+        toggleOrRedock()
+    }
+
+    private func toggleOrRedock() {
+        if model.dockStatus == .undocked {
+            model.dockEnabled = true
+            docker.redock()
+        } else {
+            model.dockEnabled.toggle()
+        }
         syncDocker()
         syncRefreshTimer()
         refresh()
@@ -376,18 +388,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     @objc private func togglePipCaptions() {
-        pipCaptionsEnabled.toggle()
-        if !pipCaptionsEnabled {
-            pipCaptionPanel.hideIfNeeded()
-        }
+        setPipCaptionsEnabled(!pipCaptionsEnabled)
+    }
+
+    private func setPipCaptionsEnabled(_ enabled: Bool) {
+        pipCaptionsEnabled = enabled
         syncRefreshTimer()
         refresh()
     }
 
-    @objc private func resetPosition() { panel.resetPosition() }
+    @objc private func resetPosition() { overlay.resetDesktopPosition() }
 
     @objc private func toggleVisibility() {
-        if panel.isVisible {
+        if model.pipState?.active == true && docker.trackedPipFrame != nil {
+            setPipCaptionsEnabled(!pipCaptionsEnabled)
+            return
+        }
+        if overlay.desktopVisible {
             hidePanel()
         } else {
             showPanel()
@@ -396,7 +413,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func hidePanel() {
         model.isVisible = false
-        panel.orderOut(nil)
+        overlay.setDesktopVisible(false)
         syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
@@ -404,8 +421,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPanel() {
         model.isVisible = true
-        panel.render(model.diagnostics(at: Self.monotonicMs))
-        panel.orderFrontRegardless()
+        overlay.setDesktopVisible(true)
         syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()

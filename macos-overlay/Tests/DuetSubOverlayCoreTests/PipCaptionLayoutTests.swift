@@ -58,4 +58,54 @@ final class PipCaptionLayoutTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(frame.x, pip.x + style.insetX - 1)
         XCTAssertLessThanOrEqual(frame.x + frame.width, pip.x + pip.width - style.insetX + 1)
     }
+
+    func testControlStripDefaultsAboveFloatingPipAndFlipsBelowNearTopEdge() {
+        let screen = DockScreenBounds(x: 0, y: 25, width: 1440, height: 875)
+        let floatingPip = DockRect(x: 400, y: 200, width: 640, height: 360)
+        let result = PipCaptionLayout.controlStripFrameInAppKit(
+            pipFrameAX: floatingPip,
+            stripWidth: 360,
+            stripHeight: 32,
+            dockStatus: .undocked,
+            screenVisibleAX: screen,
+            primaryScreenHeight: 900
+        )
+        XCTAssertEqual(result.placement, .above)
+        XCTAssertFalse(result.compact)
+        // axY = 200 - 6 - 32 = 162 -> appKitY = 900 - (162 + 32) = 706
+        XCTAssertEqual(result.frameAppKit.y, 706)
+        XCTAssertEqual(result.frameAppKit.x, 540)
+
+        // Near top of screen -> flips below PiP
+        let topEdgePip = DockRect(x: 400, y: 30, width: 640, height: 360)
+        let flipped = PipCaptionLayout.controlStripFrameInAppKit(
+            pipFrameAX: topEdgePip,
+            stripWidth: 360,
+            stripHeight: 32,
+            dockStatus: .undocked,
+            screenVisibleAX: screen,
+            primaryScreenHeight: 900
+        )
+        XCTAssertEqual(flipped.placement, .below)
+        // axY = 30 + 360 + 6 = 396 -> appKitY = 900 - (396 + 32) = 472
+        XCTAssertEqual(flipped.frameAppKit.y, 472)
+    }
+
+    func testControlStripPrefersBelowWhenDockedAndClampsToScreenEdges() {
+        let screen = DockScreenBounds(x: 0, y: 25, width: 1440, height: 875)
+        let dockedPip = DockRect(x: 1090, y: 90, width: 340, height: 191)
+        let result = PipCaptionLayout.controlStripFrameInAppKit(
+            pipFrameAX: dockedPip,
+            stripWidth: 320,
+            stripHeight: 32,
+            dockStatus: .docked,
+            screenVisibleAX: screen,
+            primaryScreenHeight: 900
+        )
+        XCTAssertEqual(result.placement, .below)
+        XCTAssertTrue(result.compact)
+        // Center would be 1090 + 10 = 1100; maxX = 1440 - 320 - 8 = 1112 -> fits at 1100
+        XCTAssertEqual(result.frameAppKit.x, 1100)
+        XCTAssertLessThanOrEqual(result.frameAppKit.x + result.frameAppKit.width, 1440 - 8)
+    }
 }

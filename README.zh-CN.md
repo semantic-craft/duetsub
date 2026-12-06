@@ -65,7 +65,7 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 ## 从 GitHub 安装
 
-1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.4.0-chrome.zip`。
+1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.4.1-chrome.zip`。
 2. 解压到一个长期保留的文件夹。
 3. 打开 `chrome://extensions`，启用 **开发者模式**，点击 **加载已解压的扩展程序**。
 4. 选择刚才解压的文件夹。
@@ -82,7 +82,7 @@ Chrome 应用商店版本（`gacjhmmjoinbahljhhnbimhdmpafhdkg`）单独构建且
 
 自动化检查覆盖字幕解析、轨道归属、播放生命周期世代、拖动进度、原生字幕恢复、翻译批处理与取消回收、多标签伴侣仲裁、本机回环握手鉴权以及发布包边界。
 
-`0.4.0` 版本新增「边写代码边看剧」原生 DRM 画中画侧栏吸附与 400ms 自动返回 IDE、macOS `NSPanel` 浮窗一键隐藏/退出与全局快捷键（`⌃⌥D` / `⌃⌥L`），并重构了多站点站内按钮（YouTube 与 Max 紧凑无边框分体按钮、Netflix 与 Disney+ 右侧贴边悬浮胶囊）。
+`0.4.1` 版本将 macOS `DuetSubOverlay.app` 收敛为一套统一字幕与控制引擎：支持在 Chrome 画中画内部直接叠加 100% 鼠标点穿的透明淡黑底双语字幕，并在画框外侧 6px 处按需悬停呼出统一控制胶囊（`-5s`、播放/暂停、双语/仅原文/仅译文、吸附/悬浮、去浏览器、隐藏）；伴侣服务新增按需静默拉起 `DuetSubOverlay.app --hidden`，同时放大了 Antigravity 侧栏当前进度字幕字号。
 
 详细证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 

@@ -40,7 +40,28 @@ public struct PipCaptionStyle: Equatable {
     }
 }
 
+public enum ControlStripPlacement: String, Equatable {
+    case above
+    case below
+}
+
+public struct ControlStripLayoutResult: Equatable {
+    public let frameAppKit: DockRect
+    public let placement: ControlStripPlacement
+    public let compact: Bool
+
+    public init(frameAppKit: DockRect, placement: ControlStripPlacement, compact: Bool) {
+        self.frameAppKit = frameAppKit
+        self.placement = placement
+        self.compact = compact
+    }
+}
+
 public enum PipCaptionLayout {
+    public static let controlStripGap: Double = 6
+    public static let compactControlWidthThreshold: Double = 460
+    public static let screenEdgeMargin: Double = 8
+
     public static func style(for pipFrame: DockRect) -> PipCaptionStyle {
         let width = max(200, pipFrame.width)
         let height = max(110, pipFrame.height)
@@ -91,6 +112,61 @@ public enum PipCaptionLayout {
         let y = round(pipBottomAppKit + style.bottomMargin)
 
         return DockRect(x: x, y: y, width: clampedWidth, height: clampedHeight)
+    }
+
+    public static func isCompactControlStrip(for pipFrameAX: DockRect) -> Bool {
+        pipFrameAX.width < compactControlWidthThreshold
+    }
+
+    public static func controlStripFrameInAppKit(
+        pipFrameAX: DockRect,
+        stripWidth: Double,
+        stripHeight: Double,
+        dockStatus: DockStatus,
+        screenVisibleAX: DockScreenBounds?,
+        primaryScreenHeight: Double
+    ) -> ControlStripLayoutResult {
+        let gap = controlStripGap
+        let width = max(1, ceil(stripWidth))
+        let height = max(1, ceil(stripHeight))
+        let compact = isCompactControlStrip(for: pipFrameAX)
+
+        let aboveYAX = pipFrameAX.y - gap - height
+        let belowYAX = pipFrameAX.y + pipFrameAX.height + gap
+
+        var placement: ControlStripPlacement = dockStatus == .docked ? .below : .above
+        var axY = placement == .above ? aboveYAX : belowYAX
+
+        if let bounds = screenVisibleAX {
+            let minY = bounds.y + 4
+            let maxBottom = bounds.y + bounds.height - 4
+            let aboveFits = aboveYAX >= minY
+            let belowFits = belowYAX + height <= maxBottom
+
+            if placement == .above && !aboveFits && belowFits {
+                placement = .below
+                axY = belowYAX
+            } else if placement == .below && !belowFits && aboveFits {
+                placement = .above
+                axY = aboveYAX
+            } else {
+                axY = clamp(axY, min: minY, max: Swift.max(minY, maxBottom - height))
+            }
+        }
+
+        var axX = round(pipFrameAX.x + (pipFrameAX.width - width) / 2.0)
+        if let bounds = screenVisibleAX {
+            let minX = bounds.x + screenEdgeMargin
+            let maxX = Swift.max(minX, bounds.x + bounds.width - width - screenEdgeMargin)
+            axX = clamp(axX, min: minX, max: maxX)
+        }
+
+        let appKitY = round(primaryScreenHeight - (axY + height))
+        return ControlStripLayoutResult(
+            frameAppKit: DockRect(x: axX, y: appKitY, width: width, height: height),
+            placement: placement,
+            compact: compact
+        )
     }
 
     private static func clamp(_ value: Double, min lower: Double, max upper: Double) -> Double {
