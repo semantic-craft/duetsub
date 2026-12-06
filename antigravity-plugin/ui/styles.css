@@ -365,7 +365,8 @@ select:focus-visible {
 }
 
 .lyric-line.is-active {
-  padding-block: 6px;
+  gap: 6px;
+  padding-block: 8px;
 }
 
 .lyric-line.is-seeking {
@@ -454,15 +455,17 @@ select:focus-visible {
 }
 
 .lyric-line.is-active .lyric-top {
-  font-size: 20px;
-  line-height: 27px;
+  font-size: 25px;
+  line-height: 33px;
   font-weight: 700;
-  letter-spacing: -0.02em;
+  letter-spacing: -0.022em;
 }
 
 .lyric-line.is-active .lyric-bottom {
-  font-size: 15px;
-  line-height: 22px;
+  color: var(--ds-text-primary);
+  opacity: 0.88;
+  font-size: 19px;
+  line-height: 27px;
   font-weight: 500;
 }
 
@@ -475,12 +478,13 @@ select:focus-visible {
 
 .mode-bottom-only .lyric-line.is-active:not(.is-seeking) .lyric-bottom {
   color: var(--ds-text-primary);
+  opacity: 1;
 }
 
 .mode-bottom-only .lyric-line.is-active .lyric-bottom {
-  font-size: 19px;
-  line-height: 26px;
-  font-weight: 600;
+  font-size: 24px;
+  line-height: 32px;
+  font-weight: 650;
 }
 
 .empty-state {

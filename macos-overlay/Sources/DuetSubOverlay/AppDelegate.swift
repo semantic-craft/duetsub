@@ -7,6 +7,7 @@ struct OverlayOptions {
     var diagnosticsFile: String?
     var controlsVisible = false
     var dockEnabled = true
+    var startHidden = false
 
     init?(arguments: [String]) {
         var iterator = arguments.makeIterator()
@@ -22,13 +23,15 @@ struct OverlayOptions {
                 controlsVisible = true
             case "--no-dock":
                 dockEnabled = false
+            case "--hidden":
+                startHidden = true
             default:
                 return nil
             }
         }
     }
 
-    static let usage = "Usage: DuetSubOverlay [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock]"
+    static let usage = "Usage: DuetSubOverlay [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock] [--hidden]"
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -113,7 +116,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
         watcher.start()
         installSignalHandlers()
-        showPanel()
+        if options.startHidden {
+            hidePanel()
+        } else {
+            showPanel()
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {

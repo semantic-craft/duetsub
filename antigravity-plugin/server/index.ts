@@ -4,6 +4,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 
 import { CompanionHub, isAddrInUseError, type PaneBootstrapPayload } from './hub';
 import { createCompanionMcpServer } from './mcp-server';
+import { createMacOverlayLauncher } from './overlay-launcher';
 import { probeCompanionSession, resolveDefaultSessionFilePath } from './session-file';
 
 function getRuntimeDir(): string {
@@ -39,7 +40,10 @@ async function loadPaneHtml(): Promise<string> {
 
 async function main(): Promise<void> {
   const sessionFilePath = resolveDefaultSessionFilePath();
-  const hub = new CompanionHub({ sessionFilePath });
+  const hub = new CompanionHub({
+    sessionFilePath,
+    ensureOverlayApp: createMacOverlayLauncher({ runtimeDir: getRuntimeDir() }),
+  });
   const { port } = hub.getBootstrapPayload();
 
   async function startOrReuse(bindRetries: number): Promise<PaneBootstrapPayload> {

@@ -37,6 +37,7 @@ import {
   type BrowserFocuser,
   type HostFocuser,
 } from './browser-focus';
+import type { OverlayLauncher } from './overlay-launcher';
 import {
   COMPANION_SESSION_FILE_VERSION,
   removeCompanionSessionFileIfOwned,
@@ -56,6 +57,7 @@ const DEFAULT_MAX_PENDING_COMMANDS_PER_PANE = 32;
 const DEFAULT_MAX_PANE_BUFFERED_BYTES = 1024 * 1024;
 const PIP_RETURN_WINDOW_MS = 15_000;
 const DEFAULT_PIP_RETURN_DELAY_MS = 400;
+const DEFAULT_OVERLAY_LAUNCH_COOLDOWN_MS = 10_000;
 const FORBIDDEN_RESPONSE =
   'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n';
 
@@ -84,6 +86,8 @@ export interface CompanionHubOptions {
   readonly maxPaneBufferedBytes?: number;
   readonly focusBrowserApp?: BrowserFocuser;
   readonly focusHostApp?: HostFocuser;
+  readonly ensureOverlayApp?: OverlayLauncher;
+  readonly overlayLaunchCooldownMs?: number;
   readonly pipReturnDelayMs?: number;
   readonly resolvePeerPid?: (peerPort: number, hubPort: number) => Promise<number | null>;
   readonly now?: () => number;
@@ -155,6 +159,8 @@ export class CompanionHub {
   private readonly maxPaneBufferedBytes: number;
   private readonly focusBrowserApp: BrowserFocuser;
   private readonly focusHostApp: HostFocuser;
+  private readonly ensureOverlayApp?: OverlayLauncher;
+  private readonly overlayLaunchCooldownMs: number;
   private readonly pipReturnDelayMs: number;
   private readonly resolvePeerPid: (peerPort: number, hubPort: number) => Promise<number | null>;
   private readonly now: () => number;
@@ -177,6 +183,8 @@ export class CompanionHub {
   private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
   private lastPaneLayout: PaneLayoutMessage | null = null;
   private lastPaneLayoutOwner: PaneConnection | null = null;
+  private overlayConnection: PaneConnection | null = null;
+  private lastOverlayLaunchMs = -Infinity;
   private lastOverlayControl: OverlayControlMessage | null = null;
   private pendingPipReturn: PendingPipReturn | null = null;
   private pipReturnTimer: ReturnType<typeof setTimeout> | null = null;
@@ -212,6 +220,11 @@ export class CompanionHub {
       options.focusBrowserApp ?? createMacBrowserFocuser({ env });
     this.focusHostApp =
       options.focusHostApp ?? createMacHostFocuser({ env });
+    this.ensureOverlayApp = options.ensureOverlayApp;
+    this.overlayLaunchCooldownMs = Math.max(
+      0,
+      options.overlayLaunchCooldownMs ?? DEFAULT_OVERLAY_LAUNCH_COOLDOWN_MS,
+    );
     this.pipReturnDelayMs = Math.max(
       0,
       options.pipReturnDelayMs ?? (env.VITEST ? 0 : DEFAULT_PIP_RETURN_DELAY_MS),
@@ -512,6 +525,9 @@ export class CompanionHub {
         const pending = this.pendingCommands.get(cmdId);
         if (pending !== undefined) this.releasePending(pending);
       }
+      if (this.overlayConnection === connection) {
+        this.overlayConnection = null;
+      }
       if (this.lastPaneLayoutOwner === connection) {
         this.lastPaneLayoutOwner = null;
         if (this.lastPaneLayout?.dockSlotVisible) {
@@ -797,6 +813,10 @@ export class CompanionHub {
       phase: 'awaiting-ack',
     });
 
+    if (command.action === 'prompt-pip') {
+      this.maybeLaunchOverlayApp(false);
+    }
+
     const forwarded: CompanionCommandMessage =
       command.action === 'focus-tab'
         ? { ...command, targetTabId: rawTabId, tabId: rawTabId }
@@ -895,8 +915,12 @@ export class CompanionHub {
     sender: PaneConnection,
     message: PaneLayoutMessage,
   ): void {
+    const previousDockSlotVisible = this.lastPaneLayout?.dockSlotVisible === true;
     this.lastPaneLayout = message;
     this.lastPaneLayoutOwner = sender;
+    if (message.dockSlotVisible && !previousDockSlotVisible) {
+      this.maybeLaunchOverlayApp(false);
+    }
     this.broadcastToPanes(message, sender.socket);
   }
 
@@ -904,6 +928,15 @@ export class CompanionHub {
     sender: PaneConnection,
     message: OverlayControlMessage,
   ): void {
+    if (message.dockStatus !== undefined) {
+      this.overlayConnection = sender;
+    } else if (
+      message.overlayVisible === true ||
+      message.redock === true ||
+      message.dockEnabled === true
+    ) {
+      this.maybeLaunchOverlayApp(message.overlayVisible === true);
+    }
     if (
       message.dockStatus !== undefined ||
       message.overlayVisible !== undefined ||
@@ -929,6 +962,18 @@ export class CompanionHub {
       };
     }
     this.broadcastToPanes(message, sender.socket);
+  }
+
+  private maybeLaunchOverlayApp(showPanel: boolean): void {
+    if (this.ensureOverlayApp === undefined || this.overlayConnection !== null) {
+      return;
+    }
+    const nowMs = this.now();
+    if (nowMs - this.lastOverlayLaunchMs < this.overlayLaunchCooldownMs) {
+      return;
+    }
+    this.lastOverlayLaunchMs = nowMs;
+    this.ensureOverlayApp({ showPanel });
   }
 
   private getActiveBrowserPid(): number | undefined {

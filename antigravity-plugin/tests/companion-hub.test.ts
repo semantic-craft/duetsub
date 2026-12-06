@@ -1434,6 +1434,79 @@ describe('CompanionHub and MCP App server', () => {
     );
     expect(hiddenLayout.dockSlotVisible).toBe(false);
   });
+
+  it('auto-launches the native overlay helper on demand when missing and skips while connected', async () => {
+    let clockMs = 10_000;
+    const launches: Array<{ showPanel: boolean }> = [];
+    const { hub } = await startHub({
+      now: () => clockMs,
+      overlayLaunchCooldownMs: 5_000,
+      ensureOverlayApp: (opts) => {
+        launches.push(opts);
+      },
+    });
+    const bootstrap = hub.getBootstrapPayload();
+
+    const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    // Dock slot becomes visible while no overlay helper is connected -> launches silently (--hidden).
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pane-layout',
+      dockSlotVisible: true,
+      dockEnabled: true,
+      paneWidth: 360,
+      slotTopOffset: 60,
+      slotInsetX: 8,
+    });
+    await vi.waitFor(() => expect(launches).toEqual([{ showPanel: false }]));
+
+    // Within cooldown, another explicit request does not spam launches.
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      overlayVisible: true,
+    });
+    pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 1 });
+    await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+    expect(launches).toHaveLength(1);
+
+    // After cooldown expires, explicit overlayVisible: true launches with showPanel: true.
+    clockMs += 6_000;
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      overlayVisible: true,
+    });
+    await vi.waitFor(() =>
+      expect(launches).toEqual([{ showPanel: false }, { showPanel: true }]),
+    );
+
+    // Once overlay connects and reports dockStatus, further requests do not re-launch it.
+    const overlay = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await overlay.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+    overlay.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'docked',
+      overlayVisible: true,
+    });
+    await pane.nextMessage(
+      (msg): msg is OverlayControlMessage =>
+        msg.type === 'overlay-control' && msg.dockStatus === 'docked',
+    );
+
+    clockMs += 20_000;
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      redock: true,
+    });
+    pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 2 });
+    await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+    expect(launches).toHaveLength(2);
+  });
 });
 
 describe('macOS browser focus', () => {
