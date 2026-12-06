@@ -8,7 +8,7 @@ DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video
 
 有官方字幕时，DuetSub 默认永远优先使用官方字幕。你可以从当前节目真实提供的语言中任选两种，把原文和熟悉的语言放在一起，并直接在播放器内切换。AI 翻译完全可选：既可在英文或繁体中文字幕缺失时补位，也可由你主动要求以上方字幕为源，把下方字幕重译为英文、简体中文或繁体中文。
 
-[从 Chrome 应用商店安装](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [下载最新版本](https://github.com/semantic-craft/duetsub/releases/latest) · [隐私说明](PRIVACY.md) · [验证记录](docs/VERIFICATION.md)
+[从 Chrome 应用商店安装](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [隐私说明](PRIVACY.md) · [验证记录](docs/VERIFICATION.md)
 
 如果 DuetSub 让你更轻松地看懂一部作品，欢迎[在 GitHub 为项目加星](https://github.com/semantic-craft/duetsub)，让更多需要双语字幕的人找到它。
 
@@ -47,25 +47,24 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 选单内容来自当前节目，而不是预置的静态语言大全。如果 DuetSub 无法可靠确认字幕归属或时间轴，它会安全停止显示，并保留平台原生字幕。
 
-## Chrome 应用商店版 vs. Antigravity 与 GitHub 桌面增强版
+## Chrome 应用商店版 vs. 接入 Antigravity 后的独有功能
 
-DuetSub 的浏览器扩展在商店渠道与 GitHub 渠道运行同一套核心代码，并在本仓库开源提供桌面伴侣组件：
+日常看剧直接从 Chrome 应用商店一键安装即可；如果你同时使用 Antigravity（或 macOS），无需重装扩展即可原地激活桌面增强组件：
 
-| 功能维度 | Chrome 应用商店版（`gacjhmmjoinbahljhhnbimhdmpafhdkg`） | 商店版或 GitHub 扩展 + 本仓桌面伴侣（`antigravity-plugin/` + `macos-overlay/`） | GitHub 独立解压版（`nopbidmmkeonplhniidecfeibhnanmig`） |
-| --- | --- | --- | --- |
-| 五大平台（Netflix、Prime Video、Max、Disney+、YouTube）官方双语配对 | 开箱即用 | 支持 | 开箱即用 |
-| 分站点定制控件（YouTube/Max 内嵌 `[=] ▾` 分体按钮、Netflix/Disney+ 右侧贴边胶囊） | 开箱即用 | 支持 | 开箱即用 |
-| 可选自带端点 AI 缺轨补位与下方字幕重译 | 开箱即用 | 支持 | 开箱即用 |
-| 浏览器原生画中画切换（纯浏览器默认仅显示视频画面） | 开箱即用 | 支持 | 开箱即用 |
-| Antigravity 实时歌词侧栏（大字高亮当前句、点台词跳播、`-5s`、控播、锁标签） | 安装 `antigravity-plugin/` 后原地激活 | 内置支持 | 安装 `antigravity-plugin/` 后原地激活 |
-| 边写代码边看剧：DRM 画中画自动吸附侧栏 + 400ms 自动切回 IDE | 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活（macOS） |
-| 画中画内透明点穿双语字幕 + 画框外 6px 悬停全功能控制胶囊 | 构建 `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 构建 `DuetSubOverlay.app` 后激活（macOS） |
-| 独立 macOS 桌面悬浮字幕条（`⌃⌥D` 显隐、`⌃⌥L` 点穿锁定） | 构建 `DuetSubOverlay.app` 后激活（macOS） | 内置支持（macOS） | 构建 `DuetSubOverlay.app` 后激活（macOS） |
-| 免等待商店审核排队、发版即刻获取更新 | 需等待 Chrome 商店审核 | 取决于所用扩展渠道 | 下载 `duetsub-0.4.1-chrome.zip` 即刻更新 |
+| 功能维度 | Chrome 应用商店版（纯粹双语字幕 · 开箱即用） | 接入 Antigravity 与 GitHub 桌面组件后额外解锁 |
+| --- | --- | --- |
+| 五大平台（Netflix、Prime Video、Max、Disney+、YouTube）官方双语配对 | 开箱即用 | 包含 |
+| 分站点定制控件（YouTube/Max 内嵌 `[=] ▾` 分体按钮、Netflix/Disney+ 右侧贴边胶囊） | 开箱即用 | 包含 |
+| 可选自带端点 AI 缺轨补位与下方字幕重译 | 开箱即用 | 包含 |
+| 浏览器原生画中画切换（纯浏览器小窗默认仅显示视频画面） | 开箱即用 | 包含 |
+| Antigravity 实时歌词侧栏（大字高亮当前句、点台词跳播、`-5s`、控播、锁标签） | 未启用（纯网页运行，零后台进程） | 运行 `npm run plugin:install` 即刻激活 |
+| 边写代码边看剧：DRM 画中画自动吸附侧栏 + 400ms 自动切回 IDE | 未启用 | macOS 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活 |
+| 画中画内透明点穿双语字幕 + 画框外 6px 悬停全功能控制胶囊 | 未启用 | macOS 构建 `DuetSubOverlay.app` 后激活 |
+| 独立 macOS 桌面悬浮字幕条（`⌃⌥D` 显隐、`⌃⌥L` 点穿锁定） | 未启用 | macOS 构建 `DuetSubOverlay.app` 后激活 |
 
-### 在保留商店版的前提下激活 Antigravity 与 macOS 伴侣功能
+### 如何用 Antigravity 激活上述进阶功能
 
-本机伴侣 Hub（`127.0.0.1:47821`）对扩展连接严格校验精确 `chrome-extension://` Origin（同时信任商店版 ID `gacjhmmjoinbahljhhnbimhdmpafhdkg` 与 GitHub 固定 ID `nopbidmmkeonplhniidecfeibhnanmig`），对侧栏与原生浮窗校验本机 `0600` 会话令牌。已安装 Chrome 应用商店版的用户**无需卸载重装**，只需在本地执行：
+保留已安装的 Chrome 应用商店版扩展，克隆本仓库并安装本机伴侣组件即可：
 
 ```bash
 git clone https://github.com/semantic-craft/duetsub.git
@@ -76,7 +75,7 @@ npm run plugin:install
 npm run overlay:build-app
 ```
 
-安装完成后，在 Antigravity 打开 DuetSub 侧栏或在浏览器进入画中画，伴侣服务就会按需后台静默拉起 `DuetSubOverlay.app --hidden`。未安装桌面伴侣时，浏览器扩展在网页播放器内完全独立运行。
+本机伴侣服务（`127.0.0.1:47821`）会自动识别你的商店版扩展，并在打开侧栏或进入画中画时按需静默拉起 `DuetSubOverlay.app --hidden`。未安装本机伴侣时，扩展在网页播放器内纯粹独立工作。
 
 ## 可选 AI 翻译
 
@@ -85,23 +84,6 @@ npm run overlay:build-app
 只有标准的英文与繁体中文补位需要翻译时，DuetSub 才会把必要的字幕文本发送到你明确配置并授权的端点。千问使用 Responses API，Workspace ID 由用户自行填写。新建千问配置默认使用 `qwen3.7-plus`，已有模型选择保持不变，联网搜索默认关闭。API key、语言偏好和本地翻译缓存均保存在 `chrome.storage.local`。
 
 设置界面支持简体中文、繁体中文和英文。
-
-## 从 GitHub 安装独立解压版（可选免审抢先渠道）
-
-如果你希望在 Chrome 应用商店审核通过前第一时间体验新版本，或进行本地二次开发，可使用独立解压包：
-
-1. 从 [最新版本](https://github.com/semantic-craft/duetsub/releases/latest) 下载 `duetsub-0.4.1-chrome.zip`。
-2. 解压到一个长期保留的文件夹。
-3. 打开 `chrome://extensions`，启用 **开发者模式**，点击 **加载已解压的扩展程序**。
-4. 选择刚才解压的文件夹。
-
-GitHub 独立版本使用固定扩展 ID：
-
-```text
-nopbidmmkeonplhniidecfeibhnanmig
-```
-
-Chrome 应用商店版本（`gacjhmmjoinbahljhhnbimhdmpafhdkg`）单独构建且不包含 `manifest.key`，商店会分配并维护自己的项目身份。两套正式扩展 ID 均受本机伴侣 Hub 支持。
 
 ## 验证情况
 
@@ -135,14 +117,14 @@ cd macos-overlay && swift test && cd ..
 npm run overlay:build-app
 ```
 
-构建并验证 GitHub 独立发布包与 Chrome 应用商店发布包：
+构建并验证本地开发包与 Chrome 应用商店发布包：
 
 ```bash
 npm run release:build
 npm run store:build
 ```
 
-两个压缩包都会写入 `.output/`。推送 `v*` 标签后，GitHub Actions 会重新执行独立版本的发布检查，并把通过验证的压缩包附加到 GitHub Release。
+两个压缩包（含本地开发包 `duetsub-0.4.1-chrome.zip` 与商店上传包 `duetsub-0.4.1-chrome-web-store.zip`）都会写入 `.output/`。
 
 ## 仓库边界
 

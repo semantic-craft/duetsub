@@ -8,7 +8,7 @@ DuetSub is a free, open-source Chrome extension that places two synchronized sub
 
 It uses official subtitles by default whenever they are available. Choose any two official languages verified for the current title, keep the original beside the language you understand, and switch without leaving the player. AI translation remains optional. It can fill a missing English or Traditional Chinese line, or retranslate the bottom line into English, Simplified Chinese, or Traditional Chinese from the current top subtitles only when you request it.
 
-[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [Download the latest release](https://github.com/semantic-craft/duetsub/releases/latest) · [Privacy](PRIVACY.md) · [Verification](docs/VERIFICATION.md)
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [Privacy](PRIVACY.md) · [Verification](docs/VERIFICATION.md)
 
 If DuetSub makes a show easier to understand, [star the project on GitHub](https://github.com/semantic-craft/duetsub) and help more bilingual viewers discover it.
 
@@ -47,25 +47,24 @@ The dedicated **Language** button opens a menu where you can:
 
 The menu is generated from the current title instead of a static all-language catalog. If DuetSub cannot verify ownership or timing, it fails closed and leaves the native subtitles intact.
 
-## Chrome Web Store vs. Antigravity and GitHub companion
+## Chrome Web Store vs. Antigravity companion features
 
-DuetSub ships one browser extension runtime across two installation channels, plus optional local desktop companions in this repository.
+Install DuetSub from the Chrome Web Store for standalone in-player bilingual subtitles, then optionally pair that same Store install with the open-source companion apps in this repository.
 
-| Capability | Chrome Web Store (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) | Store or GitHub extension + GitHub companion (`antigravity-plugin/` + `macos-overlay/`) | GitHub unpacked release (`nopbidmmkeonplhniidecfeibhnanmig`) |
-| --- | --- | --- | --- |
-| Official dual-subtitle pairing on Netflix, Prime Video, Max, Disney+, and YouTube | Included out of the box | Included | Included |
-| Site-tailored in-player controls (`[=] ▾` split button and right-edge floating dock) | Included out of the box | Included | Included |
-| Optional user-configured AI fallback and bottom-line retranslation | Included out of the box | Included | Included |
-| Native browser Picture-in-Picture toggle (video only by browser default) | Included out of the box | Included | Included |
-| Antigravity live bilingual side pane (large active line, click-to-seek, `-5s`, play/pause, tab pin) | Activate by installing `antigravity-plugin/` | Included | Activate by installing `antigravity-plugin/` |
-| Watch-While-Coding DRM PiP auto-docking into Antigravity side pane + 400 ms IDE focus return | Activate by installing `antigravity-plugin/` + `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by installing `antigravity-plugin/` + `DuetSubOverlay.app` (macOS) |
-| Transparent click-through bilingual captions inside Chrome PiP + outside-frame hover control strip | Activate by building `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by building `DuetSubOverlay.app` (macOS) |
-| Standalone macOS desktop subtitle bar (`⌃⌥D` hide/show, `⌃⌥L` click-through lock) | Activate by building `DuetSubOverlay.app` (macOS) | Included (macOS) | Activate by building `DuetSubOverlay.app` (macOS) |
-| Immediate release updates without waiting for Chrome Web Store review queue | Waits for Store review | Uses whichever extension channel you installed | Immediate via `duetsub-0.4.1-chrome.zip` |
+| Capability | Chrome Web Store (standalone in browser) | With Antigravity + GitHub companion (`antigravity-plugin/` + `macos-overlay/`) |
+| --- | --- | --- |
+| Official dual-subtitle pairing on Netflix, Prime Video, Max, Disney+, and YouTube | Included out of the box | Included |
+| Site-tailored in-player controls (`[=] ▾` split button and right-edge floating dock) | Included out of the box | Included |
+| Optional user-configured AI fallback and bottom-line retranslation | Included out of the box | Included |
+| Native browser Picture-in-Picture toggle (video only by browser default) | Included out of the box | Included |
+| Antigravity live bilingual side pane (large active line, click-to-seek, `-5s`, play/pause, tab pin) | Not active until companion is installed | Unlocked via `npm run plugin:install` |
+| Watch-While-Coding DRM PiP auto-docking into Antigravity side pane + 400 ms IDE focus return | Not active until companion is installed | Unlocked on macOS via `antigravity-plugin/` + `DuetSubOverlay.app` |
+| Transparent click-through bilingual captions inside Chrome PiP + outside-frame hover control strip | Not active until companion is installed | Unlocked on macOS via `DuetSubOverlay.app` |
+| Standalone macOS desktop subtitle bar (`⌃⌥D` hide/show, `⌃⌥L` click-through lock) | Not active until companion is installed | Unlocked on macOS via `DuetSubOverlay.app` |
 
-### Activate Antigravity and macOS companion features (keep your Store install)
+### Unlock Antigravity and macOS companion features
 
-The local Companion Hub (`127.0.0.1:47821`) authenticates both the Chrome Web Store ID (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) and the GitHub unpacked ID (`nopbidmmkeonplhniidecfeibhnanmig`), while companion panes authenticate with a local `0600` session token. If you already installed DuetSub from the Chrome Web Store, keep it installed and run:
+Keep your Chrome Web Store extension installed. Clone this repository and install the local companion components:
 
 ```bash
 git clone https://github.com/semantic-craft/duetsub.git
@@ -76,7 +75,7 @@ npm run plugin:install
 npm run overlay:build-app
 ```
 
-Once installed, opening the DuetSub pane in Antigravity or entering Picture-in-Picture automatically launches `DuetSubOverlay.app --hidden` on demand. When no local companion is running, the extension operates standalone inside the browser player.
+The local Companion Hub (`127.0.0.1:47821`) authenticates your Store extension automatically and launches `DuetSubOverlay.app --hidden` on demand whenever you open the side pane or enter Picture-in-Picture. When no local companion is running, the extension operates standalone inside the browser player.
 
 ## Optional AI translation
 
@@ -85,23 +84,6 @@ Two verified official tracks do not contact a translation service by default. Du
 When the standard English and Traditional Chinese fallback needs translation, DuetSub sends only the required subtitle text to the endpoint you configure and authorize. Qwen uses the Responses API with a Workspace ID supplied by the user. New Qwen configurations default to `qwen3.7-plus`, while existing saved model choices are preserved. Optional Qwen web search is off by default. API keys, preferences, and the local translation cache stay in `chrome.storage.local`.
 
 The settings interface is available in English, Simplified Chinese, and Traditional Chinese.
-
-## Install unpacked release from GitHub (optional early-access channel)
-
-Use the standalone GitHub archive when you want a new release immediately before Chrome Web Store review completes, or when developing locally:
-
-1. Download `duetsub-0.4.1-chrome.zip` from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest).
-2. Unzip the archive to a permanent folder.
-3. Open `chrome://extensions`, enable **Developer mode**, and select **Load unpacked**.
-4. Select the unzipped folder.
-
-The standalone GitHub build carries the stable extension ID:
-
-```text
-nopbidmmkeonplhniidecfeibhnanmig
-```
-
-The Chrome Web Store package (`gacjhmmjoinbahljhhnbimhdmpafhdkg`) is built separately without `manifest.key`, because the Store assigns and preserves its own item identity. Both IDs are accepted by the local Companion Hub.
 
 ## Verification
 
@@ -135,14 +117,14 @@ cd macos-overlay && swift test && cd ..
 npm run overlay:build-app
 ```
 
-Create and verify the standalone and Chrome Web Store archives:
+Create and verify the local dev and Chrome Web Store archives:
 
 ```bash
 npm run release:build
 npm run store:build
 ```
 
-Both archives are written under `.output/`. Pushing a `v*` tag triggers the GitHub Actions release workflow and attaches the verified standalone archive to the GitHub Release.
+Both archives (`duetsub-0.4.1-chrome.zip` for local development and `duetsub-0.4.1-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
 ## Repository boundaries
 

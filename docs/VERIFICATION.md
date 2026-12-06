@@ -43,9 +43,11 @@ The command output for the release commit is the authoritative count; this docum
   runs verified official bilingual synchronization, in-player split/edge controls,
   and native DRM Picture-in-Picture docking across Netflix, YouTube, Disney+, and
   Max.
-- **READY — Chrome Web Store update:** `.output/duetsub-0.4.1-chrome-web-store.zip`
-  and trilingual `0.4.1` Store listing and update notes in `store-assets/listing.md`
-  are prepared for upload to item `gacjhmmjoinbahljhhnbimhdmpafhdkg`.
+- **STAGED — Chrome Web Store draft (`0.4.1`):** `.output/duetsub-0.4.1-chrome-web-store.zip`
+  was uploaded to item `gacjhmmjoinbahljhhnbimhdmpafhdkg` (`Draft Version 0.4.1`
+  alongside published `0.3.0`), and English, Simplified Chinese, and Traditional
+  Chinese `0.4.1` Store descriptions and update notes were saved and read-back
+  verified in the Developer Dashboard with `Submit for review` enabled.
 
 ## `v0.3.0` release candidate
 
