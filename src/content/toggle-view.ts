@@ -25,6 +25,7 @@ export interface ToggleView {
     language: UiLanguage,
     catalog: readonly OfficialLanguageOption[],
     preference: LanguagePairPreference,
+    controlsVisible?: boolean,
   ): void;
   reanchor(
     anchor: HTMLElement,
@@ -143,11 +144,14 @@ export function createToggleView(
   languageButton.className = 'language-menu-trigger';
   languageButton.type = 'button';
   languageButton.title = '字幕選項';
-  languageButton.textContent = '選項';
   languageButton.setAttribute('aria-label', '打開 DuetSub 字幕選項');
   languageButton.setAttribute('aria-haspopup', 'menu');
   languageButton.setAttribute('aria-controls', popover.id);
   languageButton.setAttribute('aria-expanded', 'false');
+  const chevron = document.createElement('span');
+  chevron.className = 'chevron';
+  chevron.setAttribute('aria-hidden', 'true');
+  languageButton.append(chevron);
 
   const status = document.createElement('div');
   status.className = 'status';
@@ -188,10 +192,17 @@ export function createToggleView(
   const layoutPopover = () => {
     const triggerRect = host.getBoundingClientRect();
     const popoverRect = popover.getBoundingClientRect();
+    const isFloatingDock = host.dataset.fallbackAnchor !== undefined;
+    const triggerLeft =
+      typeof triggerRect.left === 'number'
+        ? triggerRect.left
+        : triggerRect.right - triggerRect.width;
     const position = positionPopoverPortal({
       triggerTop: triggerRect.top,
       triggerBottom: triggerRect.bottom,
-      triggerRight: triggerRect.right,
+      triggerRight: isFloatingDock
+        ? Math.max(8, triggerLeft - 8)
+        : triggerRect.right,
       popoverWidth: popoverRect.width,
       popoverHeight: popoverRect.height,
       viewportWidth: window.innerWidth,
@@ -203,14 +214,25 @@ export function createToggleView(
     popover.style.left = `${position.left}px`;
     popover.style.top = `${position.top}px`;
   };
+  const ensurePopoverMounted = () => {
+    const portalRoot =
+      (document.fullscreenElement as HTMLElement | null) ??
+      document.documentElement;
+    if (portalRoot !== null && popoverHost.parentElement !== portalRoot) {
+      portalRoot.append(popoverHost);
+    }
+  };
   const showPopover = () => {
+    ensurePopoverMounted();
     callbacks.onOpenLanguagePair();
     popover.hidden = false;
+    host.dataset.popoverOpen = '';
     layoutPopover();
     languageButton.setAttribute('aria-expanded', 'true');
   };
   const hidePopover = () => {
     popover.hidden = true;
+    delete host.dataset.popoverOpen;
     languageButton.setAttribute('aria-expanded', 'false');
   };
   const cancelLongPress = () => {
@@ -251,10 +273,22 @@ export function createToggleView(
     if (preference !== undefined) callbacks.onSelectLanguagePair(preference);
   };
 
-  button.addEventListener('pointerdown', onPointerDown);
-  button.addEventListener('pointerup', cancelLongPress);
+  const stopNativeControlEvent = (event: Event) => {
+    event.stopPropagation();
+  };
+  button.addEventListener('pointerdown', (event) => {
+    stopNativeControlEvent(event);
+    onPointerDown(event);
+  });
+  button.addEventListener('pointerup', (event) => {
+    stopNativeControlEvent(event);
+    cancelLongPress();
+  });
   button.addEventListener('pointercancel', cancelLongPress);
-  button.addEventListener('click', () => {
+  button.addEventListener('mousedown', stopNativeControlEvent);
+  button.addEventListener('mouseup', stopNativeControlEvent);
+  button.addEventListener('click', (event) => {
+    stopNativeControlEvent(event);
     if (suppressClick) {
       suppressClick = false;
       return;
@@ -263,11 +297,9 @@ export function createToggleView(
   });
   button.addEventListener('contextmenu', (event) => {
     event.preventDefault();
+    stopNativeControlEvent(event);
     showPopover();
   });
-  const stopNativeControlEvent = (event: Event) => {
-    event.stopPropagation();
-  };
   languageButton.addEventListener('pointerdown', stopNativeControlEvent);
   languageButton.addEventListener('pointerup', stopNativeControlEvent);
   languageButton.addEventListener('mousedown', stopNativeControlEvent);
@@ -310,13 +342,24 @@ export function createToggleView(
   window.addEventListener('resize', onWindowResize);
 
   return {
-    render(enabled, statusText, language, nextCatalog, preference) {
+    render(
+      enabled,
+      statusText,
+      language,
+      nextCatalog,
+      preference,
+      controlsVisible = true,
+    ) {
+      if (controlsVisible) {
+        host.dataset.controlsVisible = '';
+      } else {
+        delete host.dataset.controlsVisible;
+      }
       const pipActive = Boolean(document.pictureInPictureElement);
       if (language !== renderedLanguage) {
         renderedLanguage = language;
         button.setAttribute('aria-label', translate(language, 'toggle.aria'));
         languageButton.title = translate(language, 'toggle.languageTitle');
-        languageButton.textContent = translate(language, 'toggle.language');
         languageButton.setAttribute(
           'aria-label',
           translate(language, 'toggle.languageAria'),
@@ -502,10 +545,24 @@ function synchronizeDisabledOptions(
 const TOGGLE_CSS = `
   :host([data-duetsub-toggle]) {
     position: relative;
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    margin: 0;
+    align-self: center;
+    margin: 0 2px;
+    padding: 0;
+    border-radius: 999px;
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
+    transition: background-color 140ms ease, opacity 200ms cubic-bezier(0.22, 1, 0.36, 1), transform 200ms cubic-bezier(0.22, 1, 0.36, 1), border-color 160ms ease;
+  }
+
+  :host([data-duetsub-toggle]:not([data-fallback-anchor])) {
+    height: 36px;
+    flex-shrink: 0;
+  }
+
+  :host([data-duetsub-toggle]:not([data-fallback-anchor]):hover),
+  :host([data-duetsub-toggle]:not([data-fallback-anchor])[data-popover-open]) {
+    background: rgb(255 255 255 / 14%);
   }
 
   :host([data-duetsub-popover]) {
@@ -518,14 +575,44 @@ const TOGGLE_CSS = `
     font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   }
 
-  :host([data-fallback-anchor]) {
+  :host([data-duetsub-toggle][data-fallback-anchor]) {
     position: absolute;
-    right: 1.5%;
-    bottom: 2.5%;
+    top: 42%;
+    right: 0;
+    z-index: 2147483646;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    width: 34px;
+    margin: 0;
+    padding: 3px 0 3px 2px;
+    border: 1px solid rgb(255 255 255 / 16%);
+    border-right: 0;
+    border-radius: 12px 0 0 12px;
+    background: rgb(14 17 24 / 76%);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    box-shadow: 0 6px 22px rgb(0 0 0 / 38%), inset 0 1px 0 rgb(255 255 255 / 10%);
+    opacity: 0.24;
+    transform: translateY(-50%) translateX(5px);
   }
 
-  :host([data-fallback-anchor][data-site="disneyplus"]) {
-    right: calc(1.5% + 10rem);
+  :host([data-duetsub-toggle][data-fallback-anchor][data-site="disneyplus"]) {
+    position: fixed;
+  }
+
+  :host([data-duetsub-toggle][data-fallback-anchor][data-controls-visible]) {
+    opacity: 0.9;
+    transform: translateY(-50%) translateX(0);
+  }
+
+  :host([data-duetsub-toggle][data-fallback-anchor]:hover),
+  :host([data-duetsub-toggle][data-fallback-anchor]:focus-within),
+  :host([data-duetsub-toggle][data-fallback-anchor][data-popover-open]) {
+    border-color: rgb(255 194 75 / 50%);
+    background: rgb(18 22 30 / 94%);
+    opacity: 1;
+    transform: translateY(-50%) translateX(0);
   }
 
   :host([data-duetsub-toggle][data-site="max"]:not([data-fallback-anchor])) {
@@ -534,81 +621,107 @@ const TOGGLE_CSS = `
     margin-top: 4px;
   }
 
-  :host([data-duetsub-toggle][data-site="netflix"]:not([data-fallback-anchor])) {
-    order: -1;
-  }
-
-  :host([data-duetsub-toggle][data-site="netflix"]:not([data-fallback-anchor])) .icon {
-    transform: translateY(-9px) scale(1.3);
-  }
-
   button {
     font: inherit;
   }
 
   .toggle {
-    display: grid;
-    width: 48px;
-    height: 48px;
+    display: inline-grid;
+    width: 32px;
+    height: 36px;
     place-content: center;
     padding: 0;
     border: 0;
-    border-radius: 0;
+    border-radius: 999px 0 0 999px;
     background: transparent;
     cursor: pointer;
   }
 
   .language-menu-trigger {
-    align-self: center;
-    min-width: 42px;
-    height: 32px;
-    padding: 0 8px;
-    border: 1px solid rgb(255 255 255 / 34%);
-    border-radius: 6px;
-    background: rgb(10 12 16 / 58%);
-    color: #f6f8fb;
+    display: inline-grid;
+    width: 20px;
+    height: 36px;
+    place-content: center;
+    padding: 0 3px 0 0;
+    border: 0;
+    border-radius: 0 999px 999px 0;
+    background: transparent;
+    color: rgb(246 248 251 / 78%);
     cursor: pointer;
-    font-size: 12px;
-    font-weight: 650;
-    line-height: 30px;
+  }
+
+  :host([data-duetsub-toggle][data-fallback-anchor]) .toggle {
+    width: 32px;
+    height: 30px;
+    border-radius: 10px 0 0 0;
+  }
+
+  :host([data-duetsub-toggle][data-fallback-anchor]) .language-menu-trigger {
+    width: 32px;
+    height: 22px;
+    padding: 0;
+    border-top: 1px solid rgb(255 255 255 / 10%);
+    border-radius: 0 0 0 10px;
+  }
+
+  .chevron {
+    display: block;
+    width: 6px;
+    height: 6px;
+    border-right: 1.8px solid currentcolor;
+    border-bottom: 1.8px solid currentcolor;
+    transform: translateY(-1px) rotate(45deg);
+    transition: transform 140ms ease, color 140ms ease;
   }
 
   .language-menu-trigger:hover,
   .language-menu-trigger:focus-visible,
   .language-menu-trigger[aria-expanded="true"] {
-    border-color: rgb(255 194 75 / 78%);
-    background: rgb(24 28 36 / 92%);
     color: #ffc24b;
+  }
+
+  .language-menu-trigger[aria-expanded="true"] .chevron {
+    transform: translateY(2px) rotate(-135deg);
   }
 
   .icon {
     box-sizing: border-box;
     display: grid;
-    width: 24px;
-    height: 24px;
+    width: 21px;
+    height: 19px;
     place-content: center;
-    gap: 3px;
-    border: 2px solid #f6f8fb;
-    border-radius: 5px;
+    gap: 2.5px;
+    border: 1.8px solid #f6f8fb;
+    border-radius: 4px;
     background: transparent;
+    transition: border-color 140ms ease;
+  }
+
+  .toggle:hover .icon,
+  .toggle:focus-visible .icon {
+    border-color: #ffffff;
   }
 
   .bar {
     display: block;
-    height: 3px;
+    height: 2.3px;
     border-radius: 999px;
   }
 
   .bar.english {
-    width: 14px;
+    width: 11px;
     background: #f6f8fb;
   }
 
   .bar.chinese {
-    width: 12px;
+    width: 9px;
     justify-self: center;
     background: #f6f8fb;
     opacity: 0.72;
+  }
+
+  .toggle.enabled .icon {
+    border-color: rgb(255 255 255 / 95%);
   }
 
   .toggle.enabled .bar.chinese {

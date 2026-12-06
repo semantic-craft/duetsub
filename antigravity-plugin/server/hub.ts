@@ -24,11 +24,19 @@ import {
   type CommandAckMessage,
   type CompanionCommandMessage,
   type CompanionWireMessage,
+  type OverlayControlMessage,
+  type PaneLayoutMessage,
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
   type TabClosedMessage,
 } from '../../src/companion/protocol';
-import { createMacBrowserFocuser, type BrowserFocuser } from './browser-focus';
+import {
+  createMacBrowserFocuser,
+  createMacHostFocuser,
+  resolveMacPeerInfo,
+  type BrowserFocuser,
+  type HostFocuser,
+} from './browser-focus';
 import {
   COMPANION_SESSION_FILE_VERSION,
   removeCompanionSessionFileIfOwned,
@@ -46,6 +54,8 @@ const DEFAULT_MAX_MISSED_PONGS = 2;
 const DEFAULT_MAX_PAYLOAD_BYTES = 4 * 1024 * 1024;
 const DEFAULT_MAX_PENDING_COMMANDS_PER_PANE = 32;
 const DEFAULT_MAX_PANE_BUFFERED_BYTES = 1024 * 1024;
+const PIP_RETURN_WINDOW_MS = 15_000;
+const DEFAULT_PIP_RETURN_DELAY_MS = 400;
 const FORBIDDEN_RESPONSE =
   'HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n';
 
@@ -73,6 +83,9 @@ export interface CompanionHubOptions {
   readonly maxPendingCommandsPerPane?: number;
   readonly maxPaneBufferedBytes?: number;
   readonly focusBrowserApp?: BrowserFocuser;
+  readonly focusHostApp?: HostFocuser;
+  readonly pipReturnDelayMs?: number;
+  readonly resolvePeerPid?: (peerPort: number, hubPort: number) => Promise<number | null>;
   readonly now?: () => number;
 }
 
@@ -97,6 +110,7 @@ interface ExtensionConnection extends Connection {
   readonly role: 'extension';
   readonly routedTabs: Map<number, number>;
   readonly peerPort?: number;
+  browserPid?: number;
 }
 
 interface PaneConnection extends Connection {
@@ -114,10 +128,16 @@ interface TabOwner {
 interface PendingCommand {
   readonly cmdId: string;
   readonly action: CompanionCommandMessage['action'];
+  readonly routedTabId: number;
   readonly pane: PaneConnection;
   readonly extension: ExtensionConnection;
   readonly timer: ReturnType<typeof setTimeout>;
   phase: 'awaiting-ack' | 'focusing';
+}
+
+interface PendingPipReturn {
+  readonly tabId: number;
+  readonly expiresAtMs: number;
 }
 
 export class CompanionHub {
@@ -134,6 +154,9 @@ export class CompanionHub {
   private readonly maxPendingCommandsPerPane: number;
   private readonly maxPaneBufferedBytes: number;
   private readonly focusBrowserApp: BrowserFocuser;
+  private readonly focusHostApp: HostFocuser;
+  private readonly pipReturnDelayMs: number;
+  private readonly resolvePeerPid: (peerPort: number, hubPort: number) => Promise<number | null>;
   private readonly now: () => number;
 
   private readonly httpServer: HttpServer;
@@ -152,6 +175,11 @@ export class CompanionHub {
 
   private nextRoutedTabId = Number.MAX_SAFE_INTEGER;
   private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
+  private lastPaneLayout: PaneLayoutMessage | null = null;
+  private lastPaneLayoutOwner: PaneConnection | null = null;
+  private lastOverlayControl: OverlayControlMessage | null = null;
+  private pendingPipReturn: PendingPipReturn | null = null;
+  private pipReturnTimer: ReturnType<typeof setTimeout> | null = null;
   private boundPort: number | null = null;
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private started = false;
@@ -182,6 +210,18 @@ export class CompanionHub {
       options.maxPaneBufferedBytes ?? DEFAULT_MAX_PANE_BUFFERED_BYTES;
     this.focusBrowserApp =
       options.focusBrowserApp ?? createMacBrowserFocuser({ env });
+    this.focusHostApp =
+      options.focusHostApp ?? createMacHostFocuser({ env });
+    this.pipReturnDelayMs = Math.max(
+      0,
+      options.pipReturnDelayMs ?? (env.VITEST ? 0 : DEFAULT_PIP_RETURN_DELAY_MS),
+    );
+    this.resolvePeerPid =
+      options.resolvePeerPid ??
+      (process.platform === 'darwin' && !env.VITEST
+        ? (peerPort, hubPort) =>
+            resolveMacPeerInfo(peerPort, hubPort).then((info) => info?.appPid ?? null)
+        : async () => null);
     this.now = options.now ?? (() => Date.now());
 
     this.httpServer = createServer((_req, res) => {
@@ -261,6 +301,14 @@ export class CompanionHub {
     this.connections.clear();
     this.tabOwners.clear();
     this.arbitratorState = INITIAL_ARBITRATOR_STATE;
+    this.lastPaneLayout = null;
+    this.lastPaneLayoutOwner = null;
+    this.lastOverlayControl = null;
+    this.pendingPipReturn = null;
+    if (this.pipReturnTimer !== null) {
+      clearTimeout(this.pipReturnTimer);
+      this.pipReturnTimer = null;
+    }
 
     for (const ws of this.wss.clients) {
       ws.terminate();
@@ -407,6 +455,34 @@ export class CompanionHub {
         version: COMPANION_PROTOCOL_VERSION,
         type: 'request-sync',
       });
+      if (peerPort !== undefined && this.boundPort !== null) {
+        const hubPort = this.boundPort;
+        void Promise.resolve()
+          .then(() => this.resolvePeerPid(peerPort, hubPort))
+          .then((pid) => {
+            if (
+              pid === null ||
+              !Number.isSafeInteger(pid) ||
+              pid <= 0 ||
+              !this.connections.has(connection.socket)
+            ) {
+              return;
+            }
+            connection.browserPid = pid;
+            const activeTabId = this.arbitratorState.activeTabId;
+            if (
+              activeTabId !== null &&
+              this.tabOwners.get(activeTabId)?.extension === connection
+            ) {
+              this.broadcastToPanes({
+                version: COMPANION_PROTOCOL_VERSION,
+                type: 'overlay-control',
+                browserPid: pid,
+              });
+            }
+          })
+          .catch(() => undefined);
+      }
       return;
     }
 
@@ -418,6 +494,13 @@ export class CompanionHub {
         this.sendJson(ws, activeTab.lastTick);
       }
     }
+    if (this.lastPaneLayout !== null) {
+      this.sendJson(ws, this.lastPaneLayout);
+    }
+    const overlayReplay = this.buildOverlayControlReplay();
+    if (overlayReplay !== null) {
+      this.sendJson(ws, overlayReplay);
+    }
   }
 
   private handleClose(connection: ClientConnection): void {
@@ -428,6 +511,17 @@ export class CompanionHub {
       for (const cmdId of connection.pendingIds) {
         const pending = this.pendingCommands.get(cmdId);
         if (pending !== undefined) this.releasePending(pending);
+      }
+      if (this.lastPaneLayoutOwner === connection) {
+        this.lastPaneLayoutOwner = null;
+        if (this.lastPaneLayout?.dockSlotVisible) {
+          const clearedLayout: PaneLayoutMessage = {
+            ...this.lastPaneLayout,
+            dockSlotVisible: false,
+          };
+          this.lastPaneLayout = clearedLayout;
+          this.broadcastToPanes(clearedLayout);
+        }
       }
     }
   }
@@ -452,6 +546,9 @@ export class CompanionHub {
     if (extension.routedTabs.size === 0) return;
     const previousActiveTabId = this.arbitratorState.activeTabId;
     for (const routedTabId of extension.routedTabs.values()) {
+      if (this.pendingPipReturn?.tabId === routedTabId) {
+        this.pendingPipReturn = null;
+      }
       this.tabOwners.delete(routedTabId);
       const result = reduceArbitrator(this.arbitratorState, {
         type: 'tab-closed',
@@ -493,8 +590,18 @@ export class CompanionHub {
           this.handleExtensionCommandAck(connection, message);
           return;
       }
-    } else if (message.type === 'companion-command') {
-      this.handlePaneCommand(connection, message);
+    } else {
+      switch (message.type) {
+        case 'companion-command':
+          this.handlePaneCommand(connection, message);
+          return;
+        case 'pane-layout':
+          this.handlePaneLayout(connection, message);
+          return;
+        case 'overlay-control':
+          this.handleOverlayControl(connection, message);
+          return;
+      }
     }
   }
 
@@ -550,11 +657,52 @@ export class CompanionHub {
     }
 
     if (routed.type === 'tab-closed') {
+      if (this.pendingPipReturn?.tabId === routedTabId) {
+        this.pendingPipReturn = null;
+      }
       extension.routedTabs.delete(rawTabId);
       this.tabOwners.delete(routedTabId);
     }
     this.arbitratorState = result.state;
     this.broadcastArbitratorUpdate(result, routed);
+
+    if (routed.type === 'playback-tick' && this.pendingPipReturn !== null) {
+      const nowMs = this.now();
+      if (nowMs >= this.pendingPipReturn.expiresAtMs) {
+        this.pendingPipReturn = null;
+      } else if (
+        routed.tabId === this.pendingPipReturn.tabId &&
+        routed.pip?.active === true
+      ) {
+        this.pendingPipReturn = null;
+        this.scheduleHostReturn();
+      }
+    }
+  }
+
+  private scheduleHostReturn(): void {
+    if (this.pipReturnTimer !== null) {
+      clearTimeout(this.pipReturnTimer);
+      this.pipReturnTimer = null;
+    }
+    const trigger = (): void => {
+      void Promise.resolve()
+        .then(() => this.focusHostApp())
+        .catch(() => undefined);
+    };
+    if (this.pipReturnDelayMs <= 0) {
+      trigger();
+      return;
+    }
+    // Wait for Chrome to finish creating and activating its native PiP window before reclaiming focus.
+    const timer = setTimeout(() => {
+      if (this.pipReturnTimer === timer) {
+        this.pipReturnTimer = null;
+      }
+      trigger();
+    }, this.pipReturnDelayMs);
+    timer.unref?.();
+    this.pipReturnTimer = timer;
   }
 
   private handlePaneCommand(
@@ -642,6 +790,7 @@ export class CompanionHub {
     this.pendingCommands.set(command.cmdId, {
       cmdId: command.cmdId,
       action: command.action,
+      routedTabId: targetTabId,
       pane,
       extension,
       timer,
@@ -686,7 +835,10 @@ export class CompanionHub {
       return;
     }
 
-    if (pending.action === 'focus-tab' && ack.ok) {
+    if (
+      (pending.action === 'focus-tab' || pending.action === 'prompt-pip') &&
+      ack.ok
+    ) {
       pending.phase = 'focusing';
       void Promise.resolve()
         .then(() => this.focusBrowserApp({
@@ -704,6 +856,12 @@ export class CompanionHub {
         }))
         .then((focusAck) => {
           if (this.pendingCommands.get(ack.cmdId) !== pending) return;
+          if (pending.action === 'prompt-pip' && focusAck.ok) {
+            this.pendingPipReturn = {
+              tabId: pending.routedTabId,
+              expiresAtMs: this.now() + PIP_RETURN_WINDOW_MS,
+            };
+          }
           this.releasePending(pending);
           this.sendJson(pending.pane.socket, focusAck);
         });
@@ -733,6 +891,73 @@ export class CompanionHub {
     }
   }
 
+  private handlePaneLayout(
+    sender: PaneConnection,
+    message: PaneLayoutMessage,
+  ): void {
+    this.lastPaneLayout = message;
+    this.lastPaneLayoutOwner = sender;
+    this.broadcastToPanes(message, sender.socket);
+  }
+
+  private handleOverlayControl(
+    sender: PaneConnection,
+    message: OverlayControlMessage,
+  ): void {
+    if (
+      message.dockStatus !== undefined ||
+      message.overlayVisible !== undefined ||
+      message.dockEnabled !== undefined
+    ) {
+      this.lastOverlayControl = {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'overlay-control',
+        ...(this.lastOverlayControl?.dockStatus === undefined
+          ? {}
+          : { dockStatus: this.lastOverlayControl.dockStatus }),
+        ...(this.lastOverlayControl?.overlayVisible === undefined
+          ? {}
+          : { overlayVisible: this.lastOverlayControl.overlayVisible }),
+        ...(this.lastOverlayControl?.dockEnabled === undefined
+          ? {}
+          : { dockEnabled: this.lastOverlayControl.dockEnabled }),
+        ...(message.dockStatus === undefined ? {} : { dockStatus: message.dockStatus }),
+        ...(message.overlayVisible === undefined
+          ? {}
+          : { overlayVisible: message.overlayVisible }),
+        ...(message.dockEnabled === undefined ? {} : { dockEnabled: message.dockEnabled }),
+      };
+    }
+    this.broadcastToPanes(message, sender.socket);
+  }
+
+  private getActiveBrowserPid(): number | undefined {
+    const activeTabId = this.arbitratorState.activeTabId;
+    if (activeTabId === null) return undefined;
+    return this.tabOwners.get(activeTabId)?.extension.browserPid;
+  }
+
+  private buildOverlayControlReplay(): OverlayControlMessage | null {
+    const activeBrowserPid = this.getActiveBrowserPid();
+    if (this.lastOverlayControl === null && activeBrowserPid === undefined) {
+      return null;
+    }
+    return {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      ...(this.lastOverlayControl?.dockStatus === undefined
+        ? {}
+        : { dockStatus: this.lastOverlayControl.dockStatus }),
+      ...(this.lastOverlayControl?.overlayVisible === undefined
+        ? {}
+        : { overlayVisible: this.lastOverlayControl.overlayVisible }),
+      ...(this.lastOverlayControl?.dockEnabled === undefined
+        ? {}
+        : { dockEnabled: this.lastOverlayControl.dockEnabled }),
+      ...(activeBrowserPid === undefined ? {} : { browserPid: activeBrowserPid }),
+    };
+  }
+
   private broadcastActiveTabState(): void {
     const activeTab = getActiveTab(this.arbitratorState);
     if (activeTab === null) return;
@@ -740,12 +965,23 @@ export class CompanionHub {
     if (activeTab.lastTick !== undefined) {
       this.broadcastToPanes(activeTab.lastTick);
     }
+    const browserPid = this.getActiveBrowserPid();
+    if (browserPid !== undefined) {
+      this.broadcastToPanes({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'overlay-control',
+        browserPid,
+      });
+    }
   }
 
-  private broadcastToPanes(message: CompanionWireMessage): void {
+  private broadcastToPanes(
+    message: CompanionWireMessage,
+    excludeSocket?: WebSocket,
+  ): void {
     let serialized: string | undefined;
     for (const connection of this.connections.values()) {
-      if (connection.role === 'pane') {
+      if (connection.role === 'pane' && connection.socket !== excludeSocket) {
         serialized ??= JSON.stringify(message);
         this.sendJson(connection.socket, message, serialized);
       }

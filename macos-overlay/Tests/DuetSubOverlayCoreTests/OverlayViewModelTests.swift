@@ -123,4 +123,49 @@ final class OverlayViewModelTests: XCTestCase {
         model.receive(.playbackTick(fixtureTick(time: 4000, generation: seek)), nowPerfMs: 200, nowEpochMs: 10000)
         XCTAssertEqual(model.diagnostics(at: 200).activeLine?.topText, "Second cue")
     }
+
+    func testPaneLayoutOverlayControlAndPipStateInDiagnostics() {
+        let model = OverlayViewModel()
+        model.setConnectionState(.waitingForTab)
+        let initial = model.diagnostics(at: 0)
+        XCTAssertTrue(initial.isVisible)
+        XCTAssertFalse(initial.pipActive)
+        XCTAssertTrue(initial.dockEnabled)
+        XCTAssertEqual(initial.dockStatus, .waitingForPip)
+        XCTAssertNil(initial.browserPid)
+
+        let layout = PaneLayout(dockSlotVisible: true, dockEnabled: true, paneWidth: 360, slotTopOffset: 44, slotInsetX: 12)
+        model.receive(.paneLayout(layout), nowPerfMs: 10, nowEpochMs: 10000)
+        XCTAssertEqual(model.paneLayout, layout)
+
+        model.receive(.overlayControl(OverlayControl(visible: false, dockEnabled: false, browserPid: 9001)),
+                      nowPerfMs: 20, nowEpochMs: 10000)
+        let afterControl = model.diagnostics(at: 20)
+        XCTAssertFalse(afterControl.isVisible)
+        XCTAssertFalse(afterControl.dockEnabled)
+        XCTAssertEqual(afterControl.browserPid, 9001)
+
+        model.receive(.overlayControl(OverlayControl(toggleVisible: true, dockEnabled: true)),
+                      nowPerfMs: 30, nowEpochMs: 10000)
+        XCTAssertTrue(model.isVisible)
+        XCTAssertTrue(model.dockEnabled)
+
+        model.receive(.sessionSnapshot(fixtureSnapshot), nowPerfMs: 40, nowEpochMs: 10000)
+        model.receive(.playbackTick(fixtureTick(time: 1500, pip: PipState(active: false))),
+                      nowPerfMs: 40, nowEpochMs: 10000)
+        XCTAssertFalse(model.diagnostics(at: 40).pipActive)
+
+        // Small clock delta (<= 40ms) must still update pipState
+        model.receive(.playbackTick(fixtureTick(time: 1510, pip: PipState(active: true, aspectRatio: 1.78))),
+                      nowPerfMs: 50, nowEpochMs: 10000)
+        XCTAssertTrue(model.diagnostics(at: 50).pipActive)
+        XCTAssertEqual(model.pipState?.aspectRatio, 1.78)
+
+        model.dockStatus = .docked
+        XCTAssertEqual(model.diagnostics(at: 50).dockStatus, .docked)
+
+        model.receive(.tabClosed(12), nowPerfMs: 60, nowEpochMs: 10000)
+        XCTAssertFalse(model.diagnostics(at: 60).pipActive)
+        XCTAssertNil(model.pipState)
+    }
 }

@@ -37,6 +37,64 @@ public struct SessionSnapshot: Codable, Equatable {
     public let lines: [PairedSubtitleLine]
 }
 
+public struct PipState: Codable, Equatable {
+    public let active: Bool
+    public let aspectRatio: Double?
+
+    public init(active: Bool, aspectRatio: Double? = nil) {
+        self.active = active
+        self.aspectRatio = aspectRatio
+    }
+}
+
+public enum DockStatus: String, Codable, Equatable {
+    case disabled
+    case unavailable
+    case waitingForPip = "waiting-for-pip"
+    case suspended
+    case docked
+    case undocked
+}
+
+public struct PaneLayout: Codable, Equatable {
+    public let dockSlotVisible: Bool
+    public let dockEnabled: Bool
+    public let paneWidth: Double
+    public let slotTopOffset: Double
+    public let slotInsetX: Double
+
+    public init(dockSlotVisible: Bool, dockEnabled: Bool, paneWidth: Double,
+                slotTopOffset: Double, slotInsetX: Double) {
+        self.dockSlotVisible = dockSlotVisible
+        self.dockEnabled = dockEnabled
+        self.paneWidth = paneWidth
+        self.slotTopOffset = slotTopOffset
+        self.slotInsetX = slotInsetX
+    }
+}
+
+public struct OverlayControl: Codable, Equatable {
+    public let visible: Bool?
+    public let toggleVisible: Bool?
+    public let dockEnabled: Bool?
+    public let redock: Bool?
+    public let browserPid: Int?
+    public let dockStatus: DockStatus?
+    public let overlayVisible: Bool?
+
+    public init(visible: Bool? = nil, toggleVisible: Bool? = nil, dockEnabled: Bool? = nil,
+                redock: Bool? = nil, browserPid: Int? = nil, dockStatus: DockStatus? = nil,
+                overlayVisible: Bool? = nil) {
+        self.visible = visible
+        self.toggleVisible = toggleVisible
+        self.dockEnabled = dockEnabled
+        self.redock = redock
+        self.browserPid = browserPid
+        self.dockStatus = dockStatus
+        self.overlayVisible = overlayVisible
+    }
+}
+
 public struct PlaybackTick: Codable, Equatable {
     public let tabId: Int
     public let generation: CompanionGeneration
@@ -44,6 +102,18 @@ public struct PlaybackTick: Codable, Equatable {
     public let paused: Bool
     public let playbackRate: Double
     public let sentAtEpochMs: Double
+    public let pip: PipState?
+
+    public init(tabId: Int, generation: CompanionGeneration, timeMs: Double, paused: Bool,
+                playbackRate: Double, sentAtEpochMs: Double, pip: PipState? = nil) {
+        self.tabId = tabId
+        self.generation = generation
+        self.timeMs = timeMs
+        self.paused = paused
+        self.playbackRate = playbackRate
+        self.sentAtEpochMs = sentAtEpochMs
+        self.pip = pip
+    }
 }
 
 public struct TabSummary: Codable, Equatable {
@@ -88,6 +158,8 @@ public enum CommandAction: Equatable {
     case seekTo(Double)
     case pinTab(Int?)
     case focusTab(Int?)
+    case exitPip
+    case promptPip
 }
 
 public struct CompanionCommand: Codable, Equatable {
@@ -108,6 +180,8 @@ public struct CompanionCommand: Codable, Equatable {
         case seekTo = "seek-to"
         case pinTab = "pin-tab"
         case focusTab = "focus-tab"
+        case exitPip = "exit-pip"
+        case promptPip = "prompt-pip"
     }
 
     public init(cmdId: String, targetTabId: Int?, expectedEpisodeKey: String?,
@@ -131,6 +205,8 @@ public struct CompanionCommand: Codable, Equatable {
         case .seekTo: action = .seekTo(try container.decode(Double.self, forKey: .timeMs))
         case .pinTab: action = .pinTab(try container.decode(Int?.self, forKey: .tabId))
         case .focusTab: action = .focusTab(try container.decodeIfPresent(Int.self, forKey: .tabId))
+        case .exitPip: action = .exitPip
+        case .promptPip: action = .promptPip
         }
     }
 
@@ -155,6 +231,10 @@ public struct CompanionCommand: Codable, Equatable {
         case .focusTab(let tabId):
             try container.encode(ActionName.focusTab, forKey: .action)
             try container.encodeIfPresent(tabId, forKey: .tabId)
+        case .exitPip:
+            try container.encode(ActionName.exitPip, forKey: .action)
+        case .promptPip:
+            try container.encode(ActionName.promptPip, forKey: .action)
         }
     }
 }
@@ -166,6 +246,8 @@ public enum CompanionMessage: Codable, Equatable {
     case tabClosed(Int)
     case companionCommand(CompanionCommand)
     case commandAck(CommandAck)
+    case paneLayout(PaneLayout)
+    case overlayControl(OverlayControl)
     case requestSync
     case ping(Double)
     case pong(Double)
@@ -181,6 +263,8 @@ public enum CompanionMessage: Codable, Equatable {
         case tabClosed = "tab-closed"
         case companionCommand = "companion-command"
         case commandAck = "command-ack"
+        case paneLayout = "pane-layout"
+        case overlayControl = "overlay-control"
         case requestSync = "request-sync"
         case ping, pong
     }
@@ -198,6 +282,8 @@ public enum CompanionMessage: Codable, Equatable {
         case .tabClosed: self = .tabClosed(try container.decode(Int.self, forKey: .tabId))
         case .companionCommand: self = .companionCommand(try CompanionCommand(from: decoder))
         case .commandAck: self = .commandAck(try CommandAck(from: decoder))
+        case .paneLayout: self = .paneLayout(try PaneLayout(from: decoder))
+        case .overlayControl: self = .overlayControl(try OverlayControl(from: decoder))
         case .requestSync: self = .requestSync
         case .ping: self = .ping(try container.decode(Double.self, forKey: .sentAtEpochMs))
         case .pong: self = .pong(try container.decode(Double.self, forKey: .sentAtEpochMs))
@@ -226,6 +312,12 @@ public enum CompanionMessage: Codable, Equatable {
             try message.encode(to: encoder)
         case .commandAck(let message):
             type = .commandAck
+            try message.encode(to: encoder)
+        case .paneLayout(let message):
+            type = .paneLayout
+            try message.encode(to: encoder)
+        case .overlayControl(let message):
+            type = .overlayControl
             try message.encode(to: encoder)
         case .requestSync:
             type = .requestSync

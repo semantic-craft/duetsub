@@ -5,11 +5,17 @@ import {
   parseCompanionWireMessage,
   type CommandAckMessage,
   type CompanionGeneration,
+  type OverlayControlMessage,
+  type PaneLayoutMessage,
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
   type TabClosedMessage,
   type TabListMessage,
 } from '../../src/companion/protocol';
+import {
+  DuetSubPaneController,
+  computeVideoDockSlotHeight,
+} from '../ui/main';
 import {
   SCROLL_GUARD_PAUSE_MS,
   buildPaneWsUrl,
@@ -608,5 +614,455 @@ describe('CompanionPaneWsClient', () => {
     expect(sockets[1].closeCalls).toBe(1);
     await vi.advanceTimersByTimeAsync(5_000);
     expect(sockets).toHaveLength(2);
+  });
+
+  it('sends and receives pane-layout and overlay-control frames', () => {
+    const sockets: FakeWebSocket[] = [];
+    const layouts: PaneLayoutMessage[] = [];
+    const controls: OverlayControlMessage[] = [];
+
+    const client = new CompanionPaneWsClient({
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      onPaneLayout: (msg) => layouts.push(msg),
+      onOverlayControl: (msg) => controls.push(msg),
+    });
+
+    client.updateBootstrap(makeBootstrap());
+    expect(
+      client.sendPaneLayout({
+        dockSlotVisible: false,
+        dockEnabled: true,
+        paneWidth: 320,
+        slotTopOffset: 60,
+        slotInsetX: 8,
+      }),
+    ).toBe(false);
+
+    sockets[0].emitOpen();
+    expect(
+      client.sendPaneLayout({
+        dockSlotVisible: true,
+        dockEnabled: true,
+        paneWidth: 340,
+        slotTopOffset: 64,
+        slotInsetX: 8,
+      }),
+    ).toBe(true);
+    expect(
+      client.sendOverlayControl({ toggleVisible: true, dockEnabled: true }),
+    ).toBe(true);
+
+    expect(
+      sockets[0].sentFrames.map((frame) =>
+        parseCompanionWireMessage(JSON.parse(frame)),
+      ),
+    ).toEqual([
+      {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'pane-layout',
+        dockSlotVisible: true,
+        dockEnabled: true,
+        paneWidth: 340,
+        slotTopOffset: 64,
+        slotInsetX: 8,
+      },
+      {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'overlay-control',
+        toggleVisible: true,
+        dockEnabled: true,
+      },
+    ]);
+
+    const incomingLayout: PaneLayoutMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pane-layout',
+      dockSlotVisible: false,
+      dockEnabled: false,
+      paneWidth: 300,
+      slotTopOffset: 56,
+      slotInsetX: 8,
+    };
+    const incomingControl: OverlayControlMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'undocked',
+      overlayVisible: true,
+    };
+    sockets[0].emitJson(incomingLayout);
+    sockets[0].emitJson(incomingControl);
+    expect(layouts).toEqual([incomingLayout]);
+    expect(controls).toEqual([incomingControl]);
+
+    client.dispose();
+  });
+});
+
+describe('DuetSubPaneController watch mode UI', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).__DUETSUB_STANDALONE_BOOTSTRAP__;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('renders zero video/canvas/iframe elements, sizes/collapses dock slot, shows narrow/undocked banners, and dispatches watch controls', async () => {
+    class FakeClassList {
+      private readonly set = new Set<string>();
+      add(...tokens: string[]): void {
+        for (const t of tokens) this.set.add(t);
+      }
+      remove(...tokens: string[]): void {
+        for (const t of tokens) this.set.delete(t);
+      }
+      toggle(token: string, force?: boolean): boolean {
+        if (force === true) {
+          this.set.add(token);
+          return true;
+        }
+        if (force === false) {
+          this.set.delete(token);
+          return false;
+        }
+        if (this.set.has(token)) {
+          this.set.delete(token);
+          return false;
+        }
+        this.set.add(token);
+        return true;
+      }
+      replace(oldToken: string, newToken: string): void {
+        this.set.delete(oldToken);
+        this.set.add(newToken);
+      }
+      contains(token: string): boolean {
+        return this.set.has(token);
+      }
+    }
+
+    class FakeElement {
+      readonly tagName: string;
+      readonly dataset: Record<string, string> = {};
+      readonly style: Record<string, string> = {};
+      readonly attributes = new Map<string, string>();
+      readonly children: FakeElement[] = [];
+      readonly classList = new FakeClassList();
+      id = '';
+      className = '';
+      type = '';
+      title = '';
+      value = '';
+      selected = false;
+      disabled = false;
+      hidden = false;
+      tabIndex = 0;
+      textContent = '';
+      scrollTop = 0;
+      clientHeight = 400;
+      rectWidth = 340;
+      rectHeight = 60;
+      private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName.toLowerCase();
+      }
+
+      append(...nodes: Array<FakeElement | string>): void {
+        for (const node of nodes) {
+          if (typeof node === 'string') {
+            this.textContent += node;
+          } else if (node.tagName === '#fragment') {
+            this.children.push(...node.children);
+          } else {
+            this.children.push(node);
+          }
+        }
+      }
+
+      appendChild(node: FakeElement): FakeElement {
+        this.append(node);
+        return node;
+      }
+
+      replaceChildren(...nodes: Array<FakeElement | string>): void {
+        this.children.length = 0;
+        this.append(...nodes);
+      }
+
+      setAttribute(name: string, value: string): void {
+        this.attributes.set(name, value);
+      }
+
+      getAttribute(name: string): string | null {
+        return this.attributes.get(name) ?? null;
+      }
+
+      removeAttribute(name: string): void {
+        this.attributes.delete(name);
+      }
+
+      addEventListener(type: string, cb: (event: unknown) => void): void {
+        const list = this.listeners.get(type) ?? [];
+        list.push(cb);
+        this.listeners.set(type, list);
+      }
+
+      removeEventListener(type: string, cb: (event: unknown) => void): void {
+        const list = this.listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+
+      click(): void {
+        if (this.disabled) return;
+        for (const cb of this.listeners.get('click') ?? []) {
+          cb({ target: this, preventDefault() {}, stopPropagation() {} });
+        }
+      }
+
+      scrollTo({ top }: { top: number }): void {
+        this.scrollTop = top;
+      }
+
+      getBoundingClientRect() {
+        return {
+          top: 0,
+          left: 0,
+          bottom: this.rectHeight,
+          right: this.rectWidth,
+          width: this.rectWidth,
+          height: this.rectHeight,
+        };
+      }
+    }
+
+    const createdTags: string[] = [];
+    const createdElements: FakeElement[] = [];
+    const resizeCallbacks: Array<{
+      cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
+      target?: FakeElement;
+    }> = [];
+
+    class FakeResizeObserver {
+      private readonly record: {
+        cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
+        target?: FakeElement;
+      };
+      constructor(
+        cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void,
+      ) {
+        this.record = { cb };
+        resizeCallbacks.push(this.record);
+      }
+      observe(target: FakeElement): void {
+        this.record.target = target;
+      }
+      disconnect(): void {}
+    }
+
+    const docElement = new FakeElement('html');
+    vi.stubGlobal('document', {
+      documentElement: docElement,
+      readyState: 'complete',
+      createElement(tag: string) {
+        createdTags.push(tag.toLowerCase());
+        const el = new FakeElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+      createElementNS(_ns: string, tag: string) {
+        createdTags.push(tag.toLowerCase());
+        const el = new FakeElement(tag);
+        createdElements.push(el);
+        return el;
+      },
+      createDocumentFragment() {
+        return new FakeElement('#fragment');
+      },
+      getElementById: () => null,
+    });
+    vi.stubGlobal('window', {
+      matchMedia: () => ({ matches: false }),
+      addEventListener() {},
+      removeEventListener() {},
+    });
+    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+    vi.stubGlobal('requestAnimationFrame', () => 1);
+    vi.stubGlobal('cancelAnimationFrame', () => {});
+
+    const sockets: FakeWebSocket[] = [];
+    const root = new FakeElement('div');
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
+      activeTick: makeTick({ pip: { active: false } }),
+    });
+
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+    await controller.start();
+
+    expect(sockets).toHaveLength(1);
+    sockets[0].emitOpen();
+
+    // Structural invariant: ZERO <video>, <canvas>, or <iframe> elements anywhere in the pane.
+    expect(createdTags).not.toContain('video');
+    expect(createdTags).not.toContain('canvas');
+    expect(createdTags).not.toContain('iframe');
+
+    const slot = createdElements.find((el) => el.id === 'video-dock-slot');
+    const banner = createdElements.find((el) => el.id === 'video-dock-banner');
+    const bannerText = createdElements.find((el) => el.className === 'video-dock-banner-text');
+    const redockBtn = createdElements.find((el) => el.className === 'video-dock-redock-btn');
+    const pipBtn = createdElements.find((el) => el.dataset.action === 'pip');
+    const dockBtn = createdElements.find((el) => el.dataset.action === 'dock');
+    const overlayBtn = createdElements.find((el) => el.dataset.action === 'overlay');
+    const shell = createdElements.find((el) => el.className === 'pane-shell');
+    const shellObserver = resizeCallbacks.find((r) => r.target === shell);
+
+    expect(slot?.hidden).toBe(true);
+    expect(banner?.hidden).toBe(true);
+    expect(pipBtn?.textContent).toBe('画中画');
+    expect(dockBtn?.hidden).toBe(true);
+    expect(overlayBtn?.textContent).toBe('字幕条');
+
+    // Initial pane-layout sent on connect.
+    const sentMessages = () =>
+      sockets[0].sentFrames
+        .map((frame) => parseCompanionWireMessage(JSON.parse(frame)))
+        .filter((m) => m !== undefined);
+
+    expect(sentMessages().filter((m) => m.type === 'pane-layout')).toEqual([
+      {
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'pane-layout',
+        dockSlotVisible: false,
+        dockEnabled: true,
+        paneWidth: 340,
+        slotTopOffset: 60,
+        slotInsetX: 8,
+      },
+    ]);
+
+    // Click 小窗 -> sends prompt-pip.
+    pipBtn?.click();
+    expect(sentMessages().at(-1)).toMatchObject({
+      type: 'companion-command',
+      action: 'prompt-pip',
+      targetTabId: 101,
+    });
+
+    // Activate PiP (16:9) -> dock slot opens with height max(160, round((340 - 16)/(16/9))) = 182px.
+    expect(computeVideoDockSlotHeight(340, 16 / 9)).toBe(182);
+    expect(computeVideoDockSlotHeight(280, 16 / 9)).toBe(160);
+    sockets[0].emitJson(makeTick({ pip: { active: true, aspectRatio: 16 / 9 } }));
+
+    expect(slot?.hidden).toBe(false);
+    expect(slot?.style.height).toBe('182px');
+    expect(banner?.hidden).toBe(true);
+    expect(pipBtn?.textContent).toBe('关画中画');
+    expect(dockBtn?.hidden).toBe(false);
+    expect(dockBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Width jitter <= 2px does not send a new pane-layout.
+    const layoutCountBeforeJitter = sentMessages().filter((m) => m.type === 'pane-layout').length;
+    if (shell) shell.rectWidth = 342;
+    shellObserver?.cb([{ contentRect: { width: 342, height: 600 } }]);
+    expect(sentMessages().filter((m) => m.type === 'pane-layout')).toHaveLength(
+      layoutCountBeforeJitter,
+    );
+
+    // Narrow pane (< 280px) collapses dock slot and shows narrow-pane hint.
+    if (shell) shell.rectWidth = 260;
+    shellObserver?.cb([{ contentRect: { width: 260, height: 600 } }]);
+    expect(slot?.hidden).toBe(true);
+    expect(banner?.hidden).toBe(false);
+    expect(bannerText?.textContent).toBe('拉宽侧栏至 ≥280px 以吸附');
+    expect(redockBtn?.hidden).toBe(true);
+    expect(sentMessages().filter((m) => m.type === 'pane-layout').at(-1)).toMatchObject({
+      dockSlotVisible: false,
+      paneWidth: 260,
+    });
+
+    // Collapsed / hidden pane (0px) also clears dockSlotVisible so PiP does not dock over hidden views.
+    if (shell) shell.rectWidth = 0;
+    shellObserver?.cb([{ contentRect: { width: 0, height: 0 } }]);
+    expect(slot?.hidden).toBe(true);
+    expect(sentMessages().filter((m) => m.type === 'pane-layout').at(-1)).toMatchObject({
+      dockSlotVisible: false,
+      paneWidth: 0,
+    });
+
+    // Restore wide pane (>= 280px), then simulate undocked status -> banner + 重新停靠.
+    if (shell) shell.rectWidth = 340;
+    shellObserver?.cb([{ contentRect: { width: 340, height: 600 } }]);
+    expect(slot?.hidden).toBe(false);
+
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'undocked',
+      overlayVisible: true,
+    });
+    expect(slot?.hidden).toBe(true);
+    expect(banner?.hidden).toBe(false);
+    expect(bannerText?.textContent).toBe('画中画已自由悬浮');
+    expect(redockBtn?.hidden).toBe(false);
+    expect(overlayBtn?.getAttribute('aria-pressed')).toBe('true');
+
+    // Click 重新停靠 -> sends overlay-control { redock: true, dockEnabled: true }.
+    redockBtn?.click();
+    expect(
+      sentMessages().filter((m) => m.type === 'overlay-control').at(-1),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      redock: true,
+      dockEnabled: true,
+    });
+    expect(slot?.hidden).toBe(false);
+
+    // Click 停靠 -> toggles dockEnabled off.
+    dockBtn?.click();
+    expect(slot?.hidden).toBe(true);
+    expect(
+      sentMessages().filter((m) => m.type === 'overlay-control').at(-1),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockEnabled: false,
+    });
+
+    // Click 浮窗 -> sends overlay-control { toggleVisible: true }.
+    overlayBtn?.click();
+    expect(
+      sentMessages().filter((m) => m.type === 'overlay-control').at(-1),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      toggleVisible: true,
+    });
+
+    // Click 关小窗 -> sends exit-pip.
+    pipBtn?.click();
+    expect(sentMessages().at(-1)).toMatchObject({
+      type: 'companion-command',
+      action: 'exit-pip',
+      targetTabId: 101,
+    });
+
+    // Re-check structural invariant at end of lifecycle.
+    expect(createdTags).not.toContain('video');
+    expect(createdTags).not.toContain('canvas');
+    expect(createdTags).not.toContain('iframe');
+
+    controller.dispose();
   });
 });

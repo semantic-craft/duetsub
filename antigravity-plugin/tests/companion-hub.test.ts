@@ -15,12 +15,15 @@ import {
   type CommandAckMessage,
   type CompanionCommandMessage,
   type CompanionWireMessage,
+  type OverlayControlMessage,
+  type PaneLayoutMessage,
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
   type TabListMessage,
 } from '../../src/companion/protocol';
 import {
   createMacBrowserFocuser,
+  createMacHostFocuser,
   extractOutermostAppBundlePath,
   parseLsofPeerPid,
   type BrowserFocusRequest,
@@ -1156,6 +1159,281 @@ describe('CompanionHub and MCP App server', () => {
     expect(parsePaneBootstrapPayload(bootstrapResult.structuredContent)).toEqual(hub.getBootstrapPayload());
     expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
   });
+
+  it('arms one-shot 15s auto-return to host app on prompt-pip and respects expiry and error isolation', async () => {
+    let nowMs = 100_000;
+    const focusBrowserApp = vi.fn(async () => undefined);
+    let hostFocusBehavior: 'ok' | 'throw' = 'ok';
+    const focusHostApp = vi.fn(async () => {
+      if (hostFocusBehavior === 'throw') {
+        throw new Error('host focus unavailable');
+      }
+    });
+
+    const { hub, wsBaseUrl } = await startHub({
+      now: () => nowMs,
+      focusBrowserApp,
+      focusHostApp,
+    });
+    const bootstrap = hub.getBootstrapPayload();
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    ext.send(makeSnapshot(11));
+    ext.send(makeSnapshot(22));
+    await pane.nextMessage(
+      (msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot' && msg.tabId === 11,
+    );
+
+    ext.ws.on('message', (data) => {
+      const parsed = parseCompanionWireMessage(JSON.parse(rawDataToText(data)));
+      if (parsed?.type === 'companion-command' && parsed.action === 'prompt-pip') {
+        ext.send({
+          version: COMPANION_PROTOCOL_VERSION,
+          type: 'command-ack',
+          cmdId: parsed.cmdId,
+          ok: true,
+          browserHint: 'chrome',
+          handledAtEpochMs: nowMs,
+        });
+      }
+    });
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pip-1',
+      targetTabId: 11,
+      action: 'prompt-pip',
+    });
+    const ack1 = await pane.nextMessage(
+      (msg): msg is CommandAckMessage => msg.type === 'command-ack' && msg.cmdId === 'pip-1',
+    );
+    expect(ack1.ok).toBe(true);
+    expect(focusBrowserApp).toHaveBeenCalledTimes(1);
+
+    // Other tab or pip.active=false must not trigger host focus.
+    ext.send(makeTick(22, { pip: { active: true, aspectRatio: 16 / 9 } }));
+    ext.send(makeTick(11, { timeMs: 1_600, pip: { active: false } }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage => msg.type === 'playback-tick' && msg.timeMs === 1_600,
+    );
+    expect(focusHostApp).not.toHaveBeenCalled();
+
+    // Matching tab with pip.active=true before 15s triggers one-shot return.
+    nowMs += 5_000;
+    ext.send(makeTick(11, { timeMs: 1_700, pip: { active: true, aspectRatio: 16 / 9 } }));
+    await vi.waitFor(() => expect(focusHostApp).toHaveBeenCalledTimes(1));
+
+    // Subsequent tick must not trigger again (one-shot consumed).
+    nowMs += 1_000;
+    ext.send(makeTick(11, { timeMs: 1_800, pip: { active: true, aspectRatio: 16 / 9 } }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage => msg.type === 'playback-tick' && msg.timeMs === 1_800,
+    );
+    expect(focusHostApp).toHaveBeenCalledTimes(1);
+
+    // Expiry after 15s must not trigger focusHostApp.
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pip-expired',
+      targetTabId: 11,
+      action: 'prompt-pip',
+    });
+    await pane.nextMessage(
+      (msg): msg is CommandAckMessage => msg.type === 'command-ack' && msg.cmdId === 'pip-expired',
+    );
+    nowMs += 15_000;
+    ext.send(makeTick(11, { timeMs: 1_900, pip: { active: true } }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage => msg.type === 'playback-tick' && msg.timeMs === 1_900,
+    );
+    expect(focusHostApp).toHaveBeenCalledTimes(1);
+
+    // focusHostApp rejection must be caught cleanly without crashing Hub.
+    hostFocusBehavior = 'throw';
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pip-throw',
+      targetTabId: 11,
+      action: 'prompt-pip',
+    });
+    await pane.nextMessage(
+      (msg): msg is CommandAckMessage => msg.type === 'command-ack' && msg.cmdId === 'pip-throw',
+    );
+    nowMs += 1_000;
+    ext.send(makeTick(11, { timeMs: 2_000, pip: { active: true } }));
+    await vi.waitFor(() => expect(focusHostApp).toHaveBeenCalledTimes(2));
+
+    ext.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 999 });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+  });
+
+  it('delays host focus return by pipReturnDelayMs and cancels pending timer on stop', async () => {
+    const focusBrowserApp = vi.fn(async () => undefined);
+    const focusHostApp = vi.fn(async () => undefined);
+    const { hub, wsBaseUrl } = await startHub({
+      focusBrowserApp,
+      focusHostApp,
+      pipReturnDelayMs: 60,
+    });
+    const bootstrap = hub.getBootstrapPayload();
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    ext.send(makeSnapshot(11));
+    await pane.nextMessage(
+      (msg): msg is SessionSnapshotMessage => msg.type === 'session-snapshot' && msg.tabId === 11,
+    );
+    ext.ws.on('message', (data) => {
+      const parsed = parseCompanionWireMessage(JSON.parse(rawDataToText(data)));
+      if (parsed?.type === 'companion-command' && parsed.action === 'prompt-pip') {
+        ext.send({
+          version: COMPANION_PROTOCOL_VERSION,
+          type: 'command-ack',
+          cmdId: parsed.cmdId,
+          ok: true,
+          browserHint: 'chrome',
+          handledAtEpochMs: Date.now(),
+        });
+      }
+    });
+
+    pane.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'pip-delay-1',
+      targetTabId: 11,
+      action: 'prompt-pip',
+    });
+    await pane.nextMessage(
+      (msg): msg is CommandAckMessage => msg.type === 'command-ack' && msg.cmdId === 'pip-delay-1',
+    );
+    ext.send(makeTick(11, { timeMs: 1_700, pip: { active: true, aspectRatio: 16 / 9 } }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage => msg.type === 'playback-tick' && msg.timeMs === 1_700,
+    );
+
+    // Must not fire immediately before Chrome finishes opening its native PiP window.
+    expect(focusHostApp).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(focusHostApp).toHaveBeenCalledTimes(1));
+  });
+
+  it('fans out pane-layout and overlay-control without self-echo, replays state to new panes, and broadcasts browserPid', async () => {
+    const resolvePeerPid = vi.fn(async () => 4242);
+    const { hub, wsBaseUrl } = await startHub({ resolvePeerPid });
+    const bootstrap = hub.getBootstrapPayload();
+
+    const paneA = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneA.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const paneB = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneB.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    ext.send(makeSnapshot(10));
+
+    const pidMsgA = await paneA.nextMessage(
+      (msg): msg is OverlayControlMessage =>
+        msg.type === 'overlay-control' && msg.browserPid === 4242,
+    );
+    const pidMsgB = await paneB.nextMessage(
+      (msg): msg is OverlayControlMessage =>
+        msg.type === 'overlay-control' && msg.browserPid === 4242,
+    );
+    expect(pidMsgA.browserPid).toBe(4242);
+    expect(pidMsgB.browserPid).toBe(4242);
+
+    const layout: PaneLayoutMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pane-layout',
+      dockSlotVisible: true,
+      dockEnabled: true,
+      paneWidth: 340,
+      slotTopOffset: 62,
+      slotInsetX: 8,
+    };
+    paneA.send(layout);
+    expect(
+      await paneB.nextMessage((msg): msg is PaneLayoutMessage => msg.type === 'pane-layout'),
+    ).toEqual(layout);
+
+    // Send transient toggleVisible + persistent dockStatus/overlayVisible from paneB.
+    paneB.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      toggleVisible: true,
+      dockStatus: 'docked',
+      overlayVisible: true,
+      dockEnabled: true,
+    });
+    expect(
+      await paneA.nextMessage(
+        (msg): msg is OverlayControlMessage =>
+          msg.type === 'overlay-control' && msg.dockStatus === 'docked',
+      ),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      toggleVisible: true,
+      dockStatus: 'docked',
+      overlayVisible: true,
+      dockEnabled: true,
+    });
+
+    // Verify no self-echo back to paneA for pane-layout or paneB for overlay-control.
+    paneA.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 1 });
+    await paneA.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+    await expect(
+      paneA.nextMessage((msg): msg is PaneLayoutMessage => msg.type === 'pane-layout', 40),
+    ).rejects.toThrow(/Timed out/);
+
+    paneB.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 2 });
+    await paneB.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+    await expect(
+      paneB.nextMessage(
+        (msg): msg is OverlayControlMessage =>
+          msg.type === 'overlay-control' && msg.dockStatus === 'docked',
+        40,
+      ),
+    ).rejects.toThrow(/Timed out/);
+
+    // New paneC receives replayed pane-layout and merged persistent overlay-control + browserPid (no transient toggleVisible).
+    const paneC = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    expect(
+      await paneC.nextMessage((msg): msg is PaneLayoutMessage => msg.type === 'pane-layout'),
+    ).toEqual(layout);
+    expect(
+      await paneC.nextMessage((msg): msg is OverlayControlMessage => msg.type === 'overlay-control'),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'docked',
+      overlayVisible: true,
+      dockEnabled: true,
+      browserPid: 4242,
+    });
+
+    // When the pane that owns the dock slot disconnects, remaining panes (e.g. overlay) get dockSlotVisible: false.
+    paneA.close();
+    const hiddenLayout = await paneB.nextMessage(
+      (msg): msg is PaneLayoutMessage => msg.type === 'pane-layout',
+    );
+    expect(hiddenLayout.dockSlotVisible).toBe(false);
+  });
 });
 
 describe('macOS browser focus', () => {
@@ -1328,5 +1606,34 @@ describe('macOS browser focus', () => {
     await focus({ browserHint: 'chrome', peerPort: 40001, hubPort: 9000 });
     expect(runFocus).not.toHaveBeenCalled();
     expect(resolvePeerApp).not.toHaveBeenCalled();
+  });
+
+  it('focuses Antigravity by default on darwin, honors DUETSUB_HOST_APP, and no-ops on non-darwin', async () => {
+    const runFocus = vi.fn(async () => undefined);
+    const defaultHostFocus = createMacHostFocuser({
+      platform: 'darwin',
+      env: {},
+      runFocus,
+    });
+    await defaultHostFocus();
+    expect(runFocus.mock.calls).toEqual([['Antigravity']]);
+
+    runFocus.mockClear();
+    const overrideHostFocus = createMacHostFocuser({
+      platform: 'darwin',
+      env: { DUETSUB_HOST_APP: ' Antigravity Beta ' },
+      runFocus,
+    });
+    await overrideHostFocus();
+    expect(runFocus.mock.calls).toEqual([['Antigravity Beta']]);
+
+    runFocus.mockClear();
+    const linuxHostFocus = createMacHostFocuser({
+      platform: 'linux',
+      env: {},
+      runFocus,
+    });
+    await linuxHostFocus();
+    expect(runFocus).not.toHaveBeenCalled();
   });
 });

@@ -206,6 +206,79 @@ select:focus-visible {
   cursor: pointer;
 }
 
+.video-dock-slot {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin: 0 8px 6px;
+  border: 1px solid var(--ds-border);
+  border-radius: 10px;
+  background: var(--ds-surface-subtle);
+  box-shadow: inset 0 1px 2px rgba(0, 0, 0, 0.04);
+  overflow: hidden;
+  transition: height 160ms var(--ds-ease);
+}
+
+.video-dock-slot[hidden],
+.video-dock-banner[hidden] {
+  display: none;
+}
+
+.video-dock-pill {
+  padding: 4px 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: 999px;
+  background: var(--ds-surface);
+  color: var(--ds-text-muted);
+  font-size: 11px;
+  font-weight: 500;
+}
+
+.video-dock-banner {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin: 0 12px 6px;
+  padding: 6px 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: 8px;
+  background: var(--ds-surface-subtle);
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+}
+
+.video-dock-banner-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.video-dock-redock-btn {
+  flex-shrink: 0;
+  height: 22px;
+  padding: 0 8px;
+  border: 1px solid var(--ds-accent-border);
+  border-radius: 999px;
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent-text);
+  font-size: 11px;
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.video-dock-redock-btn:hover:not(:disabled) {
+  background: var(--ds-surface-hover);
+}
+
+.video-dock-redock-btn:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
 .lyrics-stage-wrap {
   position: relative;
   flex: 1;
@@ -584,8 +657,54 @@ select:focus-visible {
   background: var(--ds-text-secondary);
 }
 
+.dock-watch-controls {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.dock-chip-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  height: 26px;
+  padding: 0 10px;
+  border: 1px solid var(--ds-border);
+  border-radius: 999px;
+  background: var(--ds-surface);
+  color: var(--ds-text-secondary);
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 140ms var(--ds-ease), border-color 140ms var(--ds-ease), color 140ms var(--ds-ease), transform 120ms var(--ds-ease);
+}
+
+.dock-chip-btn:active:not(:disabled) {
+  transform: scale(0.97);
+}
+
+.dock-chip-btn[hidden] {
+  display: none;
+}
+
+.dock-chip-btn:hover:not(:disabled, [aria-pressed="true"]) {
+  background: var(--ds-surface-hover);
+  color: var(--ds-text-primary);
+}
+
+.dock-chip-btn[aria-pressed="true"] {
+  border-color: var(--ds-accent-border);
+  background: var(--ds-accent-soft);
+  color: var(--ds-accent-text);
+  font-weight: 600;
+}
+
 .pin-btn:disabled,
-.dock-btn:disabled {
+.dock-btn:disabled,
+.dock-chip-btn:disabled {
   opacity: 0.45;
   cursor: default;
 }

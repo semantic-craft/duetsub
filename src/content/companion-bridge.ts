@@ -13,6 +13,7 @@ import {
   type ContentSnapshotPortMessage,
   type ContentTickPortMessage,
   type PairedSubtitleLine,
+  type PipState,
 } from '../companion/protocol';
 import { pairBilingualTimeline } from '../companion/pairing';
 import type { Cue, SiteId } from '../core/contracts';
@@ -54,7 +55,7 @@ const SITE_PLAYBACK_TRANSPORT: Readonly<Record<SiteId, CompanionPlaybackTranspor
   disneyplus: 'disney-main-player',
 };
 
-export interface CompanionVideoLike {
+export interface CompanionVideoLike extends CompanionPictureInPictureVideo {
   currentTime: number;
   readonly duration: number;
   readonly paused: boolean;
@@ -66,6 +67,9 @@ export interface CompanionVideoLike {
 export interface CompanionPictureInPictureVideo {
   disablePictureInPicture?: boolean;
   requestPictureInPicture?: () => Promise<unknown>;
+  getRootNode?: () => unknown;
+  readonly videoWidth?: number;
+  readonly videoHeight?: number;
 }
 
 export interface CompanionPictureInPictureDocument {
@@ -106,6 +110,7 @@ export interface CompanionTickSyncInput {
   readonly timeMs: number;
   readonly paused: boolean;
   readonly playbackRate: number;
+  readonly pip?: PipState;
 }
 
 export interface CompanionPlaybackDriver {
@@ -115,6 +120,7 @@ export interface CompanionPlaybackDriver {
   getGeneration(): PlaybackGeneration;
   getPaused?(): boolean;
   seekToMs?(timeMs: number): Promise<void> | void;
+  onPromptPip?(): void;
 }
 
 export interface CompanionContentBridgeOptions {
@@ -124,6 +130,7 @@ export interface CompanionContentBridgeOptions {
   readonly tickIntervalMs?: number;
   readonly netflixSeekTimeoutMs?: number;
   readonly window?: CompanionWindowLike;
+  readonly document?: CompanionPictureInPictureDocument;
 }
 
 interface CachedPairingInput {
@@ -143,6 +150,7 @@ export class CompanionContentBridge {
   readonly #tickIntervalMs: number;
   readonly #netflixSeekTimeoutMs: number;
   readonly #win: CompanionWindowLike | undefined;
+  readonly #doc: CompanionPictureInPictureDocument | undefined;
 
   #port: CompanionContentPortLike | undefined;
   #connectedAtMs = 0;
@@ -172,6 +180,7 @@ export class CompanionContentBridge {
     this.#netflixSeekTimeoutMs =
       options.netflixSeekTimeoutMs ?? DEFAULT_NETFLIX_SEEK_TIMEOUT_MS;
     this.#win = options.window;
+    this.#doc = options.document;
 
     this.#connect();
   }
@@ -212,6 +221,7 @@ export class CompanionContentBridge {
     const timeMs = normalizeNonNegativeMs(input.timeMs);
     const paused = Boolean(input.paused);
     const playbackRate = normalizePlaybackRate(input.playbackRate);
+    const pip = normalizePipState(input.pip);
     const prev = this.#lastTick;
 
     const shouldEmit =
@@ -220,6 +230,7 @@ export class CompanionContentBridge {
       compareCompanionGeneration(prev.generation, generation) !== 0 ||
       prev.paused !== paused ||
       prev.playbackRate !== playbackRate ||
+      !arePipStatesEqual(prev.pip, pip) ||
       (!paused &&
         (this.#lastTickSentAtMs === undefined ||
           nowMs - this.#lastTickSentAtMs >= this.#tickIntervalMs));
@@ -234,6 +245,7 @@ export class CompanionContentBridge {
       paused,
       playbackRate,
       sentAtEpochMs: normalizeNonNegativeMs(nowMs),
+      ...(pip === undefined ? {} : { pip }),
     };
 
     this.#lastTick = next;
@@ -410,7 +422,9 @@ export class CompanionContentBridge {
     }
 
     const seekSequence =
-      command.action === 'toggle-play' ? undefined : ++this.#seekSequence;
+      command.action === 'seek-relative' || command.action === 'seek-to'
+        ? ++this.#seekSequence
+        : undefined;
     const getInvalidation = (): 'superseded' | 'stale-episode' | undefined => {
       if (
         seekSequence !== undefined &&
@@ -430,48 +444,75 @@ export class CompanionContentBridge {
       return undefined;
     };
 
+    const targetDoc =
+      this.#doc ?? (typeof document !== 'undefined' ? document : undefined);
+
     let appliedTimeMs: number | undefined;
     let appliedPaused: boolean | undefined;
     let error: string | undefined;
     try {
-      const transport = SITE_PLAYBACK_TRANSPORT[this.#driver.siteId];
-      switch (transport) {
-        case 'disney-main-player': {
-          const result = await requestDisneyPlayback(command, episodeKey, this.#win);
-          appliedTimeMs = result.appliedTimeMs;
-          appliedPaused = result.paused;
-          break;
-        }
-        case 'netflix-cadmium-seek':
-        case 'html-video': {
-          if (command.action === 'toggle-play') {
-            if (video.paused) {
-              await video.play();
-            } else {
-              video.pause();
+      if (command.action === 'exit-pip') {
+        if (
+          targetDoc !== undefined &&
+          (isElementInPictureInPicture(video, targetDoc) ||
+            targetDoc.pictureInPictureElement != null) &&
+          typeof targetDoc.exitPictureInPicture === 'function'
+        ) {
+          try {
+            await targetDoc.exitPictureInPicture();
+          } catch (exitError) {
+            if (
+              isElementInPictureInPicture(video, targetDoc) ||
+              targetDoc.pictureInPictureElement != null
+            ) {
+              throw exitError;
             }
-          } else {
-            const currentMs = normalizeNonNegativeMs(
-              this.#driver.getPlaybackTimeMs(),
-            );
-            const rawTargetMs =
-              command.action === 'seek-relative'
-                ? currentMs + command.deltaMs
-                : command.timeMs;
-            const targetMs = clampSeekTargetMs(rawTargetMs, video.duration);
-            await this.#seekToMs(
-              video,
-              targetMs,
-              transport,
-              () => getInvalidation() === undefined,
-            );
-            appliedTimeMs = targetMs;
           }
-          break;
         }
-        default: {
-          const exhaustive: never = transport;
-          throw new Error(`unsupported-transport:${String(exhaustive)}`);
+      } else if (command.action === 'prompt-pip') {
+        if (!isElementInPictureInPicture(video, targetDoc)) {
+          this.#driver.onPromptPip?.();
+        }
+      } else {
+        const transport = SITE_PLAYBACK_TRANSPORT[this.#driver.siteId];
+        switch (transport) {
+          case 'disney-main-player': {
+            const result = await requestDisneyPlayback(command, episodeKey, this.#win);
+            appliedTimeMs = result.appliedTimeMs;
+            appliedPaused = result.paused;
+            break;
+          }
+          case 'netflix-cadmium-seek':
+          case 'html-video': {
+            if (command.action === 'toggle-play') {
+              if (video.paused) {
+                await video.play();
+              } else {
+                video.pause();
+              }
+            } else {
+              const currentMs = normalizeNonNegativeMs(
+                this.#driver.getPlaybackTimeMs(),
+              );
+              const rawTargetMs =
+                command.action === 'seek-relative'
+                  ? currentMs + command.deltaMs
+                  : command.timeMs;
+              const targetMs = clampSeekTargetMs(rawTargetMs, video.duration);
+              await this.#seekToMs(
+                video,
+                targetMs,
+                transport,
+                () => getInvalidation() === undefined,
+              );
+              appliedTimeMs = targetMs;
+            }
+            break;
+          }
+          default: {
+            const exhaustive: never = transport;
+            throw new Error(`unsupported-transport:${String(exhaustive)}`);
+          }
         }
       }
     } catch (cause) {
@@ -499,12 +540,19 @@ export class CompanionContentBridge {
       ...(error === undefined ? {} : { error }),
     };
     this.#post(ack);
+    const shouldIncludePip =
+      command.action === 'exit-pip' ||
+      command.action === 'prompt-pip' ||
+      this.#lastTick?.pip !== undefined;
     this.syncTick(
       {
         generation: this.#driver.getGeneration(),
         timeMs,
         paused: appliedPaused ?? this.#driver.getPaused?.() ?? video.paused,
         playbackRate: video.playbackRate,
+        ...(shouldIncludePip
+          ? { pip: readVideoPipState(video, targetDoc) }
+          : {}),
       },
       true,
     );
@@ -591,6 +639,46 @@ function requestDisneyPlayback(
   });
 }
 
+const MIN_PIP_ASPECT_RATIO = 0.25;
+const MAX_PIP_ASPECT_RATIO = 4.0;
+
+export function isElementInPictureInPicture(
+  video: CompanionPictureInPictureVideo,
+  doc?: CompanionPictureInPictureDocument,
+): boolean {
+  // Check both shadow root (e.g. Disney+ Shadow DOM player) and document.
+  const root = video.getRootNode?.() as
+    | { readonly pictureInPictureElement?: unknown }
+    | undefined;
+  if (root?.pictureInPictureElement === video) return true;
+  const targetDoc =
+    doc ?? (typeof document !== 'undefined' ? document : undefined);
+  return targetDoc?.pictureInPictureElement === video;
+}
+
+export function readVideoPipState(
+  video: CompanionPictureInPictureVideo,
+  doc?: CompanionPictureInPictureDocument,
+): PipState {
+  const active = isElementInPictureInPicture(video, doc);
+  const width = video.videoWidth;
+  const height = video.videoHeight;
+  if (
+    typeof width === 'number' &&
+    typeof height === 'number' &&
+    Number.isFinite(width) &&
+    Number.isFinite(height) &&
+    width > 0 &&
+    height > 0
+  ) {
+    return {
+      active,
+      aspectRatio: clampPipAspectRatio(width / height),
+    };
+  }
+  return { active };
+}
+
 export async function toggleNativePictureInPicture(
   video: CompanionPictureInPictureVideo,
   doc?: CompanionPictureInPictureDocument,
@@ -600,7 +688,7 @@ export async function toggleNativePictureInPicture(
   if (targetDoc === undefined) return false;
 
   try {
-    if (targetDoc.pictureInPictureElement === video) {
+    if (isElementInPictureInPicture(video, targetDoc)) {
       if (typeof targetDoc.exitPictureInPicture === 'function') {
         await targetDoc.exitPictureInPicture();
       }
@@ -760,6 +848,35 @@ function normalizeNonNegativeMs(value: number): number {
 
 function normalizePlaybackRate(value: number): number {
   return Number.isFinite(value) && value > 0 ? value : 1;
+}
+
+function clampPipAspectRatio(ratio: number): number {
+  return Math.min(MAX_PIP_ASPECT_RATIO, Math.max(MIN_PIP_ASPECT_RATIO, ratio));
+}
+
+function normalizePipState(pip: PipState | undefined): PipState | undefined {
+  if (pip === undefined) return undefined;
+  const active = Boolean(pip.active);
+  if (
+    pip.aspectRatio !== undefined &&
+    Number.isFinite(pip.aspectRatio) &&
+    pip.aspectRatio > 0
+  ) {
+    return {
+      active,
+      aspectRatio: clampPipAspectRatio(pip.aspectRatio),
+    };
+  }
+  return { active };
+}
+
+function arePipStatesEqual(
+  left: PipState | undefined,
+  right: PipState | undefined,
+): boolean {
+  if (left === undefined && right === undefined) return true;
+  if (left === undefined || right === undefined) return false;
+  return left.active === right.active && left.aspectRatio === right.aspectRatio;
 }
 
 function areSnapshotsEqual(

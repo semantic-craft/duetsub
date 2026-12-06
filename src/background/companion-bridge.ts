@@ -135,6 +135,7 @@ export function createCompanionBackgroundBridge(
       : BACKGROUND_RECONNECT_DELAYS_MS;
 
   const tabs = new Map<number, TrackedTab>();
+  const suppressedContentAckCmdIds = new Set<string>();
   let socket: CompanionBackgroundWebSocketLike | null = null;
   let connectingEpoch: number | null = null;
   let connectionEpoch = 0;
@@ -253,15 +254,15 @@ export function createCompanionBackgroundBridge(
     }
   };
 
-  const handleFocusTab = async (
-    command: Extract<CompanionCommandMessage, { readonly action: 'focus-tab' }>,
+  const activateTabAndAck = async (
+    cmdId: string,
+    targetTabId: number | undefined,
   ): Promise<void> => {
-    const targetTabId = command.targetTabId ?? command.tabId;
     if (targetTabId === undefined) {
       sendWire({
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
-        cmdId: command.cmdId,
+        cmdId,
         ok: false,
         handledAtEpochMs: normalizeNonNegativeMs(now()),
         error: 'tab-not-found',
@@ -273,7 +274,7 @@ export function createCompanionBackgroundBridge(
       sendWire({
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
-        cmdId: command.cmdId,
+        cmdId,
         ok: false,
         handledAtEpochMs: normalizeNonNegativeMs(now()),
         error: 'tabs-api-unavailable',
@@ -296,7 +297,7 @@ export function createCompanionBackgroundBridge(
       sendWire({
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
-        cmdId: command.cmdId,
+        cmdId,
         ok: true,
         browserHint: detectBrowserHint(deps.userAgent),
         handledAtEpochMs: normalizeNonNegativeMs(now()),
@@ -306,7 +307,7 @@ export function createCompanionBackgroundBridge(
       sendWire({
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
-        cmdId: command.cmdId,
+        cmdId,
         ok: false,
         handledAtEpochMs: normalizeNonNegativeMs(now()),
         error: error instanceof Error ? error.message : String(error),
@@ -314,10 +315,60 @@ export function createCompanionBackgroundBridge(
     }
   };
 
+  const handleFocusTab = async (
+    command: Extract<CompanionCommandMessage, { readonly action: 'focus-tab' }>,
+  ): Promise<void> => {
+    await activateTabAndAck(command.cmdId, command.targetTabId ?? command.tabId);
+  };
+
+  const handlePromptPip = async (
+    command: Extract<CompanionCommandMessage, { readonly action: 'prompt-pip' }>,
+  ): Promise<void> => {
+    const targetTabId = command.targetTabId;
+    const tracked = targetTabId !== undefined ? tabs.get(targetTabId) : undefined;
+    if (tracked === undefined) {
+      sendWire({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: false,
+        handledAtEpochMs: normalizeNonNegativeMs(now()),
+        error: 'tab-not-found',
+      });
+      return;
+    }
+
+    if (suppressedContentAckCmdIds.size >= 64) {
+      const oldest = suppressedContentAckCmdIds.values().next().value;
+      if (oldest !== undefined) suppressedContentAckCmdIds.delete(oldest);
+    }
+    suppressedContentAckCmdIds.add(command.cmdId);
+    try {
+      tracked.port.postMessage(toContentCommandPortMessage(command));
+    } catch (error) {
+      suppressedContentAckCmdIds.delete(command.cmdId);
+      sendWire({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: false,
+        handledAtEpochMs: normalizeNonNegativeMs(now()),
+        error: error instanceof Error ? error.message : String(error),
+      });
+      return;
+    }
+
+    await activateTabAndAck(command.cmdId, targetTabId);
+  };
+
   const handleCompanionCommand = (command: CompanionCommandMessage): void => {
     if (command.action === 'pin-tab') return;
     if (command.action === 'focus-tab') {
       void handleFocusTab(command);
+      return;
+    }
+    if (command.action === 'prompt-pip') {
+      void handlePromptPip(command);
       return;
     }
 
@@ -387,6 +438,8 @@ export function createCompanionBackgroundBridge(
       case 'tab-list':
       case 'tab-closed':
       case 'command-ack':
+      case 'pane-layout':
+      case 'overlay-control':
         return;
       default: {
         const exhaustive: never = message;
@@ -508,6 +561,9 @@ export function createCompanionBackgroundBridge(
             return;
           }
           case 'content-command-ack': {
+            if (suppressedContentAckCmdIds.delete(message.cmdId)) {
+              return;
+            }
             const ack: CommandAckMessage = {
               version: COMPANION_PROTOCOL_VERSION,
               type: 'command-ack',
@@ -564,6 +620,7 @@ export function createCompanionBackgroundBridge(
         detachTabListeners(tab);
       }
       tabs.clear();
+      suppressedContentAckCmdIds.clear();
       closeSocket(1000, 'disposed');
     },
   };
@@ -604,13 +661,21 @@ function toPlaybackTickMessage(
     paused: message.paused,
     playbackRate: message.playbackRate,
     sentAtEpochMs: message.sentAtEpochMs,
+    ...(message.pip === undefined ? {} : { pip: message.pip }),
   };
 }
 
 function toContentCommandPortMessage(
   command: Extract<
     CompanionCommandMessage,
-    { readonly action: 'toggle-play' | 'seek-relative' | 'seek-to' }
+    {
+      readonly action:
+        | 'toggle-play'
+        | 'seek-relative'
+        | 'seek-to'
+        | 'exit-pip'
+        | 'prompt-pip';
+    }
   >,
 ): ContentCommandPortMessage {
   const base: Omit<ContentCommandPortMessage, 'action'> = {
@@ -631,6 +696,10 @@ function toContentCommandPortMessage(
       return { ...base, action: 'seek-relative', deltaMs: command.deltaMs };
     case 'seek-to':
       return { ...base, action: 'seek-to', timeMs: command.timeMs };
+    case 'exit-pip':
+      return { ...base, action: 'exit-pip' };
+    case 'prompt-pip':
+      return { ...base, action: 'prompt-pip' };
     default: {
       const exhaustive: never = command;
       return exhaustive;

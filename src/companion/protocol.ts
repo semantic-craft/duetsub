@@ -86,6 +86,19 @@ export interface SessionSnapshotMessage {
   readonly lines: readonly PairedSubtitleLine[];
 }
 
+export interface PipState {
+  readonly active: boolean;
+  readonly aspectRatio?: number;
+}
+
+export type DockStatus =
+  | 'disabled'
+  | 'unavailable'
+  | 'waiting-for-pip'
+  | 'suspended'
+  | 'docked'
+  | 'undocked';
+
 export interface PlaybackTickMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
   readonly type: 'playback-tick';
@@ -95,6 +108,7 @@ export interface PlaybackTickMessage {
   readonly paused: boolean;
   readonly playbackRate: number;
   readonly sentAtEpochMs: number;
+  readonly pip?: PipState;
 }
 
 export interface TabListMessage {
@@ -116,7 +130,9 @@ export type CompanionCommandAction =
   | { readonly action: 'seek-relative'; readonly deltaMs: number }
   | { readonly action: 'seek-to'; readonly timeMs: number }
   | { readonly action: 'pin-tab'; readonly tabId: number | null }
-  | { readonly action: 'focus-tab'; readonly tabId?: number };
+  | { readonly action: 'focus-tab'; readonly tabId?: number }
+  | { readonly action: 'exit-pip' }
+  | { readonly action: 'prompt-pip' };
 
 export interface CommandEpisodeExpectation {
   readonly expectedEpisodeKey?: string;
@@ -160,6 +176,28 @@ export interface PongMessage {
   readonly sentAtEpochMs: number;
 }
 
+export interface PaneLayoutMessage {
+  readonly version: typeof COMPANION_PROTOCOL_VERSION;
+  readonly type: 'pane-layout';
+  readonly dockSlotVisible: boolean;
+  readonly dockEnabled: boolean;
+  readonly paneWidth: number;
+  readonly slotTopOffset: number;
+  readonly slotInsetX: number;
+}
+
+export interface OverlayControlMessage {
+  readonly version: typeof COMPANION_PROTOCOL_VERSION;
+  readonly type: 'overlay-control';
+  readonly visible?: boolean;
+  readonly toggleVisible?: boolean;
+  readonly dockEnabled?: boolean;
+  readonly redock?: boolean;
+  readonly browserPid?: number;
+  readonly dockStatus?: DockStatus;
+  readonly overlayVisible?: boolean;
+}
+
 export type CompanionWireMessage =
   | SessionSnapshotMessage
   | PlaybackTickMessage
@@ -167,6 +205,8 @@ export type CompanionWireMessage =
   | TabClosedMessage
   | CompanionCommandMessage
   | CommandAckMessage
+  | PaneLayoutMessage
+  | OverlayControlMessage
   | RequestSyncMessage
   | PingMessage
   | PongMessage;
@@ -191,12 +231,15 @@ export interface ContentTickPortMessage {
   readonly paused: boolean;
   readonly playbackRate: number;
   readonly sentAtEpochMs: number;
+  readonly pip?: PipState;
 }
 
 export type ContentCommandAction =
   | { readonly action: 'toggle-play' }
   | { readonly action: 'seek-relative'; readonly deltaMs: number }
-  | { readonly action: 'seek-to'; readonly timeMs: number };
+  | { readonly action: 'seek-to'; readonly timeMs: number }
+  | { readonly action: 'exit-pip' }
+  | { readonly action: 'prompt-pip' };
 
 export const DISNEY_COMPANION_PLAYBACK_CHANNEL = 'duetsub-companion-disney';
 export const DISNEY_COMPANION_TIMEOUT_MS = 4_000;
@@ -245,6 +288,10 @@ export function parseCompanionWireMessage(
       return parseCompanionCommandMessage(raw);
     case 'command-ack':
       return parseCommandAckMessage(raw);
+    case 'pane-layout':
+      return parsePaneLayoutMessage(raw);
+    case 'overlay-control':
+      return parseOverlayControlMessage(raw);
     case 'request-sync':
       return {
         version: COMPANION_PROTOCOL_VERSION,
@@ -384,6 +431,7 @@ interface TickPayload {
   readonly paused: boolean;
   readonly playbackRate: number;
   readonly sentAtEpochMs: number;
+  readonly pip?: PipState;
 }
 
 function parseTickPayload(
@@ -399,12 +447,15 @@ function parseTickPayload(
   ) {
     return undefined;
   }
+  const pip = parseOptionalPipState(raw.pip);
+  if (!pip.ok) return undefined;
   return {
     generation,
     timeMs: raw.timeMs,
     paused: raw.paused,
     playbackRate: raw.playbackRate,
     sentAtEpochMs: raw.sentAtEpochMs,
+    ...(pip.value === undefined ? {} : { pip: pip.value }),
   };
 }
 
@@ -498,6 +549,10 @@ function parseCompanionCommandMessage(
         ? { ...base, action: 'focus-tab' }
         : { ...base, action: 'focus-tab', tabId: tab.value };
     }
+    case 'exit-pip':
+      return { ...base, action: 'exit-pip' };
+    case 'prompt-pip':
+      return { ...base, action: 'prompt-pip' };
     default:
       return undefined;
   }
@@ -524,6 +579,10 @@ function parseContentCommandPortMessage(
     case 'seek-to':
       if (!isNonNegativeFinite(raw.timeMs)) return undefined;
       return { ...base, action: 'seek-to', timeMs: raw.timeMs };
+    case 'exit-pip':
+      return { ...base, action: 'exit-pip' };
+    case 'prompt-pip':
+      return { ...base, action: 'prompt-pip' };
     default:
       return undefined;
   }
@@ -700,6 +759,116 @@ function parseOptionalTabId(
   if (value === undefined) return { ok: true };
   if (isNonNegativeInteger(value)) return { ok: true, value };
   return { ok: false };
+}
+
+function parsePaneLayoutMessage(
+  raw: Record<string, unknown>,
+): PaneLayoutMessage | undefined {
+  if (
+    typeof raw.dockSlotVisible !== 'boolean' ||
+    typeof raw.dockEnabled !== 'boolean' ||
+    !isNonNegativeFinite(raw.paneWidth) ||
+    !isNonNegativeFinite(raw.slotTopOffset) ||
+    !isNonNegativeFinite(raw.slotInsetX)
+  ) {
+    return undefined;
+  }
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'pane-layout',
+    dockSlotVisible: raw.dockSlotVisible,
+    dockEnabled: raw.dockEnabled,
+    paneWidth: raw.paneWidth,
+    slotTopOffset: raw.slotTopOffset,
+    slotInsetX: raw.slotInsetX,
+  };
+}
+
+function parseOverlayControlMessage(
+  raw: Record<string, unknown>,
+): OverlayControlMessage | undefined {
+  if (raw.visible !== undefined && typeof raw.visible !== 'boolean') {
+    return undefined;
+  }
+  if (
+    raw.toggleVisible !== undefined &&
+    typeof raw.toggleVisible !== 'boolean'
+  ) {
+    return undefined;
+  }
+  if (raw.dockEnabled !== undefined && typeof raw.dockEnabled !== 'boolean') {
+    return undefined;
+  }
+  if (raw.redock !== undefined && typeof raw.redock !== 'boolean') {
+    return undefined;
+  }
+  if (
+    raw.browserPid !== undefined &&
+    (!isNonNegativeInteger(raw.browserPid) || raw.browserPid <= 0)
+  ) {
+    return undefined;
+  }
+  if (raw.dockStatus !== undefined && !isDockStatus(raw.dockStatus)) {
+    return undefined;
+  }
+  if (
+    raw.overlayVisible !== undefined &&
+    typeof raw.overlayVisible !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return {
+    version: COMPANION_PROTOCOL_VERSION,
+    type: 'overlay-control',
+    ...(raw.visible === undefined ? {} : { visible: raw.visible }),
+    ...(raw.toggleVisible === undefined
+      ? {}
+      : { toggleVisible: raw.toggleVisible }),
+    ...(raw.dockEnabled === undefined ? {} : { dockEnabled: raw.dockEnabled }),
+    ...(raw.redock === undefined ? {} : { redock: raw.redock }),
+    ...(raw.browserPid === undefined ? {} : { browserPid: raw.browserPid }),
+    ...(raw.dockStatus === undefined ? {} : { dockStatus: raw.dockStatus }),
+    ...(raw.overlayVisible === undefined
+      ? {}
+      : { overlayVisible: raw.overlayVisible }),
+  };
+}
+
+function parseOptionalPipState(
+  value: unknown,
+): { readonly ok: true; readonly value?: PipState } | { readonly ok: false } {
+  if (value === undefined) return { ok: true };
+  if (!isRecord(value) || typeof value.active !== 'boolean') {
+    return { ok: false };
+  }
+  if (
+    value.aspectRatio !== undefined &&
+    (!isPositiveFinite(value.aspectRatio) ||
+      value.aspectRatio < 0.25 ||
+      value.aspectRatio > 4.0)
+  ) {
+    return { ok: false };
+  }
+  return {
+    ok: true,
+    value: {
+      active: value.active,
+      ...(value.aspectRatio === undefined
+        ? {}
+        : { aspectRatio: value.aspectRatio }),
+    },
+  };
+}
+
+function isDockStatus(value: unknown): value is DockStatus {
+  return (
+    value === 'disabled' ||
+    value === 'unavailable' ||
+    value === 'waiting-for-pip' ||
+    value === 'suspended' ||
+    value === 'docked' ||
+    value === 'undocked'
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {

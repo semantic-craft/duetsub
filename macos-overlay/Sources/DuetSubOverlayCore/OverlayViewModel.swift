@@ -37,6 +37,11 @@ public struct DiagnosticsSnapshot: Codable, Equatable {
     public let state: OverlayState
     public let displayMode: DisplayMode
     public let isLocked: Bool
+    public let isVisible: Bool
+    public let pipActive: Bool
+    public let dockEnabled: Bool
+    public let dockStatus: DockStatus
+    public let browserPid: Int?
     public let activeTabId: Int?
     public let episodeKey: String?
     public let title: String?
@@ -60,6 +65,12 @@ public final class OverlayViewModel {
     public private(set) var state: OverlayState = .waitingForServer
     public var displayMode: DisplayMode = .bilingual
     public var isLocked = false
+    public var isVisible = true
+    public var dockEnabled = true
+    public var dockStatus: DockStatus = .waitingForPip
+    public var browserPid: Int?
+    public private(set) var paneLayout: PaneLayout?
+    public private(set) var pipState: PipState?
     private var snapshot: SessionSnapshot?
     private var timeline = LyricsTimeline(lines: [])
     private var clock = SubtitleClock()
@@ -92,6 +103,10 @@ public final class OverlayViewModel {
             activeTabId = nil
             clearSession()
             lastCommandAck = nil
+            if state == .waitingForServer || state == .connecting {
+                paneLayout = nil
+                browserPid = nil
+            }
         }
     }
 
@@ -121,9 +136,24 @@ public final class OverlayViewModel {
                   incoming.playbackRate.isFinite, incoming.playbackRate > 0 else { return }
             if let tick = clock.tick, incoming.generation < tick.generation { return }
             clock.reconcile(incoming, nowPerfMs: nowPerfMs, nowEpochMs: nowEpochMs)
+            pipState = incoming.pip
             tickCount += 1
         case .commandAck(let ack):
             lastCommandAck = ack
+        case .paneLayout(let layout):
+            paneLayout = layout
+        case .overlayControl(let control):
+            if let visible = control.visible {
+                isVisible = visible
+            } else if control.toggleVisible == true {
+                isVisible.toggle()
+            }
+            if let enabled = control.dockEnabled {
+                dockEnabled = enabled
+            }
+            if let pid = control.browserPid, pid > 0 {
+                browserPid = pid
+            }
         default:
             break
         }
@@ -157,6 +187,7 @@ public final class OverlayViewModel {
         snapshot = nil
         timeline = LyricsTimeline(lines: [])
         clock = SubtitleClock()
+        pipState = nil
         if state == .active { state = .waitingForTab }
     }
 
@@ -188,6 +219,8 @@ public final class OverlayViewModel {
         let activeLine = activeIndex.map { timeline.lines[$0] }
         return DiagnosticsSnapshot(
             state: state, displayMode: displayMode, isLocked: isLocked,
+            isVisible: isVisible, pipActive: pipState?.active ?? false,
+            dockEnabled: dockEnabled, dockStatus: dockStatus, browserPid: browserPid,
             activeTabId: activeTabId, episodeKey: snapshot?.episodeKey, title: snapshot?.title,
             siteLabel: snapshot.map { Self.siteLabel(for: $0.siteId.rawValue) },
             generation: tick?.generation ?? snapshot?.generation,

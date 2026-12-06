@@ -9,6 +9,7 @@ private let rim = NSColor.white.withAlphaComponent(0.14)
 
 private final class OverlayContentView: NSView {
     var onPointer: ((NSPoint?) -> Void)?
+    var onRightClick: ((NSEvent) -> Void)?
     var interactiveRect = NSRect.zero {
         didSet {
             if interactiveRect != oldValue { updateTrackingAreas() }
@@ -31,6 +32,7 @@ private final class OverlayContentView: NSView {
     override func mouseEntered(with event: NSEvent) { mouseMoved(with: event) }
     override func mouseMoved(with event: NSEvent) { onPointer?(convert(event.locationInWindow, from: nil)) }
     override func mouseExited(with event: NSEvent) { onPointer?(nil) }
+    override func rightMouseDown(with event: NSEvent) { onRightClick?(event) }
 }
 
 private final class HUDSurface: NSView {
@@ -120,10 +122,11 @@ private final class ToolbarPillButton: NSButton {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func configure(_ label: String, symbol name: String? = nil, style: Style = .plain) {
-        guard label != title || name != symbolName || style != self.style else { return }
+    func configure(_ label: String, symbol name: String? = nil, style: Style = .plain, accessibilityLabel: String? = nil) {
+        let accessible = accessibilityLabel ?? label
+        guard label != title || name != symbolName || style != self.style || accessible != self.accessibilityLabel() else { return }
         title = label
-        setAccessibilityLabel(label)
+        setAccessibilityLabel(accessible)
         self.style = style
         if name != symbolName {
             symbolName = name
@@ -135,8 +138,8 @@ private final class ToolbarPillButton: NSButton {
     }
 
     override var intrinsicContentSize: NSSize {
-        let textWidth = (title as NSString).size(withAttributes: [.font: labelFont]).width
-        let leading = symbol == nil ? 0 : iconWidth + iconSpacing
+        let textWidth = title.isEmpty ? 0 : (title as NSString).size(withAttributes: [.font: labelFont]).width
+        let leading = symbol == nil ? 0 : iconWidth + (title.isEmpty ? 0 : iconSpacing)
         return NSSize(width: max(minimumWidth, ceil(textWidth) + leading + 2 * horizontalPadding), height: 24)
     }
 
@@ -160,17 +163,19 @@ private final class ToolbarPillButton: NSButton {
 
         let color = isEnabled ? foreground : foreground.withAlphaComponent(0.42)
         let text = NSAttributedString(string: title, attributes: [.font: labelFont, .foregroundColor: color])
-        let leading = symbol == nil ? 0 : iconWidth + iconSpacing
-        let contentWidth = leading + text.size().width
+        let leading = symbol == nil ? 0 : iconWidth + (title.isEmpty ? 0 : iconSpacing)
+        let contentWidth = leading + (title.isEmpty ? 0 : text.size().width)
         var x = max(horizontalPadding, floor((bounds.width - contentWidth) / 2))
         if let symbol {
             let icon = symbol.withSymbolConfiguration(.init(paletteColors: [color])) ?? symbol
             let rect = NSRect(x: x + (iconWidth - icon.size.width) / 2, y: (bounds.height - icon.size.height) / 2,
                               width: icon.size.width, height: icon.size.height)
             icon.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
-            x += iconWidth + iconSpacing
+            x += leading
         }
-        text.draw(at: NSPoint(x: x, y: (bounds.height - text.size().height) / 2))
+        if !title.isEmpty {
+            text.draw(at: NSPoint(x: x, y: (bounds.height - text.size().height) / 2))
+        }
     }
 }
 
@@ -181,6 +186,9 @@ final class SubtitlePanel: NSPanel {
     var onCommand: ((CommandAction) -> Void)?
     var onCycleMode: (() -> Void)?
     var onToggleLock: (() -> Void)?
+    var onHide: (() -> Void)?
+    var onQuit: (() -> Void)?
+    var onResetPosition: (() -> Void)?
 
     private let root = OverlayContentView()
     private let plate = HUDSurface(radius: 18, tint: NSColor(calibratedRed: 16/255, green: 17/255, blue: 21/255, alpha: 0.86),
@@ -194,12 +202,13 @@ final class SubtitlePanel: NSPanel {
     private let progressFill = CALayer()
     private let tally = NSTextField(labelWithString: "")
     private let tallyDot = NSView()
-    private let separators = (0..<3).map { _ in NSView() }
+    private let separators = (0..<4).map { _ in NSView() }
     private let seekButton = ToolbarPillButton(monospaced: true)
     private let playButton = ToolbarPillButton(padding: 10, minWidth: 62)
     private let modeButton = ToolbarPillButton(minWidth: 52)
     private let focusButton = ToolbarPillButton()
     private let lockButton = ToolbarPillButton(minWidth: 78)
+    private let closeButton = ToolbarPillButton(padding: 7, minWidth: 26)
     private let alwaysShowControls: Bool
     private let plateWidth: CGFloat
 
@@ -211,6 +220,7 @@ final class SubtitlePanel: NSPanel {
 
     private var presentation: Presentation?
     private var hovered = false
+    private var temporaryUnlock = false
     private var toolbarShown = false
     private var hoveredPlateHeightFloor: CGFloat = 0
     private var hoverExitTimer: Timer?
@@ -272,6 +282,7 @@ final class SubtitlePanel: NSPanel {
         root.wantsLayer = true
         root.clipsToBounds = false
         root.onPointer = { [weak self] point in self?.updateHover(at: point) }
+        root.onRightClick = { [weak self] event in self?.showContextMenu(with: event) }
         root.addSubview(plate)
         root.addSubview(microToolbar)
         microToolbar.isHidden = true
@@ -302,8 +313,11 @@ final class SubtitlePanel: NSPanel {
         configureButton(modeButton, action: #selector(cycleMode))
         configureButton(focusButton, action: #selector(focusTab))
         configureButton(lockButton, action: #selector(toggleLock))
+        configureButton(closeButton, action: #selector(closeAction))
         seekButton.configure("-5s")
-        focusButton.configure("看画面", symbol: "arrow.up.right.square")
+        focusButton.configure("去浏览器", symbol: "arrow.up.right.square")
+        closeButton.configure("", symbol: "xmark", accessibilityLabel: "隐藏字幕条")
+        closeButton.toolTip = "单击隐藏 · ⌥+单击或右键退出"
         resetPosition()
     }
 
@@ -334,12 +348,28 @@ final class SubtitlePanel: NSPanel {
             if next.captions != previous?.captions { layoutCaptions(next.captions) }
             updateToolbar(next)
             if next.locked != previous?.locked {
-                ignoresMouseEvents = next.locked
+                if !next.locked { temporaryUnlock = false }
+                ignoresMouseEvents = next.locked && !temporaryUnlock
                 resetHover()
-                if !next.locked, isVisible { updateHover(at: mouseLocationOutsideOfEventStream) }
+                if !ignoresMouseEvents, isVisible { updateHover(at: mouseLocationOutsideOfEventStream) }
             }
         }
         updateProgress(snapshot.cueProgress)
+    }
+
+    func setTemporaryUnlock(_ active: Bool) {
+        let effective = active && (presentation?.locked == true)
+        guard temporaryUnlock != effective else { return }
+        temporaryUnlock = effective
+        ignoresMouseEvents = (presentation?.locked == true) && !temporaryUnlock
+        if let presentation {
+            updateToolbar(presentation)
+        }
+        if temporaryUnlock {
+            updateToolbarVisibility(immediate: true)
+        } else {
+            resetHover()
+        }
     }
 
     private func layoutCaptions(_ captions: Captions) {
@@ -398,7 +428,7 @@ final class SubtitlePanel: NSPanel {
     }
 
     private func updateProgress(_ progress: Double?) {
-        let width = progressTrack.bounds.width * (progress ?? 0)
+        let width = (progressTrack.bounds.width * (progress ?? 0)).rounded()
         let hidden = progress == nil
         guard progressFill.frame.width != width || progressTrack.isHidden != hidden else { return }
         CATransaction.begin()
@@ -415,8 +445,12 @@ final class SubtitlePanel: NSPanel {
         tallyDot.layer?.backgroundColor = (next.playing ? green : amber).cgColor
         playButton.configure(next.playing ? "暂停" : "播放", symbol: next.playing ? "pause.fill" : "play.fill", style: .playback)
         modeButton.configure(next.mode.label)
-        lockButton.configure(next.locked ? "已点穿" : "点穿锁定", symbol: next.locked ? "lock.fill" : "lock",
-                             style: next.locked ? .locked : .plain)
+        if next.locked && temporaryUnlock {
+            lockButton.configure("松开 ⌥ 恢复点穿 · 点此解锁", symbol: "lock.open.fill", style: .locked)
+        } else {
+            lockButton.configure(next.locked ? "已点穿" : "点穿锁定", symbol: next.locked ? "lock.fill" : "lock",
+                                 style: next.locked ? .locked : .plain)
+        }
         seekButton.isEnabled = next.canControl
         playButton.isEnabled = next.canControl
         focusButton.isEnabled = next.canFocus
@@ -431,7 +465,9 @@ final class SubtitlePanel: NSPanel {
             (modeButton, modeButton.intrinsicContentSize, 6),
             (focusButton, focusButton.intrinsicContentSize, 4),
             (separators[2], NSSize(width: 1, height: 14), 6),
-            (lockButton, lockButton.intrinsicContentSize, 6)
+            (lockButton, lockButton.intrinsicContentSize, 6),
+            (separators[3], NSSize(width: 1, height: 14), 6),
+            (closeButton, closeButton.intrinsicContentSize, 6)
         ]
         var x = tallyDot.frame.maxX + 5 + max(50, ceil(tally.frame.width)) + 6
         for (item, size, spacing) in items {
@@ -492,7 +528,7 @@ final class SubtitlePanel: NSPanel {
     }
 
     private func updateToolbarVisibility(immediate: Bool = false) {
-        let show = !ignoresMouseEvents && (alwaysShowControls || hovered)
+        let show = !ignoresMouseEvents && (alwaysShowControls || hovered || temporaryUnlock)
         guard toolbarShown != show || immediate else { return }
         toolbarShown = show
         if show {
@@ -516,6 +552,8 @@ final class SubtitlePanel: NSPanel {
     }
 
     override func orderOut(_ sender: Any?) {
+        temporaryUnlock = false
+        ignoresMouseEvents = presentation?.locked ?? false
         super.orderOut(sender)
         resetHover()
     }
@@ -527,9 +565,44 @@ final class SubtitlePanel: NSPanel {
         setFrameOrigin(NSPoint(x: visible.midX - frame.width / 2, y: y))
     }
 
+    private func showContextMenu(with event: NSEvent) {
+        let menu = NSMenu(title: "DuetSubOverlay")
+        let hideItem = NSMenuItem(title: "隐藏字幕条 (⌃⌥D)", action: #selector(hideFromMenu), keyEquivalent: "")
+        hideItem.target = self
+        menu.addItem(hideItem)
+
+        let lockTitle = presentation?.locked == true ? "解除点穿锁定 (⌃⌥L)" : "点穿锁定 (⌃⌥L)"
+        let lockMenuItem = NSMenuItem(title: lockTitle, action: #selector(toggleLock), keyEquivalent: "")
+        lockMenuItem.target = self
+        menu.addItem(lockMenuItem)
+
+        let resetItem = NSMenuItem(title: "重置位置", action: #selector(resetPositionFromMenu), keyEquivalent: "")
+        resetItem.target = self
+        menu.addItem(resetItem)
+
+        menu.addItem(.separator())
+
+        let quitItem = NSMenuItem(title: "彻底退出 DuetSubOverlay", action: #selector(quitFromMenu), keyEquivalent: "")
+        quitItem.target = self
+        menu.addItem(quitItem)
+
+        NSMenu.popUpContextMenu(menu, with: event, for: root)
+    }
+
     @objc private func seekBack() { onCommand?(.seekRelative(-5000)) }
     @objc private func togglePlayback() { onCommand?(.togglePlay) }
     @objc private func cycleMode() { onCycleMode?() }
     @objc private func focusTab() { onCommand?(.focusTab(nil)) }
     @objc private func toggleLock() { onToggleLock?() }
+    @objc private func closeAction() {
+        // When Option is held solely to escape click-through lock, hide instead of terminating the daemon.
+        if !temporaryUnlock && NSEvent.modifierFlags.contains(.option) {
+            onQuit?()
+        } else {
+            onHide?()
+        }
+    }
+    @objc private func hideFromMenu() { onHide?() }
+    @objc private func resetPositionFromMenu() { onResetPosition?() }
+    @objc private func quitFromMenu() { onQuit?() }
 }

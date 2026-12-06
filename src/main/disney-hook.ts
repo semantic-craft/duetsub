@@ -115,13 +115,15 @@ async function controlDisneyPlayback(
     if (typeof toggle !== 'function') return;
     expectedPaused = !paused;
     await toggle.call(player);
-  } else {
+  } else if (command.action === 'seek-relative' || command.action === 'seek-to') {
     if (typeof player.seek !== 'function') return;
     const start = readProgramTime(info?.seekableStartMs) ?? 0;
     const end = readProgramTime(info?.seekableEndMs) ?? 86_400_000;
     const requested = command.action === 'seek-relative' ? timeMs + command.deltaMs : command.timeMs;
     targetMs = Math.round(Math.min(Math.max(start, requested), end));
     player.seek(targetMs);
+  } else {
+    return;
   }
 
   while (ownsPlayer() && Date.now() < deadline) {

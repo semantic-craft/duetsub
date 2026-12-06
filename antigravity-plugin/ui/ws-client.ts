@@ -5,6 +5,8 @@ import {
   type CommandEpisodeExpectation,
   type CompanionCommandAction,
   type CompanionCommandMessage,
+  type OverlayControlMessage,
+  type PaneLayoutMessage,
   type PlaybackTickMessage,
   type PongMessage,
   type SessionSnapshotMessage,
@@ -75,6 +77,8 @@ export interface CompanionPaneWsClientOptions {
   readonly onTick?: (message: PlaybackTickMessage) => void;
   readonly onTabClosed?: (message: TabClosedMessage) => void;
   readonly onCommandAck?: (message: CommandAckMessage) => void;
+  readonly onPaneLayout?: (message: PaneLayoutMessage) => void;
+  readonly onOverlayControl?: (message: OverlayControlMessage) => void;
 }
 
 interface PendingCommand {
@@ -98,6 +102,8 @@ export class CompanionPaneWsClient {
   private readonly onTick?: (message: PlaybackTickMessage) => void;
   private readonly onTabClosed?: (message: TabClosedMessage) => void;
   private readonly onCommandAck?: (message: CommandAckMessage) => void;
+  private readonly onPaneLayout?: (message: PaneLayoutMessage) => void;
+  private readonly onOverlayControl?: (message: OverlayControlMessage) => void;
 
   private wsUrl: string | null = null;
   private sessionToken: string | null = null;
@@ -128,6 +134,8 @@ export class CompanionPaneWsClient {
     this.onTick = options.onTick;
     this.onTabClosed = options.onTabClosed;
     this.onCommandAck = options.onCommandAck;
+    this.onPaneLayout = options.onPaneLayout;
+    this.onOverlayControl = options.onOverlayControl;
   }
 
   getStatus(): PaneConnectionStatus {
@@ -220,6 +228,72 @@ export class CompanionPaneWsClient {
         );
       }
     });
+  }
+
+  sendPaneLayout(
+    layout: Omit<PaneLayoutMessage, 'version' | 'type'>,
+  ): boolean {
+    if (
+      this.disposed ||
+      this.socket === null ||
+      this.socket.readyState !== WS_READY_STATE_OPEN
+    ) {
+      return false;
+    }
+    const message: PaneLayoutMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'pane-layout',
+      dockSlotVisible: layout.dockSlotVisible,
+      dockEnabled: layout.dockEnabled,
+      paneWidth: layout.paneWidth,
+      slotTopOffset: layout.slotTopOffset,
+      slotInsetX: layout.slotInsetX,
+    };
+    try {
+      this.socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  sendOverlayControl(
+    control: Omit<OverlayControlMessage, 'version' | 'type'>,
+  ): boolean {
+    if (
+      this.disposed ||
+      this.socket === null ||
+      this.socket.readyState !== WS_READY_STATE_OPEN
+    ) {
+      return false;
+    }
+    const message: OverlayControlMessage = {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      ...(control.visible === undefined ? {} : { visible: control.visible }),
+      ...(control.toggleVisible === undefined
+        ? {}
+        : { toggleVisible: control.toggleVisible }),
+      ...(control.dockEnabled === undefined
+        ? {}
+        : { dockEnabled: control.dockEnabled }),
+      ...(control.redock === undefined ? {} : { redock: control.redock }),
+      ...(control.browserPid === undefined
+        ? {}
+        : { browserPid: control.browserPid }),
+      ...(control.dockStatus === undefined
+        ? {}
+        : { dockStatus: control.dockStatus }),
+      ...(control.overlayVisible === undefined
+        ? {}
+        : { overlayVisible: control.overlayVisible }),
+    };
+    try {
+      this.socket.send(JSON.stringify(message));
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   dispose(): void {
@@ -340,6 +414,12 @@ export class CompanionPaneWsClient {
         this.onCommandAck?.(message);
         return;
       }
+      case 'pane-layout':
+        this.onPaneLayout?.(message);
+        return;
+      case 'overlay-control':
+        this.onOverlayControl?.(message);
+        return;
       case 'companion-command':
       case 'request-sync':
       case 'pong':

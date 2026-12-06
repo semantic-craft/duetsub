@@ -20,7 +20,9 @@ import {
 import {
   CompanionContentBridge,
   NETFLIX_COMPANION_SEEK_CHANNEL,
+  isElementInPictureInPicture,
   readCompanionTitle,
+  readVideoPipState,
   requestNetflixCadmiumSeek,
   resolveCompanionEpisodeKey,
   toggleNativePictureInPicture,
@@ -30,6 +32,7 @@ import {
   type CompanionVideoLike,
   type CompanionWindowLike,
 } from '../src/content/companion-bridge';
+import { PIP_PROMPT_TIMEOUT_MS, showPipPrompt } from '../src/content/pip-prompt';
 import { createToggleView } from '../src/content/toggle-view';
 import { translate } from '../src/i18n';
 import type { SiteAdapter } from '../src/core/contracts';
@@ -1659,5 +1662,464 @@ describe('PiP toggle menu integration and i18n', () => {
     expect(onTogglePictureInPicture).toHaveBeenCalledTimes(1);
 
     view.destroy();
+  });
+
+  it('detects Shadow DOM PiP (Disney+ case), clamps aspectRatio, and handles exit-pip and prompt-pip commands', async () => {
+    const shadowHost = { tagName: 'DISNEY-PLAYER' };
+    const shadowRoot: { pictureInPictureElement: unknown } = {
+      pictureInPictureElement: null,
+    };
+    const exitPictureInPicture = vi.fn(async () => {
+      shadowRoot.pictureInPictureElement = null;
+      doc.pictureInPictureElement = null;
+    });
+    const doc: {
+      pictureInPictureEnabled: boolean;
+      pictureInPictureElement: unknown;
+      exitPictureInPicture: () => Promise<void>;
+    } = {
+      pictureInPictureEnabled: true,
+      pictureInPictureElement: null,
+      exitPictureInPicture,
+    };
+
+    const video = Object.assign(new FakeVideo(), {
+      videoWidth: 1920,
+      videoHeight: 1080,
+      disablePictureInPicture: true,
+      getRootNode: () => shadowRoot,
+      requestPictureInPicture: vi.fn(async () => {
+        shadowRoot.pictureInPictureElement = video;
+        doc.pictureInPictureElement = shadowHost;
+      }),
+    });
+
+    expect(isElementInPictureInPicture(video, doc)).toBe(false);
+    expect(readVideoPipState(video, doc)).toEqual({
+      active: false,
+      aspectRatio: 1920 / 1080,
+    });
+
+    expect(await toggleNativePictureInPicture(video, doc)).toBe(true);
+    expect(video.disablePictureInPicture).toBe(false);
+    expect(isElementInPictureInPicture(video, doc)).toBe(true);
+    expect(readVideoPipState(video, doc)).toEqual({
+      active: true,
+      aspectRatio: 1920 / 1080,
+    });
+
+    const extremeWide = { videoWidth: 1000, videoHeight: 100 };
+    const extremeTall = { videoWidth: 100, videoHeight: 1000 };
+    const zeroDim = { videoWidth: 0, videoHeight: 0 };
+    expect(readVideoPipState(extremeWide, doc)).toEqual({
+      active: false,
+      aspectRatio: 4.0,
+    });
+    expect(readVideoPipState(extremeTall, doc)).toEqual({
+      active: false,
+      aspectRatio: 0.25,
+    });
+    expect(readVideoPipState(zeroDim, doc)).toEqual({ active: false });
+
+    const pair = new FakePortPair(COMPANION_PORT_NAME, 44, 100);
+    const onPromptPip = vi.fn();
+    const bridge = new CompanionContentBridge(
+      {
+        siteId: 'disneyplus',
+        getVideo: () => video,
+        getPlaybackTimeMs: () => video.currentTime * 1_000,
+        getGeneration: () => ({
+          contentGeneration: 1,
+          selectionGeneration: 0,
+          clockGeneration: 1,
+        }),
+        onPromptPip,
+      },
+      {
+        connectPort: () => pair.content,
+        document: doc,
+        now: () => 20_000,
+      },
+    );
+
+    const gen = { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 };
+    bridge.syncTick({
+      generation: gen,
+      timeMs: 10_000,
+      paused: true,
+      playbackRate: 1,
+      pip: { active: true, aspectRatio: 16 / 9 },
+    });
+    bridge.syncTick({
+      generation: gen,
+      timeMs: 10_000,
+      paused: true,
+      playbackRate: 1,
+      pip: { active: true, aspectRatio: 16 / 9 },
+    });
+    expect(pair.contentSent).toHaveLength(1);
+
+    bridge.syncTick({
+      generation: gen,
+      timeMs: 10_000,
+      paused: true,
+      playbackRate: 1,
+      pip: { active: true, aspectRatio: 2.0 },
+    });
+    expect(pair.contentSent).toHaveLength(2);
+    expect(pair.contentSent[1]).toMatchObject({
+      type: 'content-tick',
+      pip: { active: true, aspectRatio: 2.0 },
+    });
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'prompt-while-active',
+      action: 'prompt-pip',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toContainEqual(
+        expect.objectContaining({
+          type: 'content-command-ack',
+          cmdId: 'prompt-while-active',
+          ok: true,
+        }),
+      );
+    });
+    expect(onPromptPip).not.toHaveBeenCalled();
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'exit-1',
+      action: 'exit-pip',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toContainEqual(
+        expect.objectContaining({
+          type: 'content-command-ack',
+          cmdId: 'exit-1',
+          ok: true,
+        }),
+      );
+    });
+    expect(exitPictureInPicture).toHaveBeenCalledTimes(1);
+    expect(isElementInPictureInPicture(video, doc)).toBe(false);
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'exit-already-out',
+      action: 'exit-pip',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toContainEqual(
+        expect.objectContaining({
+          type: 'content-command-ack',
+          cmdId: 'exit-already-out',
+          ok: true,
+        }),
+      );
+    });
+    expect(exitPictureInPicture).toHaveBeenCalledTimes(1);
+
+    pair.background.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'prompt-now',
+      action: 'prompt-pip',
+    });
+    await vi.waitFor(() => {
+      expect(pair.contentSent).toContainEqual(
+        expect.objectContaining({
+          type: 'content-command-ack',
+          cmdId: 'prompt-now',
+          ok: true,
+        }),
+      );
+    });
+    expect(onPromptPip).toHaveBeenCalledTimes(1);
+
+    bridge.destroy();
+  });
+
+  it('forwards pip ticks, handles prompt-pip (activate + forward + single ack), and forwards exit-pip in background bridge', async () => {
+    const connectListeners = new Set<(port: CompanionBackgroundPortLike) => void>();
+    const sockets: FakeWebSocket[] = [];
+    const tabUpdates: Array<{ readonly tabId: number; readonly active: boolean }> = [];
+    const windowUpdates: Array<{ readonly windowId: number; readonly focused: boolean }> = [];
+
+    const bridge = createCompanionBackgroundBridge({
+      onConnect: {
+        addListener: (cb) => connectListeners.add(cb),
+        removeListener: (cb) => connectListeners.delete(cb),
+      },
+      storage: { get: async () => ({}) },
+      tabs: {
+        update: async (tabId, props) => {
+          tabUpdates.push({ tabId, active: props.active });
+          return { windowId: 5 };
+        },
+      },
+      windows: {
+        update: async (windowId, info) => {
+          windowUpdates.push({ windowId, focused: info.focused });
+        },
+      },
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+      userAgent: 'Mozilla/5.0 Chrome/135.0',
+      now: () => 50_000,
+    });
+
+    const tab = new FakePortPair(COMPANION_PORT_NAME, 77, 5);
+    for (const listener of connectListeners) listener(tab.background);
+    tab.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-tick',
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      timeMs: 2_500,
+      paused: false,
+      playbackRate: 1,
+      sentAtEpochMs: 50_000,
+      pip: { active: true, aspectRatio: 16 / 9 },
+    });
+
+    await vi.waitFor(() => expect(sockets).toHaveLength(1));
+    sockets[0].emitOpen();
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'request-sync',
+    });
+    expect(sockets[0].sentMessages.at(-1)).toMatchObject({
+      type: 'playback-tick',
+      tabId: 77,
+      pip: { active: true, aspectRatio: 16 / 9 },
+    });
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'prompt-77',
+      targetTabId: 77,
+      action: 'prompt-pip',
+    });
+    expect(tab.backgroundSent).toContainEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'prompt-77',
+      action: 'prompt-pip',
+    });
+    tab.content.postMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command-ack',
+      cmdId: 'prompt-77',
+      ok: true,
+      handledAtEpochMs: 50_001,
+    });
+    await vi.waitFor(() => {
+      const acks = sockets[0].sentMessages.filter(
+        (m) => m.type === 'command-ack' && m.cmdId === 'prompt-77',
+      );
+      expect(acks).toHaveLength(1);
+      expect(acks[0]).toMatchObject({
+        type: 'command-ack',
+        cmdId: 'prompt-77',
+        ok: true,
+        browserHint: 'chrome',
+      });
+    });
+    expect(tabUpdates).toEqual([{ tabId: 77, active: true }]);
+    expect(windowUpdates).toEqual([{ windowId: 5, focused: true }]);
+
+    sockets[0].emitServerMessage({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId: 'exit-77',
+      targetTabId: 77,
+      action: 'exit-pip',
+    });
+    expect(tab.backgroundSent.at(-1)).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'content-command',
+      cmdId: 'exit-77',
+      action: 'exit-pip',
+    });
+
+    bridge.dispose();
+  });
+
+  it('shows and auto-dismisses the in-page PiP prompt pill and invokes requestPictureInPicture on click', async () => {
+    vi.useFakeTimers();
+
+    class PromptNode {
+      readonly tagName: string;
+      readonly dataset: Record<string, string> = {};
+      readonly attributes = new Map<string, string>();
+      readonly children: PromptNode[] = [];
+      className = '';
+      type = '';
+      textContent = '';
+      removed = false;
+      readonly #listeners = new Map<string, Array<(event: unknown) => void>>();
+
+      constructor(tagName: string) {
+        this.tagName = tagName;
+      }
+
+      attachShadow(): PromptNode {
+        const shadow = new PromptNode('shadow');
+        this.children.push(shadow);
+        return shadow;
+      }
+
+      append(...nodes: PromptNode[]): void {
+        this.children.push(...nodes);
+      }
+
+      setAttribute(name: string, value: string): void {
+        this.attributes.set(name, value);
+      }
+
+      addEventListener(type: string, cb: (event: unknown) => void): void {
+        const list = this.#listeners.get(type) ?? [];
+        list.push(cb);
+        this.#listeners.set(type, list);
+      }
+
+      removeEventListener(type: string, cb: (event: unknown) => void): void {
+        const list = this.#listeners.get(type);
+        if (!list) return;
+        const idx = list.indexOf(cb);
+        if (idx >= 0) list.splice(idx, 1);
+      }
+
+      click(): void {
+        for (const cb of this.#listeners.get('click') ?? []) {
+          cb({ stopPropagation() {} });
+        }
+      }
+
+      remove(): void {
+        this.removed = true;
+      }
+    }
+
+    const buttons: PromptNode[] = [];
+    vi.stubGlobal('document', {
+      pictureInPictureEnabled: true,
+      pictureInPictureElement: null,
+      createElement(tag: string) {
+        const node = new PromptNode(tag);
+        if (tag === 'button') buttons.push(node);
+        return node;
+      },
+    });
+
+    const player = new PromptNode('div');
+    const requestPictureInPicture = vi.fn(async () => undefined);
+    const video = Object.assign(new EventTarget(), {
+      disablePictureInPicture: false,
+      requestPictureInPicture,
+    });
+    const onEnterPip = vi.fn();
+    const onDismiss = vi.fn();
+
+    showPipPrompt(
+      player as unknown as HTMLElement,
+      video as unknown as HTMLVideoElement,
+      { onEnterPip, onDismiss },
+    );
+
+    const actionBtn = buttons.find((b) => b.className === 'action');
+    expect(actionBtn?.textContent).toContain('点击开启画中画');
+    actionBtn?.click();
+    expect(requestPictureInPicture).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(onEnterPip).toHaveBeenCalledTimes(1));
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(player.children[0].removed).toBe(true);
+
+    const onTimeoutDismiss = vi.fn();
+    showPipPrompt(
+      player as unknown as HTMLElement,
+      video as unknown as HTMLVideoElement,
+      { onDismiss: onTimeoutDismiss },
+    );
+    await vi.advanceTimersByTimeAsync(PIP_PROMPT_TIMEOUT_MS);
+    expect(onTimeoutDismiss).toHaveBeenCalledTimes(1);
+
+    const onEventDismiss = vi.fn();
+    showPipPrompt(
+      player as unknown as HTMLElement,
+      video as unknown as HTMLVideoElement,
+      { onDismiss: onEventDismiss },
+    );
+    video.dispatchEvent(new Event('enterpictureinpicture'));
+    expect(onEventDismiss).toHaveBeenCalledTimes(1);
+  });
+
+  it('mounts showPipPrompt into documentElement or fullscreenElement when present so player gesture overlays cannot swallow clicks', () => {
+    class SimpleNode {
+      readonly children: SimpleNode[] = [];
+      readonly dataset: Record<string, string> = {};
+      textContent = '';
+      className = '';
+      type = '';
+      parentElement: SimpleNode | null = null;
+      removed = false;
+
+      append(...nodes: SimpleNode[]): void {
+        for (const node of nodes) {
+          node.parentElement = this;
+          this.children.push(node);
+        }
+      }
+      attachShadow(): SimpleNode {
+        return new SimpleNode();
+      }
+      setAttribute(): void {}
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      remove(): void {
+        this.removed = true;
+      }
+    }
+
+    const docEl = new SimpleNode();
+    const fullscreenEl = new SimpleNode();
+    const player = new SimpleNode();
+    const docListeners = new Map<string, () => void>();
+    const fakeDoc: Record<string, unknown> = {
+      documentElement: docEl,
+      fullscreenElement: null,
+      createElement() {
+        return new SimpleNode();
+      },
+      addEventListener(type: string, cb: () => void) {
+        docListeners.set(type, cb);
+      },
+      removeEventListener(type: string) {
+        docListeners.delete(type);
+      },
+    };
+    vi.stubGlobal('document', fakeDoc);
+
+    const video = new EventTarget() as unknown as HTMLVideoElement;
+    const handle = showPipPrompt(player as unknown as HTMLElement, video, {
+      timeoutMs: 0,
+    });
+    expect(docEl.children).toHaveLength(1);
+    expect(player.children).toHaveLength(0);
+
+    fakeDoc.fullscreenElement = fullscreenEl;
+    docListeners.get('fullscreenchange')?.();
+    expect(fullscreenEl.children).toHaveLength(1);
+
+    handle.dismiss();
+    expect(docListeners.has('fullscreenchange')).toBe(false);
   });
 });

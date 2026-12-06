@@ -6,6 +6,7 @@ struct OverlayOptions {
     var sessionFile = SessionDiscovery.defaultPath()
     var diagnosticsFile: String?
     var controlsVisible = false
+    var dockEnabled = true
 
     init?(arguments: [String]) {
         var iterator = arguments.makeIterator()
@@ -19,13 +20,15 @@ struct OverlayOptions {
                 diagnosticsFile = path
             case "--controls-visible":
                 controlsVisible = true
+            case "--no-dock":
+                dockEnabled = false
             default:
                 return nil
             }
         }
     }
 
-    static let usage = "Usage: DuetSubOverlay [--session-file <path>] [--diagnostics-file <path>] [--controls-visible]"
+    static let usage = "Usage: DuetSubOverlay [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock]"
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -34,20 +37,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var panel: SubtitlePanel!
     private var client: WebSocketClient!
     private var watcher: SessionFileWatcher!
+    private var hotkeys: HotkeyController!
+    private var docker: WindowDocker!
     private var timer: Timer?
     private var statusItem: NSStatusItem?
     private let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let lockItem = NSMenuItem(title: "点穿锁定", action: nil, keyEquivalent: "")
+    private let lockItem = NSMenuItem(title: "点穿锁定 (⌃⌥L)", action: nil, keyEquivalent: "")
+    private let dockItem = NSMenuItem(title: "吸附到 AGY 侧栏", action: nil, keyEquivalent: "")
+    private let visibilityItem = NSMenuItem(title: "隐藏字幕条 (⌃⌥D)", action: nil, keyEquivalent: "")
     private var modeItems: [NSMenuItem] = []
     private var signals: [DispatchSourceSignal] = []
     private var lastWritten: DiagnosticsSnapshot?
     private var lastWriteMs = -Double.infinity
     private var retryDiagnosticsAfterMs = -Double.infinity
     private var diagnosticsErrorReported = false
+    private var lastSentOverlayVisible: Bool?
+    private var lastSentDockStatus: DockStatus?
 
     init(options: OverlayOptions) { self.options = options }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        model.dockEnabled = options.dockEnabled
+
         panel = SubtitlePanel(controlsVisible: options.controlsVisible)
         panel.onCommand = { [weak self] action in self?.send(action) }
         panel.onCycleMode = { [weak self] in
@@ -55,29 +66,60 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             self?.refresh()
         }
         panel.onToggleLock = { [weak self] in self?.toggleLock() }
+        panel.onHide = { [weak self] in self?.hidePanel() }
+        panel.onQuit = { [weak self] in self?.quit() }
+        panel.onResetPosition = { [weak self] in self?.resetPosition() }
+
         createMenu()
+
+        hotkeys = HotkeyController()
+        hotkeys.onToggleVisibility = { [weak self] in self?.toggleVisibility() }
+        hotkeys.onToggleLock = { [weak self] in self?.toggleLock() }
+        hotkeys.start()
+
+        docker = WindowDocker()
+        docker.onStatusChange = { [weak self] status in
+            guard let self else { return }
+            self.model.dockStatus = status
+            self.refresh()
+            self.broadcastOverlayStateIfNeeded()
+        }
+        docker.update(
+            dockEnabled: model.dockEnabled,
+            pipState: model.pipState,
+            paneLayout: model.paneLayout,
+            browserPid: model.browserPid
+        )
+        docker.start()
+        model.dockStatus = docker.status
+
         client = WebSocketClient(onStateChange: { [weak self] state in
-            self?.model.setConnectionState(state)
-            self?.refresh()
+            guard let self else { return }
+            let previousState = self.model.state
+            self.model.setConnectionState(state)
+            if state == .waitingForTab && (previousState == .waitingForServer || previousState == .connecting) {
+                self.lastSentOverlayVisible = nil
+                self.lastSentDockStatus = nil
+            }
+            self.syncDocker()
+            self.refresh()
+            self.broadcastOverlayStateIfNeeded()
         }, onMessage: { [weak self] message in
-            self?.model.receive(message, nowPerfMs: Self.monotonicMs, nowEpochMs: Date().timeIntervalSince1970 * 1000)
-            self?.refresh()
+            self?.handleMessage(message)
         })
+
         watcher = SessionFileWatcher(file: fileURL(options.sessionFile)) { [weak self] record in
             self?.client.updateSession(record)
         }
         watcher.start()
         installSignalHandlers()
-        refresh()
         showPanel()
-
-        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in self?.refresh() }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     func applicationWillTerminate(_ notification: Notification) {
-        timer?.invalidate()
+        stopRefreshTimer()
+        hotkeys?.stop()
+        docker?.stop()
         watcher?.stop()
         client?.stop()
         signals.forEach { $0.cancel() }
@@ -111,11 +153,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let parent = NSMenuItem(title: "显示模式", action: nil, keyEquivalent: "")
         menu.addItem(parent)
         menu.setSubmenu(modeMenu, for: parent)
+
         lockItem.action = #selector(toggleLock)
         lockItem.target = self
         menu.addItem(lockItem)
+
+        dockItem.action = #selector(toggleDock)
+        dockItem.target = self
+        menu.addItem(dockItem)
+
         addMenuItem("重置位置", action: #selector(resetPosition), to: menu)
-        addMenuItem("显示/隐藏", action: #selector(toggleVisibility), to: menu)
+
+        visibilityItem.action = #selector(toggleVisibility)
+        visibilityItem.target = self
+        menu.addItem(visibilityItem)
+
         menu.addItem(.separator())
         addMenuItem("退出", action: #selector(quit), to: menu)
         item.menu = menu
@@ -138,6 +190,75 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    private func handleMessage(_ message: CompanionMessage) {
+        model.receive(message, nowPerfMs: Self.monotonicMs, nowEpochMs: Date().timeIntervalSince1970 * 1000)
+
+        if case .overlayControl(let control) = message {
+            if model.isVisible != panel.isVisible {
+                if model.isVisible {
+                    showPanel()
+                } else {
+                    hidePanel()
+                }
+            }
+            if control.redock == true {
+                docker.redock()
+            }
+        }
+
+        syncDocker()
+        refresh()
+        broadcastOverlayStateIfNeeded()
+    }
+
+    private func syncDocker() {
+        docker.update(
+            dockEnabled: model.dockEnabled,
+            pipState: model.pipState,
+            paneLayout: model.paneLayout,
+            browserPid: model.browserPid
+        )
+        model.dockStatus = docker.status
+    }
+
+    private func broadcastOverlayStateIfNeeded() {
+        guard model.state == .waitingForTab || model.state == .active else { return }
+        guard lastSentOverlayVisible != model.isVisible || lastSentDockStatus != model.dockStatus else { return }
+        lastSentOverlayVisible = model.isVisible
+        lastSentDockStatus = model.dockStatus
+        client.send(.overlayControl(OverlayControl(
+            dockStatus: model.dockStatus,
+            overlayVisible: model.isVisible
+        )))
+    }
+
+    private func startRefreshTimer() {
+        guard timer == nil else { return }
+        let timer = Timer(timeInterval: 1.0 / 30, repeats: true) { [weak self] _ in
+            self?.handleRenderTick()
+        }
+        self.timer = timer
+        RunLoop.main.add(timer, forMode: .common)
+    }
+
+    private func stopRefreshTimer() {
+        timer?.invalidate()
+        timer = nil
+    }
+
+    private func handleRenderTick() {
+        guard panel.isVisible else {
+            stopRefreshTimer()
+            return
+        }
+        if model.isLocked {
+            panel.setTemporaryUnlock(NSEvent.modifierFlags.contains(.option))
+        } else {
+            panel.setTemporaryUnlock(false)
+        }
+        refresh()
+    }
+
     private func send(_ action: CommandAction) {
         guard let command = model.makeCommand(action) else { return }
         client.send(.companionCommand(command))
@@ -151,6 +272,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if summaryItem.title != summary { summaryItem.title = summary }
         let lockState: NSControl.StateValue = snapshot.isLocked ? .on : .off
         if lockItem.state != lockState { lockItem.state = lockState }
+        let dockState: NSControl.StateValue = snapshot.dockEnabled ? .on : .off
+        if dockItem.state != dockState { dockItem.state = dockState }
+        let visibilityTitle = snapshot.isVisible ? "隐藏字幕条 (⌃⌥D)" : "显示字幕条 (⌃⌥D)"
+        if visibilityItem.title != visibilityTitle { visibilityItem.title = visibilityTitle }
         for (mode, item) in zip(DisplayMode.allCases, modeItems) {
             let state: NSControl.StateValue = mode == snapshot.displayMode ? .on : .off
             if item.state != state { item.state = state }
@@ -163,6 +288,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let previous = lastWritten
         let changed = previous?.state != snapshot.state ||
             previous?.displayMode != snapshot.displayMode || previous?.isLocked != snapshot.isLocked ||
+            previous?.isVisible != snapshot.isVisible || previous?.pipActive != snapshot.pipActive ||
+            previous?.dockEnabled != snapshot.dockEnabled || previous?.dockStatus != snapshot.dockStatus ||
+            previous?.browserPid != snapshot.browserPid ||
             previous?.activeTabId != snapshot.activeTabId || previous?.generation != snapshot.generation ||
             previous?.siteLabel != snapshot.siteLabel ||
             previous?.snapshotCount != snapshot.snapshotCount || previous?.activeLine != snapshot.activeLine ||
@@ -170,7 +298,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             previous?.playbackRate != snapshot.playbackRate || previous?.lastCommandAck != snapshot.lastCommandAck ||
             previous?.canControlPlayback != snapshot.canControlPlayback ||
             (snapshot.paused == true && previous?.timeMs != snapshot.timeMs)
-        let periodic = snapshot.paused == false && now - lastWriteMs >= 500
+        let periodic = snapshot.isVisible && snapshot.paused == false && now - lastWriteMs >= 500
         guard changed || periodic, now >= retryDiagnosticsAfterMs else { return }
         do {
             let encoder = JSONEncoder()
@@ -195,22 +323,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func toggleLock() {
         model.isLocked.toggle()
+        if !model.isLocked { panel.setTemporaryUnlock(false) }
         refresh()
+    }
+
+    @objc private func toggleDock() {
+        model.dockEnabled.toggle()
+        syncDocker()
+        refresh()
+        broadcastOverlayStateIfNeeded()
     }
 
     @objc private func resetPosition() { panel.resetPosition() }
 
     @objc private func toggleVisibility() {
         if panel.isVisible {
-            panel.orderOut(nil)
+            hidePanel()
         } else {
             showPanel()
         }
     }
 
+    private func hidePanel() {
+        stopRefreshTimer()
+        model.isVisible = false
+        panel.orderOut(nil)
+        refresh()
+        broadcastOverlayStateIfNeeded()
+    }
+
     private func showPanel() {
+        model.isVisible = true
         panel.render(model.diagnostics(at: Self.monotonicMs))
         panel.orderFrontRegardless()
+        startRefreshTimer()
+        refresh()
+        broadcastOverlayStateIfNeeded()
     }
 
     @objc private func quit() { NSApplication.shared.terminate(nil) }

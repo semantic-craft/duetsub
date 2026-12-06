@@ -17,7 +17,11 @@ import {
   isStaleGeneration,
   type CompanionCommandAction,
   type CommandEpisodeExpectation,
+  type DockStatus,
+  type OverlayControlMessage,
   type PairedSubtitleLine,
+  type PaneLayoutMessage,
+  type PipState,
   type PlaybackTickMessage,
   type SessionSnapshotMessage,
   type TabClosedMessage,
@@ -44,6 +48,7 @@ import {
 import {
   CompanionPaneWsClient,
   type PaneConnectionStatus,
+  type WebSocketLike,
 } from './ws-client';
 
 declare global {
@@ -55,19 +60,48 @@ const PROGRAMMATIC_SCROLL_WINDOW_MS = 900;
 const SEEK_FEEDBACK_DURATION_MS = 320;
 const TOAST_AUTO_HIDE_MS = 2_600;
 const LYRICS_PANEL_ID = 'lyrics-panel';
+const MIN_DOCK_PANE_WIDTH = 280;
+const MIN_DOCK_SLOT_HEIGHT = 160;
+const DOCK_SLOT_INSET_X = 8;
+const DEFAULT_PIP_ASPECT_RATIO = 16 / 9;
+const LAYOUT_DELTA_THRESHOLD_PX = 2;
 const EMPTY_CURSOR: LyricsCursor = {
   activeIndex: -1,
   anchorIndex: -1,
   nextIndex: -1,
 };
 
+export interface DuetSubPaneControllerOptions {
+  readonly createWebSocket?: (url: string) => WebSocketLike;
+}
+
+export function computeVideoDockSlotHeight(
+  paneWidth: number,
+  aspectRatio?: number,
+): number {
+  const ratio =
+    aspectRatio !== undefined && Number.isFinite(aspectRatio) && aspectRatio > 0
+      ? aspectRatio
+      : DEFAULT_PIP_ASPECT_RATIO;
+  return Math.max(
+    MIN_DOCK_SLOT_HEIGHT,
+    Math.round((paneWidth - DOCK_SLOT_INSET_X * 2) / ratio),
+  );
+}
+
 interface PaneElements {
+  readonly shell: HTMLDivElement;
+  readonly header: HTMLElement;
   readonly statusDot: HTMLSpanElement;
   readonly showTitle: HTMLHeadingElement;
   readonly kickerText: HTMLSpanElement;
   readonly pinBtn: HTMLButtonElement;
   readonly headerSwitcher: HTMLDivElement;
   readonly tabSelect: HTMLSelectElement;
+  readonly videoDockSlot: HTMLDivElement;
+  readonly videoDockBanner: HTMLDivElement;
+  readonly videoDockBannerText: HTMLSpanElement;
+  readonly videoDockRedockBtn: HTMLButtonElement;
   readonly lyricsStage: HTMLDivElement;
   readonly emptyState: HTMLDivElement;
   readonly emptyTitle: HTMLParagraphElement;
@@ -79,6 +113,9 @@ interface PaneElements {
   readonly playPauseBtn: HTMLButtonElement;
   readonly modeButtons: readonly HTMLButtonElement[];
   readonly focusBtn: HTMLButtonElement;
+  readonly pipBtn: HTMLButtonElement;
+  readonly dockToggleBtn: HTMLButtonElement;
+  readonly overlayToggleBtn: HTMLButtonElement;
 }
 
 interface LyricRow {
@@ -86,15 +123,23 @@ interface LyricRow {
   readonly meterFill: HTMLSpanElement;
 }
 
-class DuetSubPaneController {
+export class DuetSubPaneController {
   private readonly elements: PaneElements;
   private readonly wsClient: CompanionPaneWsClient;
   private readonly app: App;
   private readonly stageResizeObserver: ResizeObserver;
+  private readonly shellResizeObserver: ResizeObserver;
 
   private tabList: TabListMessage | null = null;
   private snapshot: SessionSnapshotMessage | null = null;
   private clock: PlaybackClockState | undefined = undefined;
+  private pipState: PipState | undefined = undefined;
+  private dockEnabled = true;
+  private dockStatus: DockStatus = 'waiting-for-pip';
+  private overlayVisible = false;
+  private paneWidth = 0;
+  private headerHeight = 0;
+  private lastSentPaneLayout: Omit<PaneLayoutMessage, 'version' | 'type'> | null = null;
   private displayMode: SubtitleDisplayMode = 'bilingual';
   private scrollGuard: ScrollGuardState = createScrollGuardState();
   private connectionStatus: PaneConnectionStatus = 'disconnected';
@@ -112,22 +157,38 @@ class DuetSubPaneController {
   private seekingLineTimer: ReturnType<typeof setTimeout> | null = null;
   private seekingButton: HTMLButtonElement | null = null;
 
-  constructor(root: HTMLElement) {
+  constructor(root: HTMLElement, options: DuetSubPaneControllerOptions = {}) {
     this.elements = buildPaneDom(root);
-    this.app = new App({ name: 'DuetSub Companion', version: '0.3.0' }, {});
+    this.app = new App({ name: 'DuetSub Companion', version: '0.4.0' }, {});
     this.wsClient = new CompanionPaneWsClient({
+      ...(options.createWebSocket === undefined
+        ? {}
+        : { createWebSocket: options.createWebSocket }),
       fetchBootstrap: () => this.refreshBootstrapForReconnect(),
       onStatusChange: (status) => this.handleConnectionStatus(status),
       onTabList: (message) => this.handleTabList(message),
       onSnapshot: (message) => this.handleSnapshot(message),
       onTick: (message) => this.handleTick(message),
       onTabClosed: (message) => this.handleTabClosed(message),
+      onOverlayControl: (message) => this.handleOverlayControl(message),
     });
     this.stageResizeObserver = new ResizeObserver(() => this.centerCurrentLine('auto'));
     this.stageResizeObserver.observe(this.elements.lyricsStage);
+    this.shellResizeObserver = new ResizeObserver((entries) => {
+      const measuredWidth = entries[0]?.contentRect?.width;
+      this.measurePaneGeometry(measuredWidth);
+      this.renderWatchMode();
+      this.reportPaneLayoutIfChanged();
+    });
+    this.shellResizeObserver.observe(this.elements.shell);
+    this.measurePaneGeometry();
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('visibilitychange', this.handleVisibilityChange);
+    }
 
     this.bindDomEvents();
     this.renderChrome();
+    this.renderWatchMode();
     this.renderEmptyState();
   }
 
@@ -180,6 +241,10 @@ class DuetSubPaneController {
   dispose(): void {
     this.stopAnimationLoop();
     this.stageResizeObserver.disconnect();
+    this.shellResizeObserver.disconnect();
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('visibilitychange', this.handleVisibilityChange);
+    }
     this.clearScrollGuardTimer();
     this.clearToastTimer();
     this.clearSeekingFeedback();
@@ -245,6 +310,10 @@ class DuetSubPaneController {
       focusBtn,
       pinBtn,
       tabSelect,
+      pipBtn,
+      dockToggleBtn,
+      overlayToggleBtn,
+      videoDockRedockBtn,
     } = this.elements;
 
     lyricsStage.addEventListener(
@@ -340,6 +409,38 @@ class DuetSubPaneController {
       );
     });
 
+    pipBtn.addEventListener('click', () => {
+      const pipActive = this.pipState?.active === true;
+      void this.dispatchCommand({
+        action: pipActive ? 'exit-pip' : 'prompt-pip',
+      });
+    });
+
+    const handleRedock = (): void => {
+      this.dockEnabled = true;
+      this.dockStatus = 'waiting-for-pip';
+      this.renderWatchMode();
+      this.reportPaneLayoutIfChanged();
+      this.wsClient.sendOverlayControl({ redock: true, dockEnabled: true });
+    };
+
+    dockToggleBtn.addEventListener('click', () => {
+      if (this.dockStatus === 'undocked') {
+        handleRedock();
+        return;
+      }
+      this.dockEnabled = !this.dockEnabled;
+      this.wsClient.sendOverlayControl({ dockEnabled: this.dockEnabled });
+      this.renderWatchMode();
+      this.reportPaneLayoutIfChanged();
+    });
+
+    videoDockRedockBtn.addEventListener('click', handleRedock);
+
+    overlayToggleBtn.addEventListener('click', () => {
+      this.wsClient.sendOverlayControl({ toggleVisible: true });
+    });
+
     pinBtn.addEventListener('click', () => {
       if (this.tabList !== null && this.tabList.pinnedTabId !== null) {
         void this.dispatchCommand({ action: 'pin-tab', tabId: null });
@@ -394,11 +495,16 @@ class DuetSubPaneController {
 
     if (status === 'reconnecting') {
       this.showToast('连接中断，正在自动重连…', 'info', true);
-    } else if (status === 'connected' && this.persistentToast) {
-      this.hideToast();
+    } else if (status === 'connected') {
+      if (this.persistentToast) {
+        this.hideToast();
+      }
+      this.measurePaneGeometry();
+      this.reportPaneLayoutIfChanged(true);
     }
 
     this.renderChrome();
+    this.renderWatchMode();
     this.renderEmptyState();
   }
 
@@ -413,6 +519,7 @@ class DuetSubPaneController {
     }
 
     this.renderChrome();
+    this.renderWatchMode();
     this.renderEmptyState();
   }
 
@@ -441,6 +548,7 @@ class DuetSubPaneController {
 
     this.snapshot = message;
     if (switchedContext) {
+      this.pipState = undefined;
       this.resumeAutoFollow(false);
     }
 
@@ -450,6 +558,8 @@ class DuetSubPaneController {
       this.lastCenteredIndex = -1;
     }
     this.renderChrome();
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
     this.renderEmptyState();
     this.updateCursorVisuals(
       performance.now(),
@@ -480,8 +590,13 @@ class DuetSubPaneController {
       nowPerfMs,
       Date.now(),
     );
+    if (message.pip !== undefined) {
+      this.pipState = message.pip;
+    }
 
     this.renderChrome();
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
     this.updateCursorVisuals(
       nowPerfMs,
       isFirstTick ? 'auto' : 'smooth',
@@ -490,10 +605,26 @@ class DuetSubPaneController {
     this.syncAnimationLoop();
   }
 
+  private handleOverlayControl(message: OverlayControlMessage): void {
+    if (message.dockStatus !== undefined) {
+      this.dockStatus = message.dockStatus;
+    }
+    if (message.overlayVisible !== undefined) {
+      this.overlayVisible = message.overlayVisible;
+    }
+    if (message.dockEnabled !== undefined) {
+      this.dockEnabled = message.dockEnabled;
+    }
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
+  }
+
   private handleTabClosed(message: TabClosedMessage): void {
     if (this.snapshot !== null && this.snapshot.tabId === message.tabId) {
       this.clearDisplayedSession();
       this.renderChrome();
+      this.renderWatchMode();
+      this.reportPaneLayoutIfChanged();
       this.renderEmptyState();
     }
   }
@@ -501,6 +632,7 @@ class DuetSubPaneController {
   private clearDisplayedSession(): void {
     this.snapshot = null;
     this.clock = undefined;
+    this.pipState = undefined;
     this.lyricRows = [];
     this.lastCursor = EMPTY_CURSOR;
     this.lastCenteredIndex = -1;
@@ -868,6 +1000,140 @@ class DuetSubPaneController {
     focusBtn.disabled = !isConnected || !hasTarget;
   }
 
+  private readonly handleVisibilityChange = (): void => {
+    this.measurePaneGeometry();
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
+  };
+
+  private measurePaneGeometry(observedWidth?: number): void {
+    const shellWidth =
+      observedWidth !== undefined && Number.isFinite(observedWidth) && observedWidth >= 0
+        ? observedWidth
+        : this.elements.shell.getBoundingClientRect().width;
+    if (Number.isFinite(shellWidth) && shellWidth >= 0) {
+      this.paneWidth = shellWidth;
+    }
+    const headerRectHeight = this.elements.header.getBoundingClientRect().height;
+    if (Number.isFinite(headerRectHeight) && headerRectHeight >= 0) {
+      this.headerHeight = headerRectHeight;
+    }
+  }
+
+  private isDockSlotVisible(): boolean {
+    if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+      return false;
+    }
+    const pipActive = this.pipState?.active === true;
+    return (
+      pipActive &&
+      this.dockEnabled &&
+      this.paneWidth >= MIN_DOCK_PANE_WIDTH &&
+      this.dockStatus !== 'undocked' &&
+      this.dockStatus !== 'unavailable'
+    );
+  }
+
+  private renderWatchMode(): void {
+    const {
+      videoDockSlot,
+      videoDockBanner,
+      videoDockBannerText,
+      videoDockRedockBtn,
+      pipBtn,
+      dockToggleBtn,
+      overlayToggleBtn,
+    } = this.elements;
+
+    const isConnected = this.connectionStatus === 'connected';
+    const hasTarget = this.getActiveTargetTabId() !== undefined;
+    const pipActive = this.pipState?.active === true;
+    const dockSlotVisible = this.isDockSlotVisible();
+
+    videoDockSlot.hidden = !dockSlotVisible;
+    if (dockSlotVisible) {
+      const height = computeVideoDockSlotHeight(
+        this.paneWidth,
+        this.pipState?.aspectRatio,
+      );
+      videoDockSlot.style.height = `${height}px`;
+    } else {
+      videoDockSlot.style.height = '';
+    }
+
+    if (pipActive && this.dockStatus === 'undocked') {
+      videoDockBanner.hidden = false;
+      videoDockBannerText.textContent = '画中画已自由悬浮';
+      videoDockRedockBtn.hidden = false;
+      videoDockRedockBtn.disabled = !isConnected;
+    } else if (
+      pipActive &&
+      this.dockEnabled &&
+      this.paneWidth > 0 &&
+      this.paneWidth < MIN_DOCK_PANE_WIDTH &&
+      this.dockStatus !== 'unavailable'
+    ) {
+      videoDockBanner.hidden = false;
+      videoDockBannerText.textContent = '拉宽侧栏至 ≥280px 以吸附';
+      videoDockRedockBtn.hidden = true;
+    } else {
+      videoDockBanner.hidden = true;
+      videoDockBannerText.textContent = '';
+      videoDockRedockBtn.hidden = true;
+    }
+
+    pipBtn.textContent = pipActive ? '关画中画' : '画中画';
+    pipBtn.title = pipActive ? '退出视频画中画' : '在浏览器中开启视频画中画';
+    pipBtn.setAttribute('aria-label', pipBtn.title);
+    pipBtn.setAttribute('aria-pressed', String(pipActive));
+    pipBtn.disabled = !isConnected || !hasTarget;
+
+    dockToggleBtn.hidden = !pipActive;
+    dockToggleBtn.textContent = '吸附侧栏';
+    dockToggleBtn.disabled =
+      !isConnected || !pipActive || this.dockStatus === 'unavailable';
+    const dockPressed = this.dockEnabled && this.dockStatus !== 'undocked';
+    dockToggleBtn.setAttribute('aria-pressed', String(dockPressed));
+    dockToggleBtn.title =
+      this.dockStatus === 'undocked'
+        ? '重新吸附画中画到侧栏'
+        : this.dockEnabled
+          ? '暂停侧栏自动吸附'
+          : '启用侧栏自动吸附';
+    dockToggleBtn.setAttribute('aria-label', dockToggleBtn.title);
+
+    overlayToggleBtn.textContent = '字幕条';
+    overlayToggleBtn.disabled = !isConnected;
+    overlayToggleBtn.setAttribute('aria-pressed', String(this.overlayVisible));
+    overlayToggleBtn.title = this.overlayVisible
+      ? '隐藏桌面双语字幕条'
+      : '显示桌面双语字幕条';
+    overlayToggleBtn.setAttribute('aria-label', overlayToggleBtn.title);
+  }
+
+  private reportPaneLayoutIfChanged(force = false): void {
+    const next: Omit<PaneLayoutMessage, 'version' | 'type'> = {
+      dockSlotVisible: this.isDockSlotVisible(),
+      dockEnabled: this.dockEnabled,
+      paneWidth: Math.max(0, Math.round(this.paneWidth)),
+      slotTopOffset: Math.max(0, Math.round(this.headerHeight)),
+      slotInsetX: DOCK_SLOT_INSET_X,
+    };
+    const prev = this.lastSentPaneLayout;
+    const changed =
+      force ||
+      prev === null ||
+      prev.dockSlotVisible !== next.dockSlotVisible ||
+      prev.dockEnabled !== next.dockEnabled ||
+      Math.abs(prev.paneWidth - next.paneWidth) > LAYOUT_DELTA_THRESHOLD_PX ||
+      Math.abs(prev.slotTopOffset - next.slotTopOffset) > LAYOUT_DELTA_THRESHOLD_PX ||
+      Math.abs(prev.slotInsetX - next.slotInsetX) > LAYOUT_DELTA_THRESHOLD_PX;
+    if (!changed) return;
+    if (this.wsClient.sendPaneLayout(next)) {
+      this.lastSentPaneLayout = next;
+    }
+  }
+
   private renderEmptyState(): void {
     const { emptyState, emptyTitle, emptyDesc, lyricsList } = this.elements;
     const hasLines = this.lyricRows.length > 0;
@@ -907,7 +1173,12 @@ class DuetSubPaneController {
     const targetTabId =
       action.action === 'pin-tab' ? undefined : this.getActiveTargetTabId();
     let expectation: CommandEpisodeExpectation = {};
-    if (action.action !== 'pin-tab' && action.action !== 'focus-tab') {
+    if (
+      action.action !== 'pin-tab' &&
+      action.action !== 'focus-tab' &&
+      action.action !== 'prompt-pip' &&
+      action.action !== 'exit-pip'
+    ) {
       if (this.snapshot === null || this.snapshot.tabId !== targetTabId) {
         this.showToast('正在等待当前剧集同步', 'info', false);
         return;
@@ -926,6 +1197,10 @@ class DuetSubPaneController {
       }
       if (action.action === 'focus-tab') {
         this.showToast('已切回浏览器标签页', 'info', false);
+      } else if (action.action === 'prompt-pip') {
+        this.showToast('请在浏览器顶部点击开启画中画', 'info', false);
+      } else if (action.action === 'exit-pip') {
+        this.showToast('已关闭画中画', 'info', false);
       }
     } catch (error) {
       const text =
@@ -1021,6 +1296,32 @@ function buildPaneDom(root: HTMLElement): PaneElements {
 
   header.append(headerMain, headerSwitcher);
 
+  const videoDockSlot = document.createElement('div');
+  videoDockSlot.id = 'video-dock-slot';
+  videoDockSlot.className = 'video-dock-slot';
+  videoDockSlot.hidden = true;
+
+  const videoDockPill = document.createElement('span');
+  videoDockPill.className = 'video-dock-pill';
+  videoDockPill.textContent = '画中画吸附区';
+  videoDockSlot.appendChild(videoDockPill);
+
+  const videoDockBanner = document.createElement('div');
+  videoDockBanner.id = 'video-dock-banner';
+  videoDockBanner.className = 'video-dock-banner';
+  videoDockBanner.hidden = true;
+
+  const videoDockBannerText = document.createElement('span');
+  videoDockBannerText.className = 'video-dock-banner-text';
+
+  const videoDockRedockBtn = document.createElement('button');
+  videoDockRedockBtn.type = 'button';
+  videoDockRedockBtn.className = 'video-dock-redock-btn';
+  videoDockRedockBtn.textContent = '重新吸附';
+  videoDockRedockBtn.hidden = true;
+
+  videoDockBanner.append(videoDockBannerText, videoDockRedockBtn);
+
   const stageWrap = document.createElement('div');
   stageWrap.className = 'lyrics-stage-wrap';
 
@@ -1103,22 +1404,52 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   const focusBtn = document.createElement('button');
   focusBtn.type = 'button';
   focusBtn.className = 'dock-btn';
-  focusBtn.append(createSvgIcon('external'), '看画面');
+  focusBtn.append(createSvgIcon('external'), '去浏览器');
   focusBtn.title = '切回浏览器剧集标签页';
 
   dockControls.append(rewindBtn, playPauseBtn, focusBtn);
-  dock.append(dockToast, modeSegment, dockControls);
 
-  shell.append(header, stageWrap, dock);
+  const watchControls = document.createElement('div');
+  watchControls.className = 'dock-watch-controls';
+
+  const pipBtn = document.createElement('button');
+  pipBtn.type = 'button';
+  pipBtn.className = 'dock-chip-btn';
+  pipBtn.dataset.action = 'pip';
+  pipBtn.textContent = '画中画';
+
+  const dockToggleBtn = document.createElement('button');
+  dockToggleBtn.type = 'button';
+  dockToggleBtn.className = 'dock-chip-btn';
+  dockToggleBtn.dataset.action = 'dock';
+  dockToggleBtn.textContent = '吸附侧栏';
+  dockToggleBtn.hidden = true;
+
+  const overlayToggleBtn = document.createElement('button');
+  overlayToggleBtn.type = 'button';
+  overlayToggleBtn.className = 'dock-chip-btn';
+  overlayToggleBtn.dataset.action = 'overlay';
+  overlayToggleBtn.textContent = '字幕条';
+
+  watchControls.append(pipBtn, dockToggleBtn, overlayToggleBtn);
+  dock.append(dockToast, modeSegment, dockControls, watchControls);
+
+  shell.append(header, videoDockSlot, videoDockBanner, stageWrap, dock);
   root.replaceChildren(shell);
 
   return {
+    shell,
+    header,
     statusDot,
     showTitle,
     kickerText,
     pinBtn,
     headerSwitcher,
     tabSelect,
+    videoDockSlot,
+    videoDockBanner,
+    videoDockBannerText,
+    videoDockRedockBtn,
     lyricsStage,
     emptyState,
     emptyTitle,
@@ -1130,6 +1461,9 @@ function buildPaneDom(root: HTMLElement): PaneElements {
     playPauseBtn,
     modeButtons,
     focusBtn,
+    pipBtn,
+    dockToggleBtn,
+    overlayToggleBtn,
   };
 }
 

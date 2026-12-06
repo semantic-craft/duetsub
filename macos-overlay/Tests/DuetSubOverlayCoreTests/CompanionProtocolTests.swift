@@ -14,9 +14,10 @@ let fixtureSnapshot = SessionSnapshot(tabId: 12, siteId: .youtube, title: "Show 
                                       topLang: "en", bottomLang: "zh-Hans", lines: fixtureLines)
 
 func fixtureTick(time: Double = 1500, paused: Bool = false, rate: Double = 1,
-                 generation: CompanionGeneration = generation, tabId: Int = 12) -> PlaybackTick {
+                 generation: CompanionGeneration = generation, tabId: Int = 12,
+                 pip: PipState? = nil) -> PlaybackTick {
     PlaybackTick(tabId: tabId, generation: generation, timeMs: time, paused: paused,
-                 playbackRate: rate, sentAtEpochMs: 10000)
+                 playbackRate: rate, sentAtEpochMs: 10000, pip: pip)
 }
 
 final class CompanionProtocolTests: XCTestCase {
@@ -37,6 +38,10 @@ final class CompanionProtocolTests: XCTestCase {
     func testWireRoundTripsPreserveRequiredNullsAndActions() throws {
         let fixtures = [
             #"{"version":1,"type":"playback-tick","tabId":12,"generation":{"contentGeneration":1,"selectionGeneration":0,"clockGeneration":0},"timeMs":1500.5,"paused":false,"playbackRate":1.25,"sentAtEpochMs":10000}"#,
+            #"{"version":1,"type":"playback-tick","tabId":12,"generation":{"contentGeneration":1,"selectionGeneration":0,"clockGeneration":0},"timeMs":1500.5,"paused":false,"playbackRate":1.25,"sentAtEpochMs":10000,"pip":{"active":true,"aspectRatio":1.75}}"#,
+            #"{"version":1,"type":"pane-layout","dockSlotVisible":true,"dockEnabled":true,"paneWidth":360,"slotTopOffset":48,"slotInsetX":12}"#,
+            #"{"version":1,"type":"overlay-control","visible":false,"dockEnabled":true,"redock":true,"browserPid":4242}"#,
+            #"{"version":1,"type":"overlay-control","dockStatus":"waiting-for-pip","overlayVisible":true}"#,
             #"{"version":1,"type":"tab-list","tabs":[{"tabId":12,"siteId":"youtube","title":"Show 12","episodeKey":"ep-12","playing":true,"hasSubtitles":true}],"activeTabId":12,"pinnedTabId":null}"#,
             #"{"version":1,"type":"tab-closed","tabId":12}"#,
             #"{"version":1,"type":"command-ack","cmdId":"a","ok":false,"error":"stale-episode","handledAtEpochMs":10000}"#,
@@ -49,7 +54,9 @@ final class CompanionProtocolTests: XCTestCase {
             #"{"version":1,"type":"companion-command","cmdId":"c","action":"seek-to","timeMs":42}"#,
             #"{"version":1,"type":"companion-command","cmdId":"d","action":"pin-tab","tabId":null}"#,
             #"{"version":1,"type":"companion-command","cmdId":"e","action":"focus-tab","tabId":12}"#,
-            #"{"version":1,"type":"companion-command","cmdId":"f","action":"focus-tab"}"#
+            #"{"version":1,"type":"companion-command","cmdId":"f","action":"focus-tab"}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"g","action":"exit-pip","targetTabId":12}"#,
+            #"{"version":1,"type":"companion-command","cmdId":"h","action":"prompt-pip","targetTabId":12}"#
         ]
         for fixture in fixtures {
             let data = Data(fixture.utf8)

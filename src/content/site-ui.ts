@@ -102,15 +102,15 @@ export function findSiteUiTarget(siteId: SiteId): SiteUiTarget | undefined {
 
   const primeControls =
     siteId === 'primevideo' ? findPrimeVideoControls(player) : undefined;
-  const netflixControls =
-    siteId === 'netflix' ? findNetflixControls(player) : undefined;
+  const youtubeControls =
+    siteId === 'youtube' ? findYouTubeControls(player) : undefined;
   const disneyUi = siteId === 'disneyplus'
     ? document.querySelector<HTMLElement>('disney-web-player-ui') ?? undefined
     : undefined;
   const disneyControls = findDisneyControls(disneyUi);
   const controls =
     disneyControls.controls ??
-    netflixControls?.controls ??
+    youtubeControls?.controls ??
     primeControls?.controls ??
     (binding.controlsSelector
       ? document.querySelector<HTMLElement>(binding.controlsSelector) ??
@@ -118,7 +118,7 @@ export function findSiteUiTarget(siteId: SiteId): SiteUiTarget | undefined {
       : undefined);
   const selectedToggleBefore =
     disneyControls.toggleBefore ??
-    netflixControls?.toggleBefore ??
+    youtubeControls?.toggleBefore ??
     primeControls?.toggleBefore ??
     (binding.toggleBeforeSelector
       ? document.querySelector<HTMLElement>(binding.toggleBeforeSelector)
@@ -163,11 +163,7 @@ function findDisneyControls(disneyUi?: HTMLElement): {
   const root = controlsLayer?.shadowRoot;
   if (root === undefined || root === null) return {};
 
-  const candidates = root.querySelectorAll<HTMLElement>(
-    '.experience-controls, ' +
-    '.experience-controls-narrow, ' +
-    '.experience-controls-extra-narrow',
-  );
+  const candidates = root.querySelectorAll<HTMLElement>('.experience-controls');
   for (const controls of candidates) {
     if (!isVisible(controls)) continue;
     const toggleBefore = [...controls.children].find(
@@ -213,28 +209,32 @@ function findDisneyVideo(selector: string): HTMLVideoElement | undefined {
     candidates[0];
 }
 
-function findNetflixControls(player: HTMLElement): {
+function findYouTubeControls(player: HTMLElement): {
   readonly controls?: HTMLElement;
   readonly toggleBefore?: HTMLElement;
 } {
-  const audio = player.querySelector<HTMLElement>(
-    'button[data-uia="control-audio-subtitle"]',
-  );
-  const fullscreen = player.querySelector<HTMLElement>(
-    'button[data-uia^="control-fullscreen-"]',
-  );
-  const audioWrapper = audio?.parentElement ?? undefined;
-  const toggleBefore = fullscreen?.parentElement ?? undefined;
-  const controls = toggleBefore?.parentElement ?? undefined;
+  const rightControls =
+    player.querySelector<HTMLElement>('.ytp-right-controls') ??
+    document.querySelector<HTMLElement>('.ytp-right-controls') ??
+    undefined;
+  if (rightControls === undefined) return {};
 
-  if (
-    controls === undefined ||
-    toggleBefore === undefined ||
-    audioWrapper?.parentElement !== controls
-  ) {
-    return {};
+  const anchorSelectors = [
+    '.ytp-subtitles-button',
+    '.ytp-settings-button',
+    '.ytp-fullscreen-button',
+  ];
+  for (const selector of anchorSelectors) {
+    const candidate =
+      rightControls.querySelector?.<HTMLElement>(selector) ?? undefined;
+    if (candidate !== undefined && candidate.parentElement !== null) {
+      return {
+        controls: candidate.parentElement,
+        toggleBefore: candidate,
+      };
+    }
   }
-  return { controls, toggleBefore };
+  return { controls: rightControls };
 }
 
 function findPrimeVideoControls(player: HTMLElement): {

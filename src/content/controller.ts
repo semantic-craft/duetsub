@@ -65,12 +65,15 @@ import {
 import { scheduleTranslationBatches } from '../mt/scheduling';
 import {
   CompanionContentBridge,
+  isElementInPictureInPicture,
   readCompanionTitle,
+  readVideoPipState,
   resolveCompanionEpisodeKey,
   toggleNativePictureInPicture,
 } from './companion-bridge';
 import { NativeCaptionVisibility } from './native-captions';
 import { createOverlayView, type OverlayView } from './overlay-view';
+import { showPipPrompt, type PipPromptHandle } from './pip-prompt';
 import { resolvePlaybackTimeMs } from './playback-clock';
 import { findSiteUiTarget, type SiteUiTarget } from './site-ui';
 import { createToggleView, type ToggleView } from './toggle-view';
@@ -177,6 +180,7 @@ class PlaybackController {
   #synchronizerState: SynchronizerState | undefined;
   #controlsVisible = false;
   #controlsTimer: number | undefined;
+  #pipPrompt: PipPromptHandle | undefined;
   #updateTimer: number;
   #uiLanguage = resolveUiLanguage(undefined, browserLanguages());
   #status: LocalizedText;
@@ -211,7 +215,7 @@ class PlaybackController {
     );
     this.#overlayView = createOverlayView(this.#player);
     this.#toggleView = createToggleView(
-      target.controls ?? target.player,
+      target.controls ?? this.#floatingToggleAnchor(),
       target.controls === undefined,
       siteId,
       {
@@ -235,6 +239,7 @@ class PlaybackController {
       getPlaybackTimeMs: () => this.#playbackTimeMs(),
       getGeneration: () => this.#currentGeneration(),
       getPaused: () => this.video.paused || this.#state.suspension !== 'none',
+      onPromptPip: () => this.#showPipPrompt(),
     });
 
     if (adapter !== undefined) {
@@ -254,8 +259,16 @@ class PlaybackController {
     this.video.addEventListener('play', this.#onPlaybackStateChange);
     this.video.addEventListener('pause', this.#onPlaybackStateChange);
     this.video.addEventListener('ratechange', this.#onPlaybackStateChange);
+    this.video.addEventListener('enterpictureinpicture', this.#onPipStateChange);
+    this.video.addEventListener('leavepictureinpicture', this.#onPipStateChange);
     this.#player.addEventListener('pointermove', this.#onControlsActivity);
     this.#player.addEventListener('focusin', this.#onControlsActivity);
+    if (this.#siteId === 'disneyplus') {
+      document.addEventListener('pointermove', this.#onControlsActivity, {
+        passive: true,
+      });
+      document.addEventListener('fullscreenchange', this.#onFullscreenChange);
+    }
     this.#updateTimer = window.setInterval(
       () => this.#render(),
       UPDATE_INTERVAL_MS,
@@ -276,7 +289,7 @@ class PlaybackController {
 
     this.#overlayView.reanchor(target.player);
     this.#toggleView.reanchor(
-      target.controls ?? target.player,
+      target.controls ?? this.#floatingToggleAnchor(),
       target.controls === undefined,
       target.toggleBefore,
     );
@@ -326,9 +339,16 @@ class PlaybackController {
     this.video.removeEventListener('play', this.#onPlaybackStateChange);
     this.video.removeEventListener('pause', this.#onPlaybackStateChange);
     this.video.removeEventListener('ratechange', this.#onPlaybackStateChange);
+    this.video.removeEventListener('enterpictureinpicture', this.#onPipStateChange);
+    this.video.removeEventListener('leavepictureinpicture', this.#onPipStateChange);
     this.video.removeEventListener('loadeddata', this.#onVideoReady);
     this.#player.removeEventListener('pointermove', this.#onControlsActivity);
     this.#player.removeEventListener('focusin', this.#onControlsActivity);
+    if (this.#siteId === 'disneyplus') {
+      document.removeEventListener('pointermove', this.#onControlsActivity);
+      document.removeEventListener('fullscreenchange', this.#onFullscreenChange);
+    }
+    this.#pipPrompt?.dismiss();
     this.#companion.destroy();
     this.#state = reducePlaybackLifecycle(this.#state, {
       type: 'reset-content',
@@ -1213,12 +1233,40 @@ class PlaybackController {
     this.#syncCompanionTick(this.#playbackTimeMs(), true);
   };
 
+  readonly #onPipStateChange = () => {
+    if (this.#destroyed) return;
+    if (isElementInPictureInPicture(this.video, document)) {
+      this.#pipPrompt?.dismiss();
+    }
+    this.#syncCompanionTick(this.#playbackTimeMs(), true);
+  };
+
+  #showPipPrompt(): void {
+    if (this.#destroyed) return;
+    this.#pipPrompt?.dismiss();
+    const handle = showPipPrompt(this.#player, this.video, {
+      onEnterPip: () => {
+        if (this.#destroyed) return;
+        this.#syncCompanionTick(this.#playbackTimeMs(), true);
+      },
+      onDismiss: () => {
+        if (this.#pipPrompt === handle) {
+          this.#pipPrompt = undefined;
+        }
+      },
+    });
+    this.#pipPrompt = handle;
+  }
+
   #rebindVideo(video: HTMLVideoElement): void {
+    this.#pipPrompt?.dismiss();
     this.video.removeEventListener('seeking', this.#onSeeking);
     this.video.removeEventListener('seeked', this.#onSeeked);
     this.video.removeEventListener('play', this.#onPlaybackStateChange);
     this.video.removeEventListener('pause', this.#onPlaybackStateChange);
     this.video.removeEventListener('ratechange', this.#onPlaybackStateChange);
+    this.video.removeEventListener('enterpictureinpicture', this.#onPipStateChange);
+    this.video.removeEventListener('leavepictureinpicture', this.#onPipStateChange);
     this.video.removeEventListener('loadeddata', this.#onVideoReady);
 
     this.video = video;
@@ -1227,6 +1275,8 @@ class PlaybackController {
     this.video.addEventListener('play', this.#onPlaybackStateChange);
     this.video.addEventListener('pause', this.#onPlaybackStateChange);
     this.video.addEventListener('ratechange', this.#onPlaybackStateChange);
+    this.video.addEventListener('enterpictureinpicture', this.#onPipStateChange);
+    this.video.addEventListener('leavepictureinpicture', this.#onPipStateChange);
     this.#synchronizerState = undefined;
     this.#acquisitionRevision += 1;
     this.#cancelTranslations();
@@ -1384,6 +1434,24 @@ class PlaybackController {
     );
   }
 
+  #floatingToggleAnchor(): HTMLElement {
+    if (this.#siteId === 'disneyplus') {
+      const root =
+        (document.fullscreenElement as HTMLElement | null) ??
+        document.documentElement;
+      if (root !== null) return root;
+    }
+    return this.#player;
+  }
+
+  readonly #onFullscreenChange = () => {
+    if (this.#destroyed) return;
+    const target = findSiteUiTarget(this.#siteId);
+    if (target?.controls === undefined) {
+      this.#toggleView.reanchor(this.#floatingToggleAnchor(), true);
+    }
+  };
+
   readonly #onControlsActivity = () => {
     this.#controlsVisible = true;
     if (this.#controlsTimer !== undefined) {
@@ -1432,6 +1500,7 @@ class PlaybackController {
         top: this.#topLanguage,
         bottom: this.#bottomLanguage,
       },
+      this.#controlsVisible,
     );
     this.#syncCompanion(playbackTimeMs, forceCompanionTick);
   }
@@ -1473,6 +1542,7 @@ class PlaybackController {
         timeMs: playbackTimeMs,
         paused: this.video.paused || this.#state.suspension !== 'none',
         playbackRate: this.video.playbackRate,
+        pip: readVideoPipState(this.video, document),
       },
       force,
     );

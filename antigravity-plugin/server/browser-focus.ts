@@ -12,6 +12,18 @@ export interface BrowserFocusRequest {
 }
 
 export type BrowserFocuser = (request?: BrowserFocusRequest) => Promise<void>;
+export type HostFocuser = () => Promise<void>;
+
+export interface MacPeerInfo {
+  readonly appPath: string;
+  readonly appPid: number;
+}
+
+export interface MacHostFocuserOptions {
+  readonly platform?: NodeJS.Platform;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly runFocus?: BrowserFocusRunner;
+}
 
 export interface MacBrowserFocuserOptions {
   readonly platform?: NodeJS.Platform;
@@ -58,12 +70,12 @@ export function parseLsofPeerPid(
   return null;
 }
 
-async function resolveMacPeerApp(
+export async function resolveMacPeerInfo(
   peerPort: number,
   hubPort: number,
-  existsSync: (appPath: string) => boolean,
-): Promise<string | null> {
-  let appPath: string | null = null;
+  existsSync: (appPath: string) => boolean = fsExistsSync,
+): Promise<MacPeerInfo | null> {
+  let result: MacPeerInfo | null = null;
   try {
     const { stdout } = await execFileAsync(
       'lsof', ['-nP', '-F', 'pn', '-iTCP@127.0.0.1:' + peerPort], { timeout: 1500 },
@@ -78,17 +90,46 @@ async function resolveMacPeerApp(
       const [, parent, comm] = match;
       const candidate = extractOutermostAppBundlePath(comm);
       if (candidate !== null && existsSync(candidate)) {
-        appPath ??= candidate;
-        if (extractOutermostAppBundlePath(comm.slice(candidate.length)) === null) break;
+        const isOutermostProcess =
+          extractOutermostAppBundlePath(comm.slice(candidate.length)) === null;
+        if (result === null || isOutermostProcess) {
+          result = { appPath: candidate, appPid: pid };
+        }
+        if (isOutermostProcess) break;
       }
       const parentPid = Number(parent);
       if (parentPid === pid) break;
       pid = parentPid;
     }
   } catch {
-    return appPath;
+    return result;
   }
-  return appPath;
+  return result;
+}
+
+async function resolveMacPeerApp(
+  peerPort: number,
+  hubPort: number,
+  existsSync: (appPath: string) => boolean,
+): Promise<string | null> {
+  const info = await resolveMacPeerInfo(peerPort, hubPort, existsSync);
+  return info?.appPath ?? null;
+}
+
+export function createMacHostFocuser(
+  options: MacHostFocuserOptions = {},
+): HostFocuser {
+  const platform = options.platform ?? process.platform;
+  const env = options.env ?? process.env;
+  const runFocus = options.runFocus ?? defaultMacFocusRunner;
+
+  return async (): Promise<void> => {
+    if (platform !== 'darwin') {
+      return;
+    }
+    const appName = env.DUETSUB_HOST_APP?.trim() || 'Antigravity';
+    await runFocus(appName);
+  };
 }
 
 function isValidPort(port?: number): port is number {

@@ -80,4 +80,15 @@ describe('toggle view anchoring', () => {
     expect(fallback).toBe(true);
     expect(parent).toBe(fallbackAnchor);
   });
+
+  it('keeps Max inline controls top-aligned with native buttons instead of sinking under align-self: center', async () => {
+    const fs = await import('node:fs');
+    const source = fs.readFileSync(
+      new URL('../src/content/toggle-view.ts', import.meta.url),
+      'utf8',
+    );
+    expect(source).toMatch(
+      /:host\(\[data-duetsub-toggle\]\[data-site="max"\]:not\(\[data-fallback-anchor\]\)\)\s*\{[^}]*align-self:\s*flex-start;[^}]*height:\s*48px;/,
+    );
+  });
 });
