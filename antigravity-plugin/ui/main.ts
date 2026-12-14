@@ -46,6 +46,24 @@ import {
   type SubtitleDisplayMode,
 } from './state';
 import {
+  PANE_MODE_TEST_IDS,
+  PANE_STATE_ATTRS,
+  PANE_TEST_IDS,
+  evaluatePaneActionPolicy,
+  listAllowedPaneActions,
+  parsePaneAgentAction,
+  queryPaneLines,
+  type PaneActionPolicyState,
+  type PaneAgentAction,
+  type PaneAgentActionResult,
+  type PaneAgentHandle,
+  type PaneAgentQuery,
+  type PaneAgentQueryResult,
+  type PaneAgentSnapshot,
+  type PaneStateAttr,
+  type PaneTestId,
+} from './selectors';
+import {
   CompanionPaneWsClient,
   type PaneConnectionStatus,
   type WebSocketLike,
@@ -53,6 +71,9 @@ import {
 
 declare global {
   var __DUETSUB_STANDALONE_BOOTSTRAP__: unknown;
+  interface Window {
+    __DUETSUB_PANE_AGENT__?: PaneAgentHandle;
+  }
 }
 
 const SVG_NS = 'http://www.w3.org/2000/svg';
@@ -124,11 +145,13 @@ interface LyricRow {
 }
 
 export class DuetSubPaneController {
+  private readonly root: HTMLElement;
   private readonly elements: PaneElements;
   private readonly wsClient: CompanionPaneWsClient;
   private readonly app: App;
   private readonly stageResizeObserver: ResizeObserver;
   private readonly shellResizeObserver: ResizeObserver;
+  private readonly agentHandle: PaneAgentHandle;
 
   private tabList: TabListMessage | null = null;
   private snapshot: SessionSnapshotMessage | null = null;
@@ -148,17 +171,28 @@ export class DuetSubPaneController {
   private lastCenteredIndex = -1;
   private receivedBootstrap = false;
   private isStandalone = false;
+  private disposed = false;
 
   private rafId: number | null = null;
   private programmaticScrollUntilPerfMs = 0;
   private scrollGuardResumeTimer: ReturnType<typeof setTimeout> | null = null;
   private toastTimer: ReturnType<typeof setTimeout> | null = null;
   private persistentToast = false;
+  private toastState: { readonly message: string; readonly tone: 'info' | 'error' } | null = null;
   private seekingLineTimer: ReturnType<typeof setTimeout> | null = null;
   private seekingButton: HTMLButtonElement | null = null;
 
   constructor(root: HTMLElement, options: DuetSubPaneControllerOptions = {}) {
+    this.root = root;
     this.elements = buildPaneDom(root);
+    this.agentHandle = {
+      snapshot: () => this.getAgentSnapshot(),
+      query: (input) => this.queryAgentLines(input),
+      act: (action) => this.runAgentAction(action),
+    };
+    if (typeof window !== 'undefined') {
+      window.__DUETSUB_PANE_AGENT__ = this.agentHandle;
+    }
     this.app = new App({ name: 'DuetSub Companion', version: '0.4.0' }, {});
     this.wsClient = new CompanionPaneWsClient({
       ...(options.createWebSocket === undefined
@@ -239,6 +273,7 @@ export class DuetSubPaneController {
   }
 
   dispose(): void {
+    this.disposed = true;
     this.stopAnimationLoop();
     this.stageResizeObserver.disconnect();
     this.shellResizeObserver.disconnect();
@@ -249,6 +284,13 @@ export class DuetSubPaneController {
     this.clearToastTimer();
     this.clearSeekingFeedback();
     this.wsClient.dispose();
+    if (
+      typeof window !== 'undefined' &&
+      window.__DUETSUB_PANE_AGENT__ === this.agentHandle
+    ) {
+      delete window.__DUETSUB_PANE_AGENT__;
+    }
+    this.syncRootStateAttrs();
   }
 
   private async refreshBootstrapForReconnect(): Promise<
@@ -416,26 +458,17 @@ export class DuetSubPaneController {
       });
     });
 
-    const handleRedock = (): void => {
-      this.dockEnabled = true;
-      this.dockStatus = 'waiting-for-pip';
-      this.renderWatchMode();
-      this.reportPaneLayoutIfChanged();
-      this.wsClient.sendOverlayControl({ redock: true, dockEnabled: true });
-    };
-
     dockToggleBtn.addEventListener('click', () => {
       if (this.dockStatus === 'undocked') {
-        handleRedock();
+        this.redockVideo();
         return;
       }
-      this.dockEnabled = !this.dockEnabled;
-      this.wsClient.sendOverlayControl({ dockEnabled: this.dockEnabled });
-      this.renderWatchMode();
-      this.reportPaneLayoutIfChanged();
+      this.setDockEnabled(!this.dockEnabled);
     });
 
-    videoDockRedockBtn.addEventListener('click', handleRedock);
+    videoDockRedockBtn.addEventListener('click', () => {
+      this.redockVideo();
+    });
 
     overlayToggleBtn.addEventListener('click', () => {
       this.wsClient.sendOverlayControl({ toggleVisible: true });
@@ -640,6 +673,7 @@ export class DuetSubPaneController {
     this.resumeAutoFollow(false);
     this.clearSeekingFeedback();
     this.elements.lyricsList.replaceChildren();
+    this.syncRootStateAttrs();
   }
 
   private rebuildLyricsDom(lines: readonly PairedSubtitleLine[]): void {
@@ -654,9 +688,16 @@ export class DuetSubPaneController {
       const timeRow = document.createElement('span');
       timeRow.className = 'lyric-time-row';
 
+      const timeText = formatTimestampMs(line.startMs);
       const time = document.createElement('span');
       time.className = 'lyric-time';
-      time.textContent = formatTimestampMs(line.startMs);
+      time.textContent = timeText;
+      btn.setAttribute(
+        'aria-label',
+        [timeText, line.topText.trim(), line.bottomText.trim()]
+          .filter(Boolean)
+          .join(' '),
+      );
 
       const meter = document.createElement('span');
       meter.className = 'lyric-meter';
@@ -737,6 +778,7 @@ export class DuetSubPaneController {
       if (selected) lyricsStage.setAttribute('aria-labelledby', button.id);
     }
 
+    this.syncRootStateAttrs();
     this.centerCurrentLine('auto');
   }
 
@@ -1109,6 +1151,173 @@ export class DuetSubPaneController {
       ? '隐藏桌面双语字幕条'
       : '显示桌面双语字幕条';
     overlayToggleBtn.setAttribute('aria-label', overlayToggleBtn.title);
+
+    this.syncRootStateAttrs();
+  }
+
+  private redockVideo(): void {
+    this.dockEnabled = true;
+    this.dockStatus = 'waiting-for-pip';
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
+    this.wsClient.sendOverlayControl({ redock: true, dockEnabled: true });
+  }
+
+  private setDockEnabled(enabled: boolean): void {
+    this.dockEnabled = enabled;
+    this.wsClient.sendOverlayControl({ dockEnabled: this.dockEnabled });
+    this.renderWatchMode();
+    this.reportPaneLayoutIfChanged();
+  }
+
+  private syncRootStateAttrs(): void {
+    const activeTabId = this.getActiveTargetTabId();
+    const attrs: ReadonlyArray<readonly [PaneStateAttr, string]> = [
+      [PANE_STATE_ATTRS.connectionStatus, this.connectionStatus],
+      [PANE_STATE_ATTRS.activeTabId, activeTabId === undefined ? 'none' : String(activeTabId)],
+      [PANE_STATE_ATTRS.pipActive, String(this.pipState?.active === true)],
+      [PANE_STATE_ATTRS.dockStatus, this.dockStatus],
+      [PANE_STATE_ATTRS.dockEnabled, String(this.dockEnabled)],
+      [PANE_STATE_ATTRS.overlayVisible, String(this.overlayVisible)],
+      [PANE_STATE_ATTRS.displayMode, this.displayMode],
+    ];
+    for (const [name, value] of attrs) {
+      this.root.setAttribute(name, value);
+    }
+  }
+
+  private getAgentSnapshot(): PaneAgentSnapshot {
+    const nowMs = performance.now();
+    const activeTabId = this.getActiveTargetTabId() ?? null;
+    const activeTab = this.getActiveTabSummary();
+    const tabs = (this.tabList?.tabs ?? []).map((tab) => ({ ...tab }));
+    const hasSnapshot =
+      this.snapshot !== null &&
+      activeTabId !== null &&
+      this.snapshot.tabId === activeTabId;
+    const clock = this.matchingClock;
+    const currentTimeMs =
+      clock === undefined
+        ? null
+        : Math.round(estimatePlaybackTimeMs(clock, nowMs));
+    const paused =
+      clock !== undefined
+        ? clock.paused
+        : activeTab !== undefined
+          ? !activeTab.playing
+          : null;
+    const activeLineIndex = this.lastCursor.activeIndex;
+    const rawActiveLine =
+      this.snapshot !== null && activeLineIndex >= 0
+        ? this.snapshot.lines[activeLineIndex]
+        : undefined;
+    const policyState = {
+      connectionStatus: this.connectionStatus,
+      activeTabId,
+      pinnedTabId: this.tabList?.pinnedTabId ?? null,
+      tabs,
+      hasSnapshot,
+      autoFollowPaused: isAutoScrollPaused(this.scrollGuard, nowMs),
+      pipActive: this.pipState?.active === true,
+      dockStatus: this.dockStatus,
+      dockEnabled: this.dockEnabled,
+      overlayVisible: this.overlayVisible,
+      displayMode: this.displayMode,
+    } satisfies PaneActionPolicyState;
+
+    return {
+      ...policyState,
+      title:
+        this.snapshot?.title.trim() ||
+        activeTab?.title.trim() ||
+        'DuetSub Companion',
+      episodeKey: this.snapshot?.episodeKey ?? activeTab?.episodeKey ?? null,
+      topLang: this.snapshot?.topLang ?? null,
+      bottomLang: this.snapshot?.bottomLang ?? null,
+      paused,
+      currentTimeMs,
+      lineCount: this.snapshot?.lines.length ?? 0,
+      activeLineIndex,
+      anchorLineIndex: this.lastCursor.anchorIndex,
+      activeLine: rawActiveLine === undefined ? null : { ...rawActiveLine },
+      dockSlotVisible: this.isDockSlotVisible(),
+      toast: this.toastState === null ? null : { ...this.toastState },
+      allowedActions: this.disposed ? [] : listAllowedPaneActions(policyState),
+    };
+  }
+
+  private queryAgentLines(input?: PaneAgentQuery): PaneAgentQueryResult {
+    return queryPaneLines(
+      this.snapshot?.lines ?? [],
+      input,
+      this.lastCursor.activeIndex,
+    );
+  }
+
+  private async runAgentAction(
+    rawAction: PaneAgentAction,
+  ): Promise<PaneAgentActionResult> {
+    const fail = (
+      action: string,
+      code: 'ACTION_NOT_ALLOWED' | 'ACTION_FAILED',
+      reason: string,
+      snapshot = this.getAgentSnapshot(),
+    ): PaneAgentActionResult => ({ ok: false, action, code, reason, snapshot });
+
+    if (this.disposed) {
+      return fail(extractActionName(rawAction), 'ACTION_NOT_ALLOWED', 'Pane controller has been disposed');
+    }
+
+    const parsed = parsePaneAgentAction(rawAction);
+    if (parsed === undefined) {
+      return fail(extractActionName(rawAction), 'ACTION_NOT_ALLOWED', 'Unsupported or malformed pane action');
+    }
+
+    const before = this.getAgentSnapshot();
+    const policy = evaluatePaneActionPolicy(parsed, before);
+    if (!policy.allowed) {
+      return fail(parsed.type, policy.code, policy.reason, before);
+    }
+
+    const ok = (): PaneAgentActionResult => ({
+      ok: true,
+      action: parsed.type,
+      snapshot: this.getAgentSnapshot(),
+    });
+
+    switch (parsed.type) {
+      case 'set-display-mode':
+        this.setDisplayMode(parsed.mode);
+        return ok();
+      case 'resume-follow':
+        this.resumeAutoFollow(true);
+        return ok();
+      case 'set-dock-enabled':
+        if (parsed.enabled && this.dockStatus === 'undocked') this.redockVideo();
+        else this.setDockEnabled(parsed.enabled);
+        return ok();
+      case 'redock':
+        this.redockVideo();
+        return ok();
+      case 'toggle-overlay':
+        return this.wsClient.sendOverlayControl({ toggleVisible: true })
+          ? ok()
+          : fail(parsed.type, 'ACTION_FAILED', 'Companion WebSocket is not connected');
+      case 'toggle-play':
+      case 'seek-relative':
+      case 'seek-to':
+      case 'pin-tab':
+      case 'focus-tab':
+      case 'prompt-pip':
+      case 'exit-pip': {
+        const outcome = await this.dispatchCommand(toCompanionCommand(parsed));
+        return outcome.ok ? ok() : fail(parsed.type, 'ACTION_FAILED', outcome.reason);
+      }
+      default: {
+        const exhaustive: never = parsed;
+        return exhaustive;
+      }
+    }
   }
 
   private reportPaneLayoutIfChanged(force = false): void {
@@ -1169,9 +1378,15 @@ export class DuetSubPaneController {
       '在 Chrome 或 Tabbit 打开 Netflix、Max、Disney+ 或 YouTube 并启用 DuetSub。';
   }
 
-  private async dispatchCommand(action: CompanionCommandAction): Promise<void> {
+  private async dispatchCommand(
+    action: CompanionCommandAction,
+  ): Promise<{ readonly ok: true } | { readonly ok: false; readonly reason: string }> {
     const targetTabId =
-      action.action === 'pin-tab' ? undefined : this.getActiveTargetTabId();
+      action.action === 'pin-tab'
+        ? undefined
+        : action.action === 'focus-tab' && action.tabId !== undefined
+          ? action.tabId
+          : this.getActiveTargetTabId();
     let expectation: CommandEpisodeExpectation = {};
     if (
       action.action !== 'pin-tab' &&
@@ -1181,7 +1396,10 @@ export class DuetSubPaneController {
     ) {
       if (this.snapshot === null || this.snapshot.tabId !== targetTabId) {
         this.showToast('正在等待当前剧集同步', 'info', false);
-        return;
+        return {
+          ok: false,
+          reason: 'Active tab has no synchronized subtitle snapshot',
+        };
       }
       expectation = {
         expectedEpisodeKey: this.snapshot.episodeKey,
@@ -1191,9 +1409,12 @@ export class DuetSubPaneController {
     try {
       const { ack } = await this.wsClient.sendCommand(action, targetTabId, expectation);
       if (!ack.ok) {
-        if (ack.error === 'superseded') return;
-        this.showToast(ack.error ?? '控制指令未生效', 'error', false);
-        return;
+        if (ack.error === 'superseded') {
+          return { ok: false, reason: 'superseded' };
+        }
+        const reason = ack.error ?? '控制指令未生效';
+        this.showToast(reason, 'error', false);
+        return { ok: false, reason };
       }
       if (action.action === 'focus-tab') {
         this.showToast('已切回浏览器标签页', 'info', false);
@@ -1202,12 +1423,17 @@ export class DuetSubPaneController {
       } else if (action.action === 'exit-pip') {
         this.showToast('已关闭画中画', 'info', false);
       }
+      return { ok: true };
     } catch (error) {
       const text =
         error instanceof Error && error.message.includes('timed out')
           ? '控制指令超时，请确认剧集标签页仍打开'
           : '未连接到伴侣服务，无法发送指令';
       this.showToast(text, 'error', false);
+      return {
+        ok: false,
+        reason: error instanceof Error ? error.message : text,
+      };
     }
   }
 
@@ -1218,6 +1444,7 @@ export class DuetSubPaneController {
   ): void {
     this.clearToastTimer();
     this.persistentToast = persistent;
+    this.toastState = { message, tone };
     const { dockToast } = this.elements;
     dockToast.textContent = message;
     dockToast.dataset.tone = tone;
@@ -1233,6 +1460,7 @@ export class DuetSubPaneController {
   private hideToast(): void {
     this.clearToastTimer();
     this.persistentToast = false;
+    this.toastState = null;
     const { dockToast } = this.elements;
     dockToast.hidden = true;
     dockToast.textContent = '';
@@ -1246,7 +1474,13 @@ export class DuetSubPaneController {
   }
 }
 
+function setTestId(el: Element, id: PaneTestId): void {
+  el.setAttribute('data-testid', id);
+}
+
 function buildPaneDom(root: HTMLElement): PaneElements {
+  setTestId(root, PANE_TEST_IDS.app);
+
   const shell = document.createElement('div');
   shell.className = 'pane-shell';
 
@@ -1262,6 +1496,7 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   statusDot.title = statusLabel('disconnected');
   statusDot.setAttribute('role', 'img');
   statusDot.setAttribute('aria-label', statusDot.title);
+  setTestId(statusDot, PANE_TEST_IDS.statusDot);
 
   const titleWrap = document.createElement('div');
   titleWrap.className = 'header-title-wrap';
@@ -1275,12 +1510,14 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   const showTitle = document.createElement('h1');
   showTitle.className = 'show-title';
   showTitle.textContent = 'DuetSub Companion';
+  setTestId(showTitle, PANE_TEST_IDS.title);
 
   titleWrap.append(kicker, showTitle);
 
   const pinBtn = document.createElement('button');
   pinBtn.type = 'button';
   pinBtn.className = 'pin-btn';
+  setTestId(pinBtn, PANE_TEST_IDS.pinBtn);
   pinBtn.appendChild(createSvgIcon('pin'));
 
   headerMain.append(titleWrap, pinBtn);
@@ -1292,6 +1529,7 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   const tabSelect = document.createElement('select');
   tabSelect.className = 'tab-select';
   tabSelect.setAttribute('aria-label', '切换剧集标签页');
+  setTestId(tabSelect, PANE_TEST_IDS.tabSelect);
   headerSwitcher.appendChild(tabSelect);
 
   header.append(headerMain, headerSwitcher);
@@ -1309,6 +1547,7 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   const videoDockBanner = document.createElement('div');
   videoDockBanner.id = 'video-dock-banner';
   videoDockBanner.className = 'video-dock-banner';
+  setTestId(videoDockBanner, PANE_TEST_IDS.dockBanner);
   videoDockBanner.hidden = true;
 
   const videoDockBannerText = document.createElement('span');
@@ -1318,6 +1557,8 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   videoDockRedockBtn.type = 'button';
   videoDockRedockBtn.className = 'video-dock-redock-btn';
   videoDockRedockBtn.textContent = '重新吸附';
+  videoDockRedockBtn.setAttribute('aria-label', '重新吸附画中画到侧栏');
+  setTestId(videoDockRedockBtn, PANE_TEST_IDS.dockRedockBtn);
   videoDockRedockBtn.hidden = true;
 
   videoDockBanner.append(videoDockBannerText, videoDockRedockBtn);
@@ -1329,6 +1570,7 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   lyricsStage.className = 'lyrics-stage mode-bilingual';
   lyricsStage.id = LYRICS_PANEL_ID;
   lyricsStage.setAttribute('role', 'tabpanel');
+  setTestId(lyricsStage, PANE_TEST_IDS.lyricsPanel);
 
   const emptyState = document.createElement('div');
   emptyState.className = 'empty-state';
@@ -1347,6 +1589,8 @@ function buildPaneDom(root: HTMLElement): PaneElements {
 
   const lyricsList = document.createElement('div');
   lyricsList.className = 'lyrics-list';
+  lyricsList.setAttribute('aria-label', '双语字幕列表');
+  setTestId(lyricsList, PANE_TEST_IDS.lyricsList);
   lyricsList.hidden = true;
 
   lyricsStage.append(emptyState, lyricsList);
@@ -1355,6 +1599,8 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   resumeFollowBtn.type = 'button';
   resumeFollowBtn.className = 'resume-follow-btn';
   resumeFollowBtn.textContent = '回到当前句';
+  resumeFollowBtn.setAttribute('aria-label', '回到当前句');
+  setTestId(resumeFollowBtn, PANE_TEST_IDS.resumeFollowBtn);
 
   stageWrap.append(lyricsStage, resumeFollowBtn);
 
@@ -1364,23 +1610,28 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   const dockToast = document.createElement('div');
   dockToast.className = 'dock-toast';
   dockToast.setAttribute('role', 'status');
+  setTestId(dockToast, PANE_TEST_IDS.dockToast);
   dockToast.hidden = true;
 
   const modeSegment = document.createElement('div');
   modeSegment.className = 'mode-seg';
   modeSegment.setAttribute('role', 'tablist');
   modeSegment.setAttribute('aria-label', '字幕显示模式');
+  setTestId(modeSegment, PANE_TEST_IDS.modeTablist);
   const modeButtons = SUBTITLE_DISPLAY_MODES.map((mode) => {
     const button = document.createElement('button');
     const selected = mode === 'bilingual';
+    const label = subtitleDisplayModeLabel(mode);
     button.id = `display-mode-${mode}`;
     button.type = 'button';
     button.className = selected ? 'mode-seg-btn is-on' : 'mode-seg-btn';
     button.dataset.displayMode = mode;
-    button.textContent = subtitleDisplayModeLabel(mode);
+    button.textContent = label;
     button.setAttribute('role', 'tab');
+    button.setAttribute('aria-label', label);
     button.setAttribute('aria-controls', LYRICS_PANEL_ID);
     button.setAttribute('aria-selected', String(selected));
+    setTestId(button, PANE_MODE_TEST_IDS[mode]);
     button.tabIndex = selected ? 0 : -1;
     if (selected) lyricsStage.setAttribute('aria-labelledby', button.id);
     return button;
@@ -1395,17 +1646,22 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   rewindBtn.className = 'dock-btn dock-rewind-btn';
   rewindBtn.textContent = '-5s';
   rewindBtn.title = '后退 5 秒 (←)';
+  rewindBtn.setAttribute('aria-label', '后退 5 秒');
+  setTestId(rewindBtn, PANE_TEST_IDS.rewindBtn);
 
   const playPauseBtn = document.createElement('button');
   playPauseBtn.type = 'button';
   playPauseBtn.className = 'dock-btn dock-btn-primary';
   playPauseBtn.title = '播放 / 暂停 (Space)';
+  setTestId(playPauseBtn, PANE_TEST_IDS.playPauseBtn);
 
   const focusBtn = document.createElement('button');
   focusBtn.type = 'button';
   focusBtn.className = 'dock-btn';
   focusBtn.append(createSvgIcon('external'), '去浏览器');
   focusBtn.title = '切回浏览器剧集标签页';
+  focusBtn.setAttribute('aria-label', '切回浏览器剧集标签页');
+  setTestId(focusBtn, PANE_TEST_IDS.focusBtn);
 
   dockControls.append(rewindBtn, playPauseBtn, focusBtn);
 
@@ -1417,12 +1673,14 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   pipBtn.className = 'dock-chip-btn';
   pipBtn.dataset.action = 'pip';
   pipBtn.textContent = '画中画';
+  setTestId(pipBtn, PANE_TEST_IDS.pipBtn);
 
   const dockToggleBtn = document.createElement('button');
   dockToggleBtn.type = 'button';
   dockToggleBtn.className = 'dock-chip-btn';
   dockToggleBtn.dataset.action = 'dock';
   dockToggleBtn.textContent = '吸附侧栏';
+  setTestId(dockToggleBtn, PANE_TEST_IDS.dockBtn);
   dockToggleBtn.hidden = true;
 
   const overlayToggleBtn = document.createElement('button');
@@ -1430,6 +1688,7 @@ function buildPaneDom(root: HTMLElement): PaneElements {
   overlayToggleBtn.className = 'dock-chip-btn';
   overlayToggleBtn.dataset.action = 'overlay';
   overlayToggleBtn.textContent = '字幕条';
+  setTestId(overlayToggleBtn, PANE_TEST_IDS.overlayBtn);
 
   watchControls.append(pipBtn, dockToggleBtn, overlayToggleBtn);
   dock.append(dockToast, modeSegment, dockControls, watchControls);
@@ -1587,6 +1846,57 @@ function isSameSnapshot(
     }
   }
   return true;
+}
+
+function extractActionName(raw: unknown): string {
+  if (
+    typeof raw === 'object' &&
+    raw !== null &&
+    'type' in raw &&
+    typeof raw.type === 'string'
+  ) {
+    return raw.type;
+  }
+  return 'unknown';
+}
+
+function toCompanionCommand(
+  action: Extract<
+    PaneAgentAction,
+    {
+      readonly type:
+        | 'toggle-play'
+        | 'seek-relative'
+        | 'seek-to'
+        | 'pin-tab'
+        | 'focus-tab'
+        | 'prompt-pip'
+        | 'exit-pip';
+    }
+  >,
+): CompanionCommandAction {
+  switch (action.type) {
+    case 'toggle-play':
+      return { action: 'toggle-play' };
+    case 'seek-relative':
+      return { action: 'seek-relative', deltaMs: action.deltaMs };
+    case 'seek-to':
+      return { action: 'seek-to', timeMs: action.timeMs };
+    case 'pin-tab':
+      return { action: 'pin-tab', tabId: action.tabId };
+    case 'focus-tab':
+      return action.tabId === undefined
+        ? { action: 'focus-tab' }
+        : { action: 'focus-tab', tabId: action.tabId };
+    case 'prompt-pip':
+      return { action: 'prompt-pip' };
+    case 'exit-pip':
+      return { action: 'exit-pip' };
+    default: {
+      const exhaustive: never = action;
+      return exhaustive;
+    }
+  }
 }
 
 function isEditableTarget(target: EventTarget | null): boolean {

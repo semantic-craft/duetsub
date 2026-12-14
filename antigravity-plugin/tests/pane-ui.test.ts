@@ -17,6 +17,17 @@ import {
   computeVideoDockSlotHeight,
 } from '../ui/main';
 import {
+  PANE_QUERY_DEFAULT_LIMIT,
+  PANE_QUERY_MAX_LIMIT,
+  PANE_STATE_ATTRS,
+  PANE_TEST_IDS,
+  evaluatePaneActionPolicy,
+  listAllowedPaneActions,
+  queryPaneLines,
+  type PaneActionPolicyState,
+  type PaneAgentAction,
+} from '../ui/selectors';
+import {
   SCROLL_GUARD_PAUSE_MS,
   buildPaneWsUrl,
   clearManualScroll,
@@ -702,6 +713,213 @@ describe('CompanionPaneWsClient', () => {
   });
 });
 
+class FakeClassList {
+  private readonly set = new Set<string>();
+  add(...tokens: string[]): void {
+    for (const t of tokens) this.set.add(t);
+  }
+  remove(...tokens: string[]): void {
+    for (const t of tokens) this.set.delete(t);
+  }
+  toggle(token: string, force?: boolean): boolean {
+    if (force === true) {
+      this.set.add(token);
+      return true;
+    }
+    if (force === false) {
+      this.set.delete(token);
+      return false;
+    }
+    if (this.set.has(token)) {
+      this.set.delete(token);
+      return false;
+    }
+    this.set.add(token);
+    return true;
+  }
+  replace(oldToken: string, newToken: string): void {
+    this.set.delete(oldToken);
+    this.set.add(newToken);
+  }
+  contains(token: string): boolean {
+    return this.set.has(token);
+  }
+}
+
+class FakeElement {
+  readonly tagName: string;
+  readonly dataset: Record<string, string> = {};
+  readonly style: Record<string, string> = {};
+  readonly attributes = new Map<string, string>();
+  readonly children: FakeElement[] = [];
+  readonly classList = new FakeClassList();
+  id = '';
+  className = '';
+  type = '';
+  title = '';
+  value = '';
+  selected = false;
+  disabled = false;
+  hidden = false;
+  tabIndex = 0;
+  textContent = '';
+  scrollTop = 0;
+  clientHeight = 400;
+  rectWidth = 340;
+  rectHeight = 60;
+  private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
+
+  constructor(tagName: string) {
+    this.tagName = tagName.toLowerCase();
+  }
+
+  append(...nodes: Array<FakeElement | string>): void {
+    for (const node of nodes) {
+      if (typeof node === 'string') {
+        this.textContent += node;
+      } else if (node.tagName === '#fragment') {
+        this.children.push(...node.children);
+      } else {
+        this.children.push(node);
+      }
+    }
+  }
+
+  appendChild(node: FakeElement): FakeElement {
+    this.append(node);
+    return node;
+  }
+
+  replaceChildren(...nodes: Array<FakeElement | string>): void {
+    this.children.length = 0;
+    this.append(...nodes);
+  }
+
+  setAttribute(name: string, value: string): void {
+    this.attributes.set(name, value);
+  }
+
+  getAttribute(name: string): string | null {
+    return this.attributes.get(name) ?? null;
+  }
+
+  removeAttribute(name: string): void {
+    this.attributes.delete(name);
+  }
+
+  addEventListener(type: string, cb: (event: unknown) => void): void {
+    const list = this.listeners.get(type) ?? [];
+    list.push(cb);
+    this.listeners.set(type, list);
+  }
+
+  removeEventListener(type: string, cb: (event: unknown) => void): void {
+    const list = this.listeners.get(type);
+    if (!list) return;
+    const idx = list.indexOf(cb);
+    if (idx >= 0) list.splice(idx, 1);
+  }
+
+  dispatchEvent(type: string, event: Record<string, unknown> = {}): void {
+    for (const cb of this.listeners.get(type) ?? []) {
+      cb({
+        target: this,
+        preventDefault() {},
+        stopPropagation() {},
+        ...event,
+      });
+    }
+  }
+
+  click(): void {
+    if (this.disabled) return;
+    this.dispatchEvent('click');
+  }
+
+  scrollTo({ top }: { top: number }): void {
+    this.scrollTop = top;
+  }
+
+  getBoundingClientRect() {
+    return {
+      top: 0,
+      left: 0,
+      bottom: this.rectHeight,
+      right: this.rectWidth,
+      width: this.rectWidth,
+      height: this.rectHeight,
+    };
+  }
+}
+
+function collectDomElements(root: FakeElement): FakeElement[] {
+  const result: FakeElement[] = [root];
+  for (const child of root.children) {
+    result.push(...collectDomElements(child));
+  }
+  return result;
+}
+
+function installFakePaneDom() {
+  const createdTags: string[] = [];
+  const createdElements: FakeElement[] = [];
+  const resizeCallbacks: Array<{
+    cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
+    target?: FakeElement;
+  }> = [];
+
+  class FakeResizeObserver {
+    private readonly record: {
+      cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
+      target?: FakeElement;
+    };
+    constructor(
+      cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void,
+    ) {
+      this.record = { cb };
+      resizeCallbacks.push(this.record);
+    }
+    observe(target: FakeElement): void {
+      this.record.target = target;
+    }
+    disconnect(): void {}
+  }
+
+  const docElement = new FakeElement('html');
+  vi.stubGlobal('document', {
+    documentElement: docElement,
+    readyState: 'complete',
+    createElement(tag: string) {
+      createdTags.push(tag.toLowerCase());
+      const el = new FakeElement(tag);
+      createdElements.push(el);
+      return el;
+    },
+    createElementNS(_ns: string, tag: string) {
+      createdTags.push(tag.toLowerCase());
+      const el = new FakeElement(tag);
+      createdElements.push(el);
+      return el;
+    },
+    createDocumentFragment() {
+      return new FakeElement('#fragment');
+    },
+    getElementById: () => null,
+  });
+  vi.stubGlobal('window', {
+    matchMedia: () => ({ matches: false }),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  vi.stubGlobal('ResizeObserver', FakeResizeObserver);
+  vi.stubGlobal('requestAnimationFrame', () => 1);
+  vi.stubGlobal('cancelAnimationFrame', () => {});
+
+  const root = new FakeElement('div');
+  root.id = 'app';
+  return { root, createdTags, createdElements, resizeCallbacks };
+}
+
 describe('DuetSubPaneController watch mode UI', () => {
   afterEach(() => {
     delete (globalThis as Record<string, unknown>).__DUETSUB_STANDALONE_BOOTSTRAP__;
@@ -710,192 +928,9 @@ describe('DuetSubPaneController watch mode UI', () => {
   });
 
   it('renders zero video/canvas/iframe elements, sizes/collapses dock slot, shows narrow/undocked banners, and dispatches watch controls', async () => {
-    class FakeClassList {
-      private readonly set = new Set<string>();
-      add(...tokens: string[]): void {
-        for (const t of tokens) this.set.add(t);
-      }
-      remove(...tokens: string[]): void {
-        for (const t of tokens) this.set.delete(t);
-      }
-      toggle(token: string, force?: boolean): boolean {
-        if (force === true) {
-          this.set.add(token);
-          return true;
-        }
-        if (force === false) {
-          this.set.delete(token);
-          return false;
-        }
-        if (this.set.has(token)) {
-          this.set.delete(token);
-          return false;
-        }
-        this.set.add(token);
-        return true;
-      }
-      replace(oldToken: string, newToken: string): void {
-        this.set.delete(oldToken);
-        this.set.add(newToken);
-      }
-      contains(token: string): boolean {
-        return this.set.has(token);
-      }
-    }
-
-    class FakeElement {
-      readonly tagName: string;
-      readonly dataset: Record<string, string> = {};
-      readonly style: Record<string, string> = {};
-      readonly attributes = new Map<string, string>();
-      readonly children: FakeElement[] = [];
-      readonly classList = new FakeClassList();
-      id = '';
-      className = '';
-      type = '';
-      title = '';
-      value = '';
-      selected = false;
-      disabled = false;
-      hidden = false;
-      tabIndex = 0;
-      textContent = '';
-      scrollTop = 0;
-      clientHeight = 400;
-      rectWidth = 340;
-      rectHeight = 60;
-      private readonly listeners = new Map<string, Array<(event: unknown) => void>>();
-
-      constructor(tagName: string) {
-        this.tagName = tagName.toLowerCase();
-      }
-
-      append(...nodes: Array<FakeElement | string>): void {
-        for (const node of nodes) {
-          if (typeof node === 'string') {
-            this.textContent += node;
-          } else if (node.tagName === '#fragment') {
-            this.children.push(...node.children);
-          } else {
-            this.children.push(node);
-          }
-        }
-      }
-
-      appendChild(node: FakeElement): FakeElement {
-        this.append(node);
-        return node;
-      }
-
-      replaceChildren(...nodes: Array<FakeElement | string>): void {
-        this.children.length = 0;
-        this.append(...nodes);
-      }
-
-      setAttribute(name: string, value: string): void {
-        this.attributes.set(name, value);
-      }
-
-      getAttribute(name: string): string | null {
-        return this.attributes.get(name) ?? null;
-      }
-
-      removeAttribute(name: string): void {
-        this.attributes.delete(name);
-      }
-
-      addEventListener(type: string, cb: (event: unknown) => void): void {
-        const list = this.listeners.get(type) ?? [];
-        list.push(cb);
-        this.listeners.set(type, list);
-      }
-
-      removeEventListener(type: string, cb: (event: unknown) => void): void {
-        const list = this.listeners.get(type);
-        if (!list) return;
-        const idx = list.indexOf(cb);
-        if (idx >= 0) list.splice(idx, 1);
-      }
-
-      click(): void {
-        if (this.disabled) return;
-        for (const cb of this.listeners.get('click') ?? []) {
-          cb({ target: this, preventDefault() {}, stopPropagation() {} });
-        }
-      }
-
-      scrollTo({ top }: { top: number }): void {
-        this.scrollTop = top;
-      }
-
-      getBoundingClientRect() {
-        return {
-          top: 0,
-          left: 0,
-          bottom: this.rectHeight,
-          right: this.rectWidth,
-          width: this.rectWidth,
-          height: this.rectHeight,
-        };
-      }
-    }
-
-    const createdTags: string[] = [];
-    const createdElements: FakeElement[] = [];
-    const resizeCallbacks: Array<{
-      cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
-      target?: FakeElement;
-    }> = [];
-
-    class FakeResizeObserver {
-      private readonly record: {
-        cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void;
-        target?: FakeElement;
-      };
-      constructor(
-        cb: (entries: Array<{ contentRect: { width: number; height: number } }>) => void,
-      ) {
-        this.record = { cb };
-        resizeCallbacks.push(this.record);
-      }
-      observe(target: FakeElement): void {
-        this.record.target = target;
-      }
-      disconnect(): void {}
-    }
-
-    const docElement = new FakeElement('html');
-    vi.stubGlobal('document', {
-      documentElement: docElement,
-      readyState: 'complete',
-      createElement(tag: string) {
-        createdTags.push(tag.toLowerCase());
-        const el = new FakeElement(tag);
-        createdElements.push(el);
-        return el;
-      },
-      createElementNS(_ns: string, tag: string) {
-        createdTags.push(tag.toLowerCase());
-        const el = new FakeElement(tag);
-        createdElements.push(el);
-        return el;
-      },
-      createDocumentFragment() {
-        return new FakeElement('#fragment');
-      },
-      getElementById: () => null,
-    });
-    vi.stubGlobal('window', {
-      matchMedia: () => ({ matches: false }),
-      addEventListener() {},
-      removeEventListener() {},
-    });
-    vi.stubGlobal('ResizeObserver', FakeResizeObserver);
-    vi.stubGlobal('requestAnimationFrame', () => 1);
-    vi.stubGlobal('cancelAnimationFrame', () => {});
+    const { root, createdTags, createdElements, resizeCallbacks } = installFakePaneDom();
 
     const sockets: FakeWebSocket[] = [];
-    const root = new FakeElement('div');
     globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
       activeTick: makeTick({ pip: { active: false } }),
     });
@@ -1064,5 +1099,536 @@ describe('DuetSubPaneController watch mode UI', () => {
     expect(createdTags).not.toContain('iframe');
 
     controller.dispose();
+  });
+});
+
+function makePolicyState(
+  overrides: Partial<PaneActionPolicyState> = {},
+): PaneActionPolicyState {
+  return {
+    connectionStatus: 'connected',
+    activeTabId: 101,
+    pinnedTabId: null,
+    tabs: [{ tabId: 101 }, { tabId: 202 }],
+    hasSnapshot: true,
+    autoFollowPaused: false,
+    pipActive: false,
+    dockStatus: 'waiting-for-pip',
+    dockEnabled: true,
+    overlayVisible: false,
+    displayMode: 'bilingual',
+    ...overrides,
+  };
+}
+
+function makeBulkLines(count: number) {
+  return Array.from({ length: count }, (_, index) => ({
+    id: `line-${index}`,
+    startMs: index * 2_000,
+    endMs: index * 2_000 + 1_800,
+    topText: `Cue ${index} original line`,
+    bottomText: `第 ${index} 句双语译文`,
+    machineTranslated: index % 2 === 1,
+  }));
+}
+
+describe('pane UI selectors, policy gate, and bounded line queries', () => {
+  it('registers unique test IDs and exact root state attribute names', () => {
+    const testIdValues = Object.values(PANE_TEST_IDS);
+    expect(testIdValues).toHaveLength(21);
+    expect(new Set(testIdValues).size).toBe(testIdValues.length);
+    for (const value of testIdValues) {
+      expect(value.trim().length).toBeGreaterThan(0);
+    }
+
+    expect(PANE_STATE_ATTRS).toEqual({
+      connectionStatus: 'data-connection-status',
+      activeTabId: 'data-active-tab-id',
+      pipActive: 'data-pip-active',
+      dockStatus: 'data-dock-status',
+      dockEnabled: 'data-dock-enabled',
+      overlayVisible: 'data-overlay-visible',
+      displayMode: 'data-display-mode',
+    });
+  });
+
+  it('evaluates allow policy accurately across disconnected, playback, PiP, dock, and follow states', () => {
+    const disconnected = makePolicyState({ connectionStatus: 'disconnected' });
+    expect(
+      evaluatePaneActionPolicy(
+        { type: 'set-display-mode', mode: 'top-only' },
+        disconnected,
+      ),
+    ).toEqual({ allowed: true });
+    expect(
+      evaluatePaneActionPolicy({ type: 'toggle-play' }, disconnected),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(
+      evaluatePaneActionPolicy({ type: 'toggle-overlay' }, disconnected),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+
+    const connectedNoSnap = makePolicyState({ hasSnapshot: false });
+    expect(
+      evaluatePaneActionPolicy({ type: 'toggle-play' }, connectedNoSnap),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(
+      evaluatePaneActionPolicy({ type: 'seek-to', timeMs: 1_000 }, connectedNoSnap),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(
+      evaluatePaneActionPolicy({ type: 'focus-tab' }, connectedNoSnap),
+    ).toEqual({ allowed: true });
+
+    const ready = makePolicyState();
+    expect(evaluatePaneActionPolicy({ type: 'toggle-play' }, ready)).toEqual({
+      allowed: true,
+    });
+    expect(
+      evaluatePaneActionPolicy({ type: 'seek-relative', deltaMs: -5_000 }, ready),
+    ).toEqual({ allowed: true });
+    expect(
+      evaluatePaneActionPolicy({ type: 'seek-relative', deltaMs: Number.NaN }, ready),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(
+      evaluatePaneActionPolicy({ type: 'seek-to', timeMs: -1 }, ready),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(evaluatePaneActionPolicy({ type: 'prompt-pip' }, ready)).toEqual({
+      allowed: true,
+    });
+    expect(evaluatePaneActionPolicy({ type: 'exit-pip' }, ready)).toMatchObject({
+      allowed: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(
+      evaluatePaneActionPolicy({ type: 'set-dock-enabled', enabled: false }, ready),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(evaluatePaneActionPolicy({ type: 'redock' }, ready)).toMatchObject({
+      allowed: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(evaluatePaneActionPolicy({ type: 'resume-follow' }, ready)).toMatchObject({
+      allowed: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(
+      evaluatePaneActionPolicy({ type: 'pin-tab', tabId: null }, ready),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+    expect(
+      evaluatePaneActionPolicy({ type: 'pin-tab', tabId: 202 }, ready),
+    ).toEqual({ allowed: true });
+    expect(
+      evaluatePaneActionPolicy({ type: 'pin-tab', tabId: 999 }, ready),
+    ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+
+    const pipUndocked = makePolicyState({
+      pipActive: true,
+      dockStatus: 'undocked',
+      autoFollowPaused: true,
+      pinnedTabId: 101,
+    });
+    expect(evaluatePaneActionPolicy({ type: 'prompt-pip' }, pipUndocked)).toMatchObject({
+      allowed: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(evaluatePaneActionPolicy({ type: 'exit-pip' }, pipUndocked)).toEqual({
+      allowed: true,
+    });
+    expect(
+      evaluatePaneActionPolicy({ type: 'set-dock-enabled', enabled: true }, pipUndocked),
+    ).toEqual({ allowed: true });
+    expect(evaluatePaneActionPolicy({ type: 'redock' }, pipUndocked)).toEqual({
+      allowed: true,
+    });
+    expect(evaluatePaneActionPolicy({ type: 'resume-follow' }, pipUndocked)).toEqual({
+      allowed: true,
+    });
+    expect(
+      evaluatePaneActionPolicy({ type: 'pin-tab', tabId: null }, pipUndocked),
+    ).toEqual({ allowed: true });
+
+    const allowed = listAllowedPaneActions(pipUndocked);
+    expect(allowed).toContain('exit-pip');
+    expect(allowed).toContain('redock');
+    expect(allowed).toContain('resume-follow');
+    expect(allowed).not.toContain('prompt-pip');
+  });
+
+  it('caps queryPaneLines at 50, defaults to 10, and supports filtering and aroundActive windowing', () => {
+    const lines = makeBulkLines(120);
+
+    const defaulted = queryPaneLines(lines);
+    expect(defaulted.limit).toBe(PANE_QUERY_DEFAULT_LIMIT);
+    expect(defaulted.items).toHaveLength(10);
+    expect(defaulted.total).toBe(120);
+    expect(defaulted.matched).toBe(120);
+    expect(defaulted.truncated).toBe(true);
+
+    const capped = queryPaneLines(lines, { limit: 500 });
+    expect(capped.limit).toBe(PANE_QUERY_MAX_LIMIT);
+    expect(capped.items).toHaveLength(50);
+    expect(capped.truncated).toBe(true);
+
+    const infiniteCap = queryPaneLines(lines, { limit: Number.POSITIVE_INFINITY });
+    expect(infiniteCap.limit).toBe(PANE_QUERY_MAX_LIMIT);
+    expect(infiniteCap.items).toHaveLength(50);
+
+    const zeroLimit = queryPaneLines(lines, { limit: 0 });
+    expect(zeroLimit.limit).toBe(0);
+    expect(zeroLimit.items).toHaveLength(0);
+    expect(zeroLimit.truncated).toBe(true);
+
+    const textSearch = queryPaneLines(lines, { text: 'cue 42' }, 42);
+    expect(textSearch.matched).toBe(1);
+    expect(textSearch.items[0]).toMatchObject({
+      index: 42,
+      isActive: true,
+      line: { id: 'line-42' },
+    });
+
+    const zhSearch = queryPaneLines(lines, { text: '第 7 句' });
+    expect(zhSearch.items.map((item) => item.index)).toEqual([7]);
+
+    const windowed = queryPaneLines(lines, { aroundActive: true, limit: 5 }, 30);
+    expect(windowed.offset).toBe(28);
+    expect(windowed.items.map((item) => item.index)).toEqual([28, 29, 30, 31, 32]);
+    expect(windowed.items.find((item) => item.index === 30)?.isActive).toBe(true);
+
+    const timeRange = queryPaneLines(lines, { fromMs: 4_000, toMs: 8_000 });
+    expect(timeRange.items.map((item) => item.index)).toEqual([2, 3, 4]);
+  });
+});
+
+describe('DuetSubPaneController semantic contract and agent handle', () => {
+  afterEach(() => {
+    delete (globalThis as Record<string, unknown>).__DUETSUB_STANDALONE_BOOTSTRAP__;
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+  });
+
+  it('mounts every PANE_TEST_IDS entry and sets non-empty aria-label on all interactive controls and lyrics list', async () => {
+    const { root, createdTags } = installFakePaneDom();
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
+      activeSnapshot: makeSnapshot({ lines: makeBulkLines(4) }),
+      activeTick: makeTick({ timeMs: 2_500 }),
+    });
+
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: (url) => new FakeWebSocket(url),
+    });
+    await controller.start();
+
+    const domNodes = collectDomElements(root);
+    const seenTestIds = new Map<string, number>();
+    for (const node of domNodes) {
+      const testId = node.getAttribute('data-testid');
+      if (testId !== null) {
+        seenTestIds.set(testId, (seenTestIds.get(testId) ?? 0) + 1);
+      }
+    }
+
+    for (const expectedTestId of Object.values(PANE_TEST_IDS)) {
+      expect(
+        seenTestIds.get(expectedTestId),
+        `expected data-testid="${expectedTestId}" to appear once in rendered DOM`,
+      ).toBe(1);
+    }
+
+    const interactiveNodes = domNodes.filter(
+      (node) => node.tagName === 'button' || node.tagName === 'select',
+    );
+    expect(interactiveNodes.length).toBeGreaterThanOrEqual(13);
+    for (const control of interactiveNodes) {
+      const label = control.getAttribute('aria-label');
+      expect(
+        label && label.trim().length > 0,
+        `expected <${control.tagName} class="${control.className}" data-testid="${control.getAttribute('data-testid') ?? ''}"> to have non-empty aria-label`,
+      ).toBe(true);
+    }
+
+    const lyricsList = domNodes.find(
+      (node) => node.getAttribute('data-testid') === PANE_TEST_IDS.lyricsList,
+    );
+    expect(lyricsList?.getAttribute('aria-label')?.trim().length).toBeGreaterThan(0);
+
+    expect(createdTags).not.toContain('video');
+    expect(createdTags).not.toContain('canvas');
+    expect(createdTags).not.toContain('iframe');
+
+    controller.dispose();
+  });
+
+  it('keeps all 7 #app PANE_STATE_ATTRS synchronized across initial render and every state transition', async () => {
+    const { root } = installFakePaneDom();
+    const sockets: FakeWebSocket[] = [];
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
+      activeTick: makeTick({ pip: { active: false } }),
+    });
+
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const readRootAttrs = () => ({
+      connectionStatus: root.getAttribute(PANE_STATE_ATTRS.connectionStatus),
+      activeTabId: root.getAttribute(PANE_STATE_ATTRS.activeTabId),
+      pipActive: root.getAttribute(PANE_STATE_ATTRS.pipActive),
+      dockStatus: root.getAttribute(PANE_STATE_ATTRS.dockStatus),
+      dockEnabled: root.getAttribute(PANE_STATE_ATTRS.dockEnabled),
+      overlayVisible: root.getAttribute(PANE_STATE_ATTRS.overlayVisible),
+      displayMode: root.getAttribute(PANE_STATE_ATTRS.displayMode),
+    });
+
+    expect(readRootAttrs()).toEqual({
+      connectionStatus: 'disconnected',
+      activeTabId: 'none',
+      pipActive: 'false',
+      dockStatus: 'waiting-for-pip',
+      dockEnabled: 'true',
+      overlayVisible: 'false',
+      displayMode: 'bilingual',
+    });
+
+    await controller.start();
+    expect(readRootAttrs()).toMatchObject({
+      connectionStatus: 'connecting',
+      activeTabId: '101',
+      pipActive: 'false',
+    });
+
+    sockets[0].emitOpen();
+    expect(readRootAttrs()).toMatchObject({
+      connectionStatus: 'connected',
+      activeTabId: '101',
+    });
+
+    sockets[0].emitJson(makeTick({ pip: { active: true, aspectRatio: 16 / 9 } }));
+    expect(readRootAttrs().pipActive).toBe('true');
+
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'undocked',
+      overlayVisible: true,
+      dockEnabled: false,
+    });
+    expect(readRootAttrs()).toMatchObject({
+      dockStatus: 'undocked',
+      overlayVisible: 'true',
+      dockEnabled: 'false',
+    });
+
+    const domNodes = collectDomElements(root);
+    const redockBtn = domNodes.find(
+      (node) => node.getAttribute('data-testid') === PANE_TEST_IDS.dockRedockBtn,
+    );
+    redockBtn?.click();
+    expect(readRootAttrs()).toMatchObject({
+      dockStatus: 'waiting-for-pip',
+      dockEnabled: 'true',
+    });
+
+    const topOnlyBtn = domNodes.find(
+      (node) => node.getAttribute('data-testid') === PANE_TEST_IDS.modeTopOnly,
+    );
+    topOnlyBtn?.click();
+    expect(readRootAttrs().displayMode).toBe('top-only');
+
+    const bottomOnlyBtn = domNodes.find(
+      (node) => node.getAttribute('data-testid') === PANE_TEST_IDS.modeBottomOnly,
+    );
+    bottomOnlyBtn?.click();
+    expect(readRootAttrs().displayMode).toBe('bottom-only');
+
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'tab-list',
+      tabs: [],
+      activeTabId: null,
+      pinnedTabId: null,
+    });
+    expect(readRootAttrs()).toMatchObject({
+      activeTabId: 'none',
+      pipActive: 'false',
+    });
+
+    sockets[0].emitClose(1006);
+    expect(readRootAttrs().connectionStatus).toBe('reconnecting');
+
+    controller.dispose();
+    expect(readRootAttrs().connectionStatus).toBe('disconnected');
+  });
+
+  it('exposes allow-gated window.__DUETSUB_PANE_AGENT__, caps query <= 50, and never leaks sessionToken or wsUrl', async () => {
+    const { root } = installFakePaneDom();
+    const sockets: FakeWebSocket[] = [];
+    const secretToken = 'super-secret-pane-token-987654';
+    const secretWsUrl = 'ws://127.0.0.1:47821/ws?role=pane';
+
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
+      wsUrl: secretWsUrl,
+      sessionToken: secretToken,
+      activeSnapshot: makeSnapshot({ lines: makeBulkLines(80) }),
+      activeTick: makeTick({ timeMs: 6_500, pip: { active: false } }),
+    });
+
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: (url) => {
+        const ws = new FakeWebSocket(url);
+        sockets.push(ws);
+        return ws;
+      },
+    });
+
+    const agent = window.__DUETSUB_PANE_AGENT__;
+    expect(agent).toBeDefined();
+    if (!agent) throw new Error('Expected window.__DUETSUB_PANE_AGENT__');
+
+    const assertNoSecrets = (value: unknown) => {
+      const serialized = JSON.stringify(value);
+      expect(serialized).not.toContain('sessionToken');
+      expect(serialized).not.toContain('wsUrl');
+      expect(serialized).not.toContain(secretToken);
+      expect(serialized).not.toContain(secretWsUrl);
+    };
+
+    const deniedOffline = await agent.act({ type: 'toggle-play' });
+    expect(deniedOffline).toMatchObject({
+      ok: false,
+      action: 'toggle-play',
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    assertNoSecrets(deniedOffline);
+
+    const modeOffline = await agent.act({
+      type: 'set-display-mode',
+      mode: 'top-only',
+    });
+    expect(modeOffline).toMatchObject({
+      ok: true,
+      action: 'set-display-mode',
+    });
+    expect(modeOffline.snapshot.displayMode).toBe('top-only');
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('top-only');
+
+    const malformed = await agent.act({ type: 'unsupported' } as unknown as PaneAgentAction);
+    expect(malformed).toMatchObject({
+      ok: false,
+      action: 'unsupported',
+      code: 'ACTION_NOT_ALLOWED',
+    });
+
+    await controller.start();
+    sockets[0].emitOpen();
+
+    const snap = agent.snapshot();
+    expect(snap.connectionStatus).toBe('connected');
+    expect(snap.activeTabId).toBe(101);
+    expect(snap.lineCount).toBe(80);
+    expect(snap.activeLineIndex).toBe(3);
+    expect(snap.allowedActions).toContain('toggle-play');
+    expect(snap.allowedActions).toContain('prompt-pip');
+    expect(snap.allowedActions).not.toContain('exit-pip');
+    expect(snap.allowedActions).not.toContain('redock');
+    assertNoSecrets(snap);
+
+    const defaultQuery = agent.query();
+    expect(defaultQuery.limit).toBe(10);
+    expect(defaultQuery.items).toHaveLength(10);
+    assertNoSecrets(defaultQuery);
+
+    const oversizedQuery = agent.query({ limit: 999 });
+    expect(oversizedQuery.limit).toBe(50);
+    expect(oversizedQuery.items).toHaveLength(50);
+    expect(oversizedQuery.total).toBe(80);
+    expect(oversizedQuery.truncated).toBe(true);
+    assertNoSecrets(oversizedQuery);
+
+    const aroundActiveQuery = agent.query({ aroundActive: true, limit: 5 });
+    expect(aroundActiveQuery.activeIndex).toBe(3);
+    expect(aroundActiveQuery.items.some((item) => item.index === 3 && item.isActive)).toBe(true);
+
+    const framesBeforeDenials = sockets[0].sentFrames.length;
+    expect(await agent.act({ type: 'exit-pip' })).toMatchObject({
+      ok: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(await agent.act({ type: 'redock' })).toMatchObject({
+      ok: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(await agent.act({ type: 'resume-follow' })).toMatchObject({
+      ok: false,
+      code: 'ACTION_NOT_ALLOWED',
+    });
+    expect(sockets[0].sentFrames).toHaveLength(framesBeforeDenials);
+
+    const lyricsPanel = collectDomElements(root).find(
+      (node) => node.getAttribute('data-testid') === PANE_TEST_IDS.lyricsPanel,
+    );
+    lyricsPanel?.dispatchEvent('wheel');
+    expect(agent.snapshot().autoFollowPaused).toBe(true);
+    const resumeResult = await agent.act({ type: 'resume-follow' });
+    expect(resumeResult).toMatchObject({ ok: true, action: 'resume-follow' });
+    expect(resumeResult.snapshot.autoFollowPaused).toBe(false);
+
+    const playPromise = agent.act({ type: 'toggle-play' });
+    const sentPlay = parseCompanionWireMessage(
+      JSON.parse(sockets[0].sentFrames.at(-1)!),
+    );
+    expect(sentPlay).toMatchObject({
+      type: 'companion-command',
+      action: 'toggle-play',
+      targetTabId: 101,
+    });
+    if (sentPlay?.type !== 'companion-command') {
+      throw new Error('Expected companion-command frame');
+    }
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'command-ack',
+      cmdId: sentPlay.cmdId,
+      ok: true,
+      paused: true,
+      handledAtEpochMs: 1_700_000_003_000,
+    });
+    const playResult = await playPromise;
+    expect(playResult).toMatchObject({ ok: true, action: 'toggle-play' });
+    assertNoSecrets(playResult);
+
+    const overlayResult = await agent.act({ type: 'toggle-overlay' });
+    expect(overlayResult).toMatchObject({ ok: true, action: 'toggle-overlay' });
+    expect(
+      parseCompanionWireMessage(JSON.parse(sockets[0].sentFrames.at(-1)!)),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      toggleVisible: true,
+    });
+
+    sockets[0].emitJson(makeTick({ pip: { active: true, aspectRatio: 16 / 9 } }));
+    sockets[0].emitJson({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'undocked',
+    });
+    const redockResult = await agent.act({ type: 'redock' });
+    expect(redockResult).toMatchObject({ ok: true, action: 'redock' });
+    expect(
+      parseCompanionWireMessage(JSON.parse(sockets[0].sentFrames.at(-1)!)),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      redock: true,
+      dockEnabled: true,
+    });
+
+    controller.dispose();
+    expect(window.__DUETSUB_PANE_AGENT__).toBeUndefined();
+    expect(
+      await agent.act({ type: 'set-display-mode', mode: 'bilingual' }),
+    ).toMatchObject({ ok: false, code: 'ACTION_NOT_ALLOWED' });
   });
 });
