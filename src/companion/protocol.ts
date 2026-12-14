@@ -186,6 +186,11 @@ export interface PaneLayoutMessage {
   readonly slotInsetX: number;
 }
 
+export type SubtitleDisplayMode =
+  | 'bilingual'
+  | 'top-only'
+  | 'bottom-only';
+
 export interface OverlayControlMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
   readonly type: 'overlay-control';
@@ -196,6 +201,8 @@ export interface OverlayControlMessage {
   readonly browserPid?: number;
   readonly dockStatus?: DockStatus;
   readonly overlayVisible?: boolean;
+  readonly displayMode?: SubtitleDisplayMode;
+  readonly locked?: boolean;
 }
 
 export type CompanionWireMessage =
@@ -817,6 +824,15 @@ function parseOverlayControlMessage(
   ) {
     return undefined;
   }
+  if (
+    raw.displayMode !== undefined &&
+    !isSubtitleDisplayMode(raw.displayMode)
+  ) {
+    return undefined;
+  }
+  if (raw.locked !== undefined && typeof raw.locked !== 'boolean') {
+    return undefined;
+  }
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'overlay-control',
@@ -831,6 +847,8 @@ function parseOverlayControlMessage(
     ...(raw.overlayVisible === undefined
       ? {}
       : { overlayVisible: raw.overlayVisible }),
+    ...(raw.displayMode === undefined ? {} : { displayMode: raw.displayMode }),
+    ...(raw.locked === undefined ? {} : { locked: raw.locked }),
   };
 }
 
@@ -868,6 +886,14 @@ function isDockStatus(value: unknown): value is DockStatus {
     value === 'suspended' ||
     value === 'docked' ||
     value === 'undocked'
+  );
+}
+
+function isSubtitleDisplayMode(value: unknown): value is SubtitleDisplayMode {
+  return (
+    value === 'bilingual' ||
+    value === 'top-only' ||
+    value === 'bottom-only'
   );
 }
 
