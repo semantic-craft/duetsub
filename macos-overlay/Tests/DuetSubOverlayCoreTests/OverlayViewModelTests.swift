@@ -168,4 +168,51 @@ final class OverlayViewModelTests: XCTestCase {
         XCTAssertFalse(model.diagnostics(at: 60).pipActive)
         XCTAssertNil(model.pipState)
     }
+
+    func testOverlayControlSyncsDisplayModeAndLockedAndSerializesDiagnostics() throws {
+        let model = OverlayViewModel()
+        model.setConnectionState(.waitingForTab)
+        XCTAssertEqual(model.displayMode, .bilingual)
+        XCTAssertFalse(model.isLocked)
+
+        model.receive(
+            .overlayControl(OverlayControl(displayMode: .originalOnly, locked: true)),
+            nowPerfMs: 10,
+            nowEpochMs: 10000
+        )
+        XCTAssertEqual(model.displayMode, .originalOnly)
+        XCTAssertTrue(model.isLocked)
+        let diagTopOnly = model.diagnostics(at: 10)
+        XCTAssertEqual(diagTopOnly.displayMode, .originalOnly)
+        XCTAssertTrue(diagTopOnly.isLocked)
+
+        let encodedTop = try JSONEncoder().encode(diagTopOnly)
+        let jsonTop = try XCTUnwrap(try JSONSerialization.jsonObject(with: encodedTop) as? [String: Any])
+        XCTAssertEqual(jsonTop["displayMode"] as? String, "top-only")
+        XCTAssertEqual(jsonTop["isLocked"] as? Bool, true)
+
+        model.receive(
+            .overlayControl(OverlayControl(visible: true)),
+            nowPerfMs: 20,
+            nowEpochMs: 10000
+        )
+        XCTAssertEqual(model.displayMode, .originalOnly)
+        XCTAssertTrue(model.isLocked)
+
+        model.receive(
+            .overlayControl(OverlayControl(displayMode: .translationOnly, locked: false)),
+            nowPerfMs: 30,
+            nowEpochMs: 10000
+        )
+        XCTAssertEqual(model.displayMode, .translationOnly)
+        XCTAssertFalse(model.isLocked)
+        let diagBottomOnly = model.diagnostics(at: 30)
+        XCTAssertEqual(diagBottomOnly.displayMode, .translationOnly)
+        XCTAssertFalse(diagBottomOnly.isLocked)
+
+        let encodedBottom = try JSONEncoder().encode(diagBottomOnly)
+        let jsonBottom = try XCTUnwrap(try JSONSerialization.jsonObject(with: encodedBottom) as? [String: Any])
+        XCTAssertEqual(jsonBottom["displayMode"] as? String, "bottom-only")
+        XCTAssertEqual(jsonBottom["isLocked"] as? Bool, false)
+    }
 }

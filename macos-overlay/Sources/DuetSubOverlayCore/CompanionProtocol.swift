@@ -47,13 +47,35 @@ public struct PipState: Codable, Equatable {
     }
 }
 
-public enum DockStatus: String, Codable, Equatable {
+public enum DockStatus: String, Codable, Equatable, Sendable {
     case disabled
     case unavailable
     case waitingForPip = "waiting-for-pip"
     case suspended
     case docked
     case undocked
+}
+
+public enum DisplayMode: String, Codable, CaseIterable, Sendable {
+    case bilingual = "bilingual"
+    case originalOnly = "top-only"
+    case translationOnly = "bottom-only"
+
+    public var label: String {
+        switch self {
+        case .bilingual: return "双语"
+        case .originalOnly: return "仅原文"
+        case .translationOnly: return "仅译文"
+        }
+    }
+
+    public var next: Self {
+        switch self {
+        case .bilingual: return .originalOnly
+        case .originalOnly: return .translationOnly
+        case .translationOnly: return .bilingual
+        }
+    }
 }
 
 public struct PaneLayout: Codable, Equatable {
@@ -81,10 +103,16 @@ public struct OverlayControl: Codable, Equatable {
     public let browserPid: Int?
     public let dockStatus: DockStatus?
     public let overlayVisible: Bool?
+    public let displayMode: DisplayMode?
+    public let locked: Bool?
+
+    private enum CodingKeys: String, CodingKey {
+        case visible, toggleVisible, dockEnabled, redock, browserPid, dockStatus, overlayVisible, displayMode, locked
+    }
 
     public init(visible: Bool? = nil, toggleVisible: Bool? = nil, dockEnabled: Bool? = nil,
                 redock: Bool? = nil, browserPid: Int? = nil, dockStatus: DockStatus? = nil,
-                overlayVisible: Bool? = nil) {
+                overlayVisible: Bool? = nil, displayMode: DisplayMode? = nil, locked: Bool? = nil) {
         self.visible = visible
         self.toggleVisible = toggleVisible
         self.dockEnabled = dockEnabled
@@ -92,6 +120,25 @@ public struct OverlayControl: Codable, Equatable {
         self.browserPid = browserPid
         self.dockStatus = dockStatus
         self.overlayVisible = overlayVisible
+        self.displayMode = displayMode
+        self.locked = locked
+    }
+
+    public init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        visible = try container.decodeIfPresent(Bool.self, forKey: .visible)
+        toggleVisible = try container.decodeIfPresent(Bool.self, forKey: .toggleVisible)
+        dockEnabled = try container.decodeIfPresent(Bool.self, forKey: .dockEnabled)
+        redock = try container.decodeIfPresent(Bool.self, forKey: .redock)
+        browserPid = try container.decodeIfPresent(Int.self, forKey: .browserPid)
+        dockStatus = try container.decodeIfPresent(DockStatus.self, forKey: .dockStatus)
+        overlayVisible = try container.decodeIfPresent(Bool.self, forKey: .overlayVisible)
+        if let rawMode = try container.decodeIfPresent(String.self, forKey: .displayMode) {
+            displayMode = DisplayMode(rawValue: rawMode)
+        } else {
+            displayMode = nil
+        }
+        locked = try container.decodeIfPresent(Bool.self, forKey: .locked)
     }
 }
 

@@ -42,6 +42,9 @@ final class CompanionProtocolTests: XCTestCase {
             #"{"version":1,"type":"pane-layout","dockSlotVisible":true,"dockEnabled":true,"paneWidth":360,"slotTopOffset":48,"slotInsetX":12}"#,
             #"{"version":1,"type":"overlay-control","visible":false,"dockEnabled":true,"redock":true,"browserPid":4242}"#,
             #"{"version":1,"type":"overlay-control","dockStatus":"waiting-for-pip","overlayVisible":true}"#,
+            #"{"version":1,"type":"overlay-control","dockStatus":"docked","overlayVisible":true,"displayMode":"bilingual","locked":false}"#,
+            #"{"version":1,"type":"overlay-control","displayMode":"top-only","locked":true}"#,
+            #"{"version":1,"type":"overlay-control","displayMode":"bottom-only","locked":false}"#,
             #"{"version":1,"type":"tab-list","tabs":[{"tabId":12,"siteId":"youtube","title":"Show 12","episodeKey":"ep-12","playing":true,"hasSubtitles":true}],"activeTabId":12,"pinnedTabId":null}"#,
             #"{"version":1,"type":"tab-closed","tabId":12}"#,
             #"{"version":1,"type":"command-ack","cmdId":"a","ok":false,"error":"stale-episode","handledAtEpochMs":10000}"#,
@@ -66,5 +69,24 @@ final class CompanionProtocolTests: XCTestCase {
                            try JSONSerialization.jsonObject(with: data) as? NSDictionary, fixture)
         }
         XCTAssertThrowsError(try JSONDecoder().decode(CompanionMessage.self, from: Data(#"{"version":2,"type":"request-sync"}"#.utf8)))
+    }
+
+    func testOverlayControlDisplayModeAndLockedBackwardCompatibility() throws {
+        let legacyJSON = #"{"version":1,"type":"overlay-control","visible":true,"dockEnabled":false}"#
+        let legacy = try JSONDecoder().decode(CompanionMessage.self, from: Data(legacyJSON.utf8))
+        XCTAssertEqual(
+            legacy,
+            .overlayControl(OverlayControl(visible: true, dockEnabled: false, displayMode: nil, locked: nil))
+        )
+
+        let unknownModeJSON = #"{"version":1,"type":"overlay-control","visible":true,"displayMode":"future-mode","locked":true}"#
+        let unknownMode = try JSONDecoder().decode(CompanionMessage.self, from: Data(unknownModeJSON.utf8))
+        XCTAssertEqual(
+            unknownMode,
+            .overlayControl(OverlayControl(visible: true, displayMode: nil, locked: true))
+        )
+
+        let invalidModeTypeJSON = #"{"version":1,"type":"overlay-control","displayMode":123}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(CompanionMessage.self, from: Data(invalidModeTypeJSON.utf8)))
     }
 }
