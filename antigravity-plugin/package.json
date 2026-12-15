@@ -3,6 +3,9 @@
   "version": "0.4.1",
   "private": true,
   "type": "module",
+  "bin": {
+    "duetsub": "dist/cli.cjs"
+  },
   "scripts": {
     "build": "node scripts/build.mjs",
     "check": "tsc --noEmit",

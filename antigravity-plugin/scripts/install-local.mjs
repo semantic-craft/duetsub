@@ -8,17 +8,12 @@ const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const pluginRoot = path.resolve(scriptDir, '..');
 const buildScript = path.join(scriptDir, 'build.mjs');
 const force = process.argv.includes('--force');
+const noCli = process.argv.includes('--no-cli');
 
-async function main() {
-  execFileSync(process.execPath, [buildScript], { stdio: 'inherit' });
-
-  const pluginsDir = path.join(os.homedir(), '.gemini', 'config', 'plugins');
-  await mkdir(pluginsDir, { recursive: true });
-
-  const targetPath = path.join(pluginsDir, 'duetsub-companion');
+async function replaceSymlink(linkPath, destination) {
   let existingStat = null;
   try {
-    existingStat = await lstat(targetPath);
+    existingStat = await lstat(linkPath);
   } catch (err) {
     if (err?.code !== 'ENOENT') {
       throw err;
@@ -27,18 +22,42 @@ async function main() {
 
   if (existingStat !== null) {
     if (existingStat.isSymbolicLink()) {
-      await unlink(targetPath);
+      await unlink(linkPath);
     } else if (force) {
-      await rm(targetPath, { recursive: true, force: true });
+      await rm(linkPath, { recursive: true, force: true });
     } else {
       throw new Error(
-        `Refusing to overwrite non-symlink path ${targetPath}; re-run with --force to replace it.`,
+        `Refusing to overwrite non-symlink path ${linkPath}; re-run with --force to replace it.`,
       );
     }
   }
 
-  await symlink(pluginRoot, targetPath);
+  await symlink(destination, linkPath);
+}
+
+async function main() {
+  execFileSync(process.execPath, [buildScript], { stdio: 'inherit' });
+
+  const pluginsDir =
+    process.env.DUETSUB_PLUGINS_DIR?.trim() ||
+    path.join(os.homedir(), '.gemini', 'config', 'plugins');
+  await mkdir(pluginsDir, { recursive: true });
+
+  const targetPath = path.join(pluginsDir, 'duetsub-companion');
+  await replaceSymlink(targetPath, pluginRoot);
   process.stdout.write(`Linked ${targetPath} -> ${pluginRoot}\n`);
+
+  if (!noCli) {
+    const cliBinDir =
+      process.env.DUETSUB_CLI_BIN_DIR?.trim() ||
+      path.join(os.homedir(), '.local', 'bin');
+    await mkdir(cliBinDir, { recursive: true });
+
+    const cliDestination = path.join(pluginRoot, 'dist', 'cli.cjs');
+    const cliLinkPath = path.join(cliBinDir, 'duetsub');
+    await replaceSymlink(cliLinkPath, cliDestination);
+    process.stdout.write(`Linked ${cliLinkPath} -> ${cliDestination}\n`);
+  }
 }
 
 await main().catch((err) => {

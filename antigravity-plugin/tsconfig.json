@@ -12,6 +12,7 @@
     "types": ["node"]
   },
   "include": [
+    "cli/**/*.ts",
     "server/**/*.ts",
     "ui/**/*.ts",
     "tests/**/*.ts",
