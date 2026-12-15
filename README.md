@@ -77,6 +77,23 @@ npm run overlay:build-app
 
 The local Companion Hub (`127.0.0.1:47821`) authenticates your Store extension automatically and launches `DuetSubOverlay.app --hidden` on demand whenever you open the side pane or enter Picture-in-Picture. When no local companion is running, the extension operates standalone inside the browser player.
 
+### Agent control: MCP tools, CLI, and macOS Accessibility
+
+`npm run plugin:install` installs both the Antigravity MCP plugin and the `~/.local/bin/duetsub` CLI symlink (`--no-cli` skips the CLI link).
+
+- **MCP tools (4 model-visible):** `open_duetsub_pane` (open side pane), `duetsub_snapshot` (sanitized tabs, playback clock, 3-cue window, overlay state, allowed actions), `duetsub_query` (`window`, `search`, or `range` subtitle queries capped at 50 cues), and `duetsub_act` (policy-checked playback, tab, and overlay actions with `dryRun` and episode staleness guards).
+- **Unified CLI (`duetsub`):** `status`, `snapshot`, `query`, and `act` share the same domain engine and loopback client as MCP. Passing `--json` emits `{ ok, code, data, error }` with deterministic exit codes (`0` OK, `2` invalid args, `3` policy denied, `4` Hub unreachable, `5` runtime/command error) and never outputs `sessionToken` or `wsUrl`.
+
+```bash
+duetsub status --json
+duetsub snapshot --json
+duetsub query --search "harbor" --limit 10 --json
+duetsub act seek-to --time-ms 6000 --json
+duetsub act overlay-mode --mode top-only --json
+```
+
+- **macOS Accessibility (`DuetSubOverlay.app`):** panels (`duetsub.panel.desktop`, `duetsub.panel.pip-caption`, `duetsub.panel.pip-control`), captions (`duetsub.{desktop,pip}.caption.{top,bottom}`, `duetsub.desktop.status`), menu-bar item (`duetsub.status-item`), and controls (`duetsub.{desktop,pip}.tally`, `duetsub.{desktop,pip}.btn.{seek-back,play-pause,display-mode,context-toggle,focus-tab,close}`) expose stable `AXIdentifier` and `AXValue` state for native UI automation.
+
 ## Optional AI translation
 
 Two verified official tracks do not contact a translation service by default. DuetSub contacts your configured endpoint only when a fallback is required or you select **Use AI to retranslate bottom subtitles**. The manual action sends the current top subtitle text, translates it into the saved bottom-language preference when that preference is English, Simplified Chinese, or Traditional Chinese, and replaces only the bottom line. **Reload official subtitles** restores the official pair.
@@ -104,10 +121,16 @@ npm run check
 npm run build
 ```
 
-Install the local Antigravity Companion plugin:
+Install the local Antigravity Companion plugin and `~/.local/bin/duetsub` CLI:
 
 ```bash
 npm run plugin:install
+```
+
+Run end-to-end MCP + CLI + Chrome pane + macOS overlay verification:
+
+```bash
+npm run verify:agent-e2e
 ```
 
 Build, test, and sign the native macOS overlay app bundle:

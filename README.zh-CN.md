@@ -77,6 +77,23 @@ npm run overlay:build-app
 
 本机伴侣服务（`127.0.0.1:47821`）会自动识别你的商店版扩展，并在打开侧栏或进入画中画时按需静默拉起 `DuetSubOverlay.app --hidden`。未安装本机伴侣时，扩展在网页播放器内纯粹独立工作。
 
+### Agent 操控：MCP 工具、统一 CLI 与 macOS 辅助功能标识
+
+运行 `npm run plugin:install` 会同时安装 Antigravity MCP 插件与 `~/.local/bin/duetsub` 命令行软链（传 `--no-cli` 可跳过 CLI 软链）。
+
+- **4 个模型可见 MCP 工具：** `open_duetsub_pane`（打开侧栏）、`duetsub_snapshot`（读取脱敏后的标签页、播放时钟、当前 3 句窗口、浮窗状态与允许动作）、`duetsub_query`（按 `window` / `search` / `range` 分页查字幕，单页上限 50 句）、`duetsub_act`（带策略门禁、支持 `dryRun` 与剧集防陈旧校验的控播/切标签/浮窗动作）。
+- **统一命令行（`duetsub`）：** 提供 `status`、`snapshot`、`query`、`act` 四个子命令，与 MCP 复用同一套领域引擎与本机回环客户端。加 `--json` 固定输出 `{ ok, code, data, error }`，退出码严格区分（`0` 成功、`2` 参数错误、`3` 策略拒绝、`4` Hub 不可达、`5` 运行时/指令失败），且绝不回显 `sessionToken` 或 `wsUrl`。
+
+```bash
+duetsub status --json
+duetsub snapshot --json
+duetsub query --search "海港" --limit 10 --json
+duetsub act seek-to --time-ms 6000 --json
+duetsub act overlay-mode --mode top-only --json
+```
+
+- **macOS 辅助功能标识（`DuetSubOverlay.app`）：** 浮窗面板（`duetsub.panel.desktop`、`duetsub.panel.pip-caption`、`duetsub.panel.pip-control`）、字幕与状态文本（`duetsub.{desktop,pip}.caption.{top,bottom}`、`duetsub.desktop.status`）、菜单栏图标（`duetsub.status-item`）以及按钮控件（`duetsub.{desktop,pip}.tally`、`duetsub.{desktop,pip}.btn.{seek-back,play-pause,display-mode,context-toggle,focus-tab,close}`）均暴露稳定的 `AXIdentifier` 与语义化 `AXValue`，供原生自动化直接定位和断言。
+
 ## 可选 AI 翻译
 
 两条官方字幕都可用时，DuetSub 默认不会连接任何翻译服务。只有补位确有需要，或你主动点击 **“用 AI 重译下方字幕”** 时，才会连接已配置的端点。主动重译只发送当前上方字幕，并在已保存的下方语言偏好为英文、简体中文或繁体中文时按该语言生成结果。点击 **“重新加载官方字幕”** 即可恢复官方语言对。
@@ -104,10 +121,16 @@ npm run check
 npm run build
 ```
 
-安装本机 Antigravity 伴侣侧栏插件：
+安装本机 Antigravity 伴侣侧栏插件与 `~/.local/bin/duetsub` CLI：
 
 ```bash
 npm run plugin:install
+```
+
+运行 MCP + CLI + Chrome 侧栏 + macOS 浮窗端到端验证：
+
+```bash
+npm run verify:agent-e2e
 ```
 
 构建、测试并签名 macOS 原生浮窗应用包：

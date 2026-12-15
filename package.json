@@ -13,6 +13,7 @@
     "plugin:build": "node antigravity-plugin/scripts/build.mjs",
     "plugin:install": "node antigravity-plugin/scripts/install-local.mjs",
     "overlay:build-app": "node scripts/build-overlay-app.mjs",
+    "verify:agent-e2e": "node scripts/verify-agent-e2e.mjs",
     "verify:watch-mode": "node scripts/verify-watch-mode.mjs",
     "postinstall": "wxt prepare",
     "release:build": "npm test && npm run check && wxt zip -b chrome && node scripts/verify-release.mjs",

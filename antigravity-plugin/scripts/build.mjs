@@ -1,4 +1,4 @@
-import { access, mkdir, readFile, writeFile } from 'node:fs/promises';
+import { access, chmod, mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'esbuild';
@@ -39,6 +39,23 @@ async function buildServer() {
     target: 'node20',
     external: ['bufferutil', 'utf-8-validate'],
   });
+  return outfile;
+}
+
+async function buildCli() {
+  const entry = path.join(pluginRoot, 'cli', 'index.ts');
+  const outfile = path.join(distDir, 'cli.cjs');
+  await build({
+    entryPoints: [entry],
+    outfile,
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    target: 'node20',
+    banner: { js: '#!/usr/bin/env node' },
+    external: ['bufferutil', 'utf-8-validate'],
+  });
+  await chmod(outfile, 0o755);
   return outfile;
 }
 
@@ -94,6 +111,9 @@ async function main() {
   await mkdir(distDir, { recursive: true });
   const serverOut = await buildServer();
   process.stdout.write(`Built ${path.relative(pluginRoot, serverOut)}\n`);
+
+  const cliOut = await buildCli();
+  process.stdout.write(`Built ${path.relative(pluginRoot, cliOut)}\n`);
 
   if (!serverOnly) {
     const paneOut = await buildPaneHtml();
