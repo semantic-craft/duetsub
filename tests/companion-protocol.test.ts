@@ -15,7 +15,9 @@ import {
   type CompanionGeneration,
   type CompanionPortMessage,
   type CompanionWireMessage,
+  type OverlayControlMessage,
   type PairedSubtitleLine,
+  type SubtitleDisplayMode,
   type TabSummary,
 } from '../src/companion/protocol';
 
@@ -594,6 +596,143 @@ describe('parseCompanionWireMessage', () => {
 
     for (const input of invalidInputs) {
       expect(parseCompanionWireMessage(input)).toBeUndefined();
+    }
+  });
+});
+
+describe('overlay-control displayMode and locked fields', () => {
+  it('preserves backward compatibility for legacy v1 overlay-control messages', () => {
+    const minimal: OverlayControlMessage = {
+      version: 1,
+      type: 'overlay-control',
+    };
+    const parsedMinimal = parseCompanionWireMessage(minimal);
+    expect(parsedMinimal).toEqual(minimal);
+    expect(Object.hasOwn(parsedMinimal!, 'displayMode')).toBe(false);
+    expect(Object.hasOwn(parsedMinimal!, 'locked')).toBe(false);
+
+    const legacy: OverlayControlMessage = {
+      version: 1,
+      type: 'overlay-control',
+      visible: true,
+      toggleVisible: false,
+      dockEnabled: true,
+      redock: false,
+      browserPid: 4242,
+      dockStatus: 'waiting-for-pip',
+      overlayVisible: false,
+    };
+    const parsedLegacy = parseCompanionWireMessage(legacy);
+    expect(parsedLegacy).toEqual(legacy);
+    expect(Object.hasOwn(parsedLegacy!, 'displayMode')).toBe(false);
+    expect(Object.hasOwn(parsedLegacy!, 'locked')).toBe(false);
+
+    expect(
+      parseCompanionWireMessage({
+        version: 1,
+        type: 'overlay-control',
+        displayMode: undefined,
+        locked: undefined,
+      }),
+    ).toEqual(minimal);
+  });
+
+  it.each<SubtitleDisplayMode>(['bilingual', 'top-only', 'bottom-only'])(
+    'round-trips valid displayMode %s',
+    (displayMode) => {
+      const message: OverlayControlMessage = {
+        version: 1,
+        type: 'overlay-control',
+        displayMode,
+      };
+      expect(parseCompanionWireMessage(message)).toEqual(message);
+    },
+  );
+
+  it.each([true, false])('round-trips valid locked %s', (locked) => {
+    const message: OverlayControlMessage = {
+      version: 1,
+      type: 'overlay-control',
+      locked,
+    };
+    expect(parseCompanionWireMessage(message)).toEqual(message);
+  });
+
+  it('round-trips combined legacy and extended overlay-control fields', () => {
+    const combined: OverlayControlMessage = {
+      version: 1,
+      type: 'overlay-control',
+      visible: true,
+      dockEnabled: true,
+      browserPid: 9876,
+      dockStatus: 'docked',
+      overlayVisible: true,
+      displayMode: 'top-only',
+      locked: true,
+    };
+    expect(parseCompanionWireMessage(combined)).toEqual(combined);
+  });
+
+  it('rejects invalid displayMode values', () => {
+    const invalidDisplayModes: unknown[] = [
+      null,
+      '',
+      'originalOnly',
+      'translationOnly',
+      'BILINGUAL',
+      'dual',
+      0,
+      true,
+      {},
+      [],
+    ];
+    for (const displayMode of invalidDisplayModes) {
+      expect(
+        parseCompanionWireMessage({
+          version: 1,
+          type: 'overlay-control',
+          displayMode,
+        }),
+      ).toBeUndefined();
+      expect(
+        parseCompanionWireMessage({
+          version: 1,
+          type: 'overlay-control',
+          visible: true,
+          dockStatus: 'docked',
+          locked: true,
+          displayMode,
+        }),
+      ).toBeUndefined();
+    }
+  });
+
+  it('rejects non-boolean locked values', () => {
+    const invalidLockedValues: unknown[] = [
+      null,
+      'true',
+      'false',
+      1,
+      0,
+      {},
+      [],
+    ];
+    for (const locked of invalidLockedValues) {
+      expect(
+        parseCompanionWireMessage({
+          version: 1,
+          type: 'overlay-control',
+          locked,
+        }),
+      ).toBeUndefined();
+      expect(
+        parseCompanionWireMessage({
+          version: 1,
+          type: 'overlay-control',
+          displayMode: 'bilingual',
+          locked,
+        }),
+      ).toBeUndefined();
     }
   });
 });
