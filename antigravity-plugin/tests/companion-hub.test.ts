@@ -30,6 +30,12 @@ import {
 } from '../server/browser-focus';
 import { parsePaneBootstrapPayload } from '../ui/state';
 import {
+  CompanionClientError,
+  dispatchCompanionCommand,
+  dispatchCompanionOverlayControl,
+  fetchCompanionRuntimeState,
+} from '../server/companion-client';
+import {
   CompanionHub,
   type CompanionHubOptions,
 } from '../server/hub';
@@ -1523,6 +1529,288 @@ describe('CompanionHub and MCP App server', () => {
     ext.send(makeTick(21, { timeMs: 1_000, pip: { active: true, aspectRatio: 16 / 9 } }));
 
     await vi.waitFor(() => expect(launches).toEqual([{ showPanel: false }]));
+  });
+
+  it('persists displayMode and locked in overlay-control and replays them to late-joining panes', async () => {
+    const { hub } = await startHub();
+    const bootstrap = hub.getBootstrapPayload();
+
+    const paneA = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneA.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const paneB = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneB.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    paneA.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      visible: true,
+      toggleVisible: true,
+      overlayVisible: true,
+      dockEnabled: true,
+      displayMode: 'top-only',
+      locked: true,
+    });
+
+    expect(
+      await paneB.nextMessage(
+        (msg): msg is OverlayControlMessage => msg.type === 'overlay-control',
+      ),
+    ).toMatchObject({
+      overlayVisible: true,
+      dockEnabled: true,
+      displayMode: 'top-only',
+      locked: true,
+    });
+
+    const paneC = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneC.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+    expect(
+      await paneC.nextMessage(
+        (msg): msg is OverlayControlMessage => msg.type === 'overlay-control',
+      ),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      overlayVisible: true,
+      dockEnabled: true,
+      displayMode: 'top-only',
+      locked: true,
+    });
+
+    paneA.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      locked: false,
+    });
+    await paneB.nextMessage(
+      (msg): msg is OverlayControlMessage =>
+        msg.type === 'overlay-control' && msg.locked === false,
+    );
+
+    const paneD = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await paneD.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+    expect(
+      await paneD.nextMessage(
+        (msg): msg is OverlayControlMessage => msg.type === 'overlay-control',
+      ),
+    ).toEqual({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      overlayVisible: true,
+      dockEnabled: true,
+      displayMode: 'top-only',
+      locked: false,
+    });
+  });
+
+  it('exposes live primary state via getAgentHubState and routes dispatchLocalCommand and dispatchLocalOverlayControl', async () => {
+    const focusSpy = vi.fn(async (_request?: BrowserFocusRequest) => undefined);
+    const launches: Array<{ showPanel: boolean }> = [];
+    const { hub, port, wsBaseUrl } = await startHub({
+      commandTimeoutMs: 80,
+      focusBrowserApp: focusSpy,
+      ensureOverlayApp: (opts) => {
+        launches.push(opts);
+      },
+    });
+    const bootstrap = hub.getBootstrapPayload();
+
+    const initialState = hub.getAgentHubState();
+    expect(initialState).toMatchObject({
+      port,
+      role: 'primary',
+      overlayConnected: false,
+      activeSnapshot: null,
+      activeTick: null,
+      paneLayout: null,
+      overlayControl: null,
+    });
+    expect(JSON.stringify(initialState)).not.toContain(bootstrap.sessionToken);
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+
+    let respondToCommands = true;
+    ext.ws.on('message', (data) => {
+      const parsed = parseCompanionWireMessage(JSON.parse(rawDataToText(data)));
+      if (parsed?.type !== 'companion-command' || !respondToCommands) return;
+      ext.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: parsed.cmdId,
+        ok: true,
+        appliedTimeMs: parsed.action === 'seek-to' ? parsed.timeMs : 2_000,
+        browserHint: 'chrome',
+        handledAtEpochMs: Date.now(),
+      });
+    });
+
+    const pane = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await pane.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+
+    const overlay = await openClient(`${bootstrap.wsUrl}&token=${bootstrap.sessionToken}`);
+    await overlay.nextMessage((msg): msg is TabListMessage => msg.type === 'tab-list');
+    overlay.send({
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      dockStatus: 'docked',
+      overlayVisible: true,
+    });
+    await pane.nextMessage(
+      (msg): msg is OverlayControlMessage =>
+        msg.type === 'overlay-control' && msg.dockStatus === 'docked',
+    );
+    expect(hub.getAgentHubState().overlayConnected).toBe(true);
+
+    hub.dispatchLocalOverlayControl({ displayMode: 'bottom-only', locked: true });
+    expect(
+      await pane.nextMessage(
+        (msg): msg is OverlayControlMessage =>
+          msg.type === 'overlay-control' && msg.displayMode === 'bottom-only',
+      ),
+    ).toMatchObject({ displayMode: 'bottom-only', locked: true });
+    expect(hub.getAgentHubState().overlayControl).toMatchObject({
+      dockStatus: 'docked',
+      overlayVisible: true,
+      displayMode: 'bottom-only',
+      locked: true,
+    });
+
+    await overlay.close();
+    await vi.waitFor(() => expect(hub.getAgentHubState().overlayConnected).toBe(false));
+
+    hub.dispatchLocalOverlayControl({ visible: true, overlayVisible: true });
+    expect(launches).toEqual([{ showPanel: true }]);
+
+    ext.send(makeSnapshot(10, { title: 'Tab 10' }));
+    ext.send(makeSnapshot(20, { title: 'Tab 20' }));
+    ext.send(makeTick(20, { timeMs: 3_000, paused: false }));
+    await pane.nextMessage(
+      (msg): msg is PlaybackTickMessage =>
+        msg.type === 'playback-tick' && msg.tabId === 20,
+    );
+
+    const pinAck = await hub.dispatchLocalCommand({ action: 'pin-tab', tabId: 10 });
+    expect(pinAck.ok).toBe(true);
+    expect(hub.getAgentHubState().tabList.activeTabId).toBe(10);
+
+    const focusAck = await hub.dispatchLocalCommand({ action: 'focus-tab', tabId: 10 });
+    expect(focusAck.ok).toBe(true);
+    expect(focusSpy).toHaveBeenCalledTimes(1);
+
+    const seekAck = await hub.dispatchLocalCommand({ action: 'seek-to', timeMs: 9_000 });
+    expect(seekAck).toMatchObject({ ok: true, appliedTimeMs: 9_000 });
+
+    respondToCommands = false;
+    const timeoutAck = await hub.dispatchLocalCommand({ action: 'toggle-play' });
+    expect(timeoutAck).toMatchObject({ ok: false, error: 'command-timeout' });
+
+    const pendingBeforeStop = hub.dispatchLocalCommand({ action: 'toggle-play' });
+    await hub.stop();
+    expect(await pendingBeforeStop).toMatchObject({
+      ok: false,
+      error: 'extension-disconnected',
+    });
+  });
+
+  it('supports concurrent companion-client loopback read/write round-trips and enforces strict 127.0.0.1 validation', async () => {
+    const root = await mkdtemp(path.join(os.tmpdir(), 'duetsub-client-'));
+    const sessionFilePath = path.join(root, 'session.json');
+    closers.push(() => rm(root, { recursive: true, force: true }));
+
+    const { hub, port, wsBaseUrl } = await startHub({ sessionFilePath });
+    const bootstrap = hub.getBootstrapPayload();
+
+    const ext = await openClient(`${wsBaseUrl}?role=extension`, {
+      Origin: VALID_EXTENSION_ORIGIN,
+    });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'request-sync');
+    ext.send(makeSnapshot(7, { title: 'Concurrent Show' }));
+    ext.send(makeTick(7, { timeMs: 4_000, paused: false }));
+    ext.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 11 });
+    await ext.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
+
+    ext.ws.on('message', (data) => {
+      const parsed = parseCompanionWireMessage(JSON.parse(rawDataToText(data)));
+      if (parsed?.type !== 'companion-command') return;
+      ext.send({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: parsed.cmdId,
+        ok: true,
+        appliedTimeMs: parsed.action === 'seek-to' ? parsed.timeMs : 4_500,
+        handledAtEpochMs: Date.now(),
+      });
+    });
+
+    const initial = await fetchCompanionRuntimeState({ sessionFilePath });
+    expect(initial).toMatchObject({
+      port,
+      role: 'follower',
+      overlayConnected: null,
+      activeSnapshot: { tabId: 7, title: 'Concurrent Show' },
+      activeTick: { tabId: 7, timeMs: 4_000 },
+    });
+
+    const results = await Promise.all([
+      fetchCompanionRuntimeState({ sessionFilePath }),
+      fetchCompanionRuntimeState({ credentials: bootstrap }),
+      dispatchCompanionOverlayControl(
+        { sessionFilePath },
+        { displayMode: 'top-only', locked: true },
+      ),
+      dispatchCompanionCommand(
+        { sessionFilePath },
+        { action: 'seek-to', timeMs: 6_500 },
+      ),
+      dispatchCompanionCommand(
+        { credentials: bootstrap },
+        { action: 'toggle-play' },
+      ),
+      fetchCompanionRuntimeState({ sessionFilePath }),
+    ]);
+
+    expect(results[3]).toMatchObject({ ok: true, appliedTimeMs: 6_500 });
+    expect(results[4]).toMatchObject({ ok: true });
+
+    const after = await fetchCompanionRuntimeState({ sessionFilePath });
+    expect(after.overlayControl).toMatchObject({
+      displayMode: 'top-only',
+      locked: true,
+    });
+    await vi.waitFor(() => expect(hub.getDiagnostics().paneConnections).toBe(0));
+
+    for (const badWsUrl of [
+      `ws://localhost:${port}/ws?role=pane`,
+      `ws://evil.example:${port}/ws?role=pane`,
+      `ws://user@127.0.0.1:${port}/ws?role=pane`,
+      `wss://127.0.0.1:${port}/ws?role=pane`,
+      `ws://127.0.0.1:${port}/other?role=pane`,
+    ]) {
+      await expect(
+        fetchCompanionRuntimeState({
+          credentials: { port, wsUrl: badWsUrl, sessionToken: bootstrap.sessionToken },
+        }),
+      ).rejects.toSatisfy(
+        (err: unknown) =>
+          err instanceof CompanionClientError &&
+          err.code === 'HUB_UNREACHABLE' &&
+          !err.message.includes(bootstrap.sessionToken),
+      );
+    }
+
+    await expect(
+      fetchCompanionRuntimeState({
+        credentials: {
+          port,
+          wsUrl: bootstrap.wsUrl,
+          sessionToken: 'wrong-token-value',
+        },
+      }),
+    ).rejects.toMatchObject({ code: 'HUB_UNREACHABLE' });
   });
 });
 

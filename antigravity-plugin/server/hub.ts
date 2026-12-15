@@ -22,6 +22,8 @@ import {
   COMPANION_STORE_EXTENSION_ID,
   parseCompanionWireMessage,
   type CommandAckMessage,
+  type CommandEpisodeExpectation,
+  type CompanionCommandAction,
   type CompanionCommandMessage,
   type CompanionWireMessage,
   type OverlayControlMessage,
@@ -30,6 +32,10 @@ import {
   type SessionSnapshotMessage,
   type TabClosedMessage,
 } from '../../src/companion/protocol';
+import type {
+  AgentRuntimeState,
+  HubOverlayControlPayload,
+} from './agent-domain';
 import {
   createMacBrowserFocuser,
   createMacHostFocuser,
@@ -129,11 +135,20 @@ interface TabOwner {
   readonly rawTabId: number;
 }
 
+export interface LocalCommandTarget extends CommandEpisodeExpectation {
+  readonly targetTabId?: number;
+  readonly cmdId?: string;
+}
+
+type CommandResponder =
+  | { readonly kind: 'pane'; readonly pane: PaneConnection }
+  | { readonly kind: 'local'; readonly resolve: (ack: CommandAckMessage) => void };
+
 interface PendingCommand {
   readonly cmdId: string;
   readonly action: CompanionCommandMessage['action'];
   readonly routedTabId: number;
-  readonly pane: PaneConnection;
+  readonly responder: CommandResponder;
   readonly extension: ExtensionConnection;
   readonly timer: ReturnType<typeof setTimeout>;
   phase: 'awaiting-ack' | 'focusing';
@@ -181,6 +196,8 @@ export class CompanionHub {
 
   private nextRoutedTabId = Number.MAX_SAFE_INTEGER;
   private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
+  private cachedSnapshotTab: ArbitratedTab | null = null;
+  private cachedSnapshotJson: string | null = null;
   private lastPaneLayout: PaneLayoutMessage | null = null;
   private lastPaneLayoutOwner: PaneConnection | null = null;
   private overlayConnection: PaneConnection | null = null;
@@ -304,8 +321,15 @@ export class CompanionHub {
       this.heartbeatTimer = null;
     }
 
-    for (const pending of this.pendingCommands.values()) {
+    for (const pending of [...this.pendingCommands.values()]) {
       this.releasePending(pending);
+      if (pending.responder.kind === 'local') {
+        this.rejectCommand(
+          pending.responder,
+          pending.cmdId,
+          'extension-disconnected',
+        );
+      }
     }
     for (const timer of this.disconnectTimers) {
       clearTimeout(timer);
@@ -314,8 +338,11 @@ export class CompanionHub {
     this.connections.clear();
     this.tabOwners.clear();
     this.arbitratorState = INITIAL_ARBITRATOR_STATE;
+    this.cachedSnapshotTab = null;
+    this.cachedSnapshotJson = null;
     this.lastPaneLayout = null;
     this.lastPaneLayoutOwner = null;
+    this.overlayConnection = null;
     this.lastOverlayControl = null;
     this.pendingPipReturn = null;
     if (this.pipReturnTimer !== null) {
@@ -376,6 +403,55 @@ export class CompanionHub {
         activeTab === null ? null : toSessionSnapshotMessage(activeTab),
       activeTick: activeTab?.lastTick ?? null,
     };
+  }
+
+  getAgentHubState(): AgentRuntimeState {
+    const port = this.boundPort ?? this.configuredPort;
+    const activeTab = getActiveTab(this.arbitratorState);
+    return {
+      port,
+      role: 'primary',
+      overlayConnected: this.overlayConnection !== null,
+      tabList: selectTabListMessage(this.arbitratorState),
+      activeSnapshot:
+        activeTab === null ? null : toSessionSnapshotMessage(activeTab),
+      activeTick: activeTab?.lastTick ?? null,
+      paneLayout: this.lastPaneLayout,
+      overlayControl: this.buildOverlayControlReplay(),
+    };
+  }
+
+  dispatchLocalCommand(
+    action: CompanionCommandAction,
+    target: LocalCommandTarget = {},
+  ): Promise<CommandAckMessage> {
+    const cmdId = target.cmdId ?? `local-${randomBytes(8).toString('hex')}`;
+    const command: CompanionCommandMessage = {
+      ...action,
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'companion-command',
+      cmdId,
+      ...(target.targetTabId === undefined
+        ? {}
+        : { targetTabId: target.targetTabId }),
+      ...(target.expectedEpisodeKey === undefined
+        ? {}
+        : { expectedEpisodeKey: target.expectedEpisodeKey }),
+      ...(target.expectedContentGeneration === undefined
+        ? {}
+        : { expectedContentGeneration: target.expectedContentGeneration }),
+    };
+    return new Promise<CommandAckMessage>((resolve) => {
+      this.dispatchCommand({ kind: 'local', resolve }, command);
+    });
+  }
+
+  dispatchLocalOverlayControl(control: HubOverlayControlPayload): void {
+    this.applyOverlayControl(null, {
+      version: COMPANION_PROTOCOL_VERSION,
+      type: 'overlay-control',
+      ...control,
+    });
   }
 
   private buildAddress(port: number): CompanionHubAddress {
@@ -502,7 +578,7 @@ export class CompanionHub {
     this.sendJson(ws, selectTabListMessage(this.arbitratorState));
     const activeTab = getActiveTab(this.arbitratorState);
     if (activeTab !== null) {
-      this.sendJson(ws, toSessionSnapshotMessage(activeTab));
+      this.sendActiveSnapshot(ws, activeTab);
       if (activeTab.lastTick !== undefined) {
         this.sendJson(ws, activeTab.lastTick);
       }
@@ -543,10 +619,14 @@ export class CompanionHub {
   }
 
   private handleExtensionClose(extension: ExtensionConnection): void {
-    for (const pending of this.pendingCommands.values()) {
+    for (const pending of [...this.pendingCommands.values()]) {
       if (pending.extension !== extension) continue;
       this.releasePending(pending);
-      this.rejectCommand(pending.pane, pending.cmdId, 'extension-disconnected');
+      this.rejectCommand(
+        pending.responder,
+        pending.cmdId,
+        'extension-disconnected',
+      );
     }
 
     if (extension.routedTabs.size === 0) return;
@@ -736,8 +816,15 @@ export class CompanionHub {
     pane: PaneConnection,
     command: CompanionCommandMessage,
   ): void {
+    this.dispatchCommand({ kind: 'pane', pane }, command);
+  }
+
+  private dispatchCommand(
+    responder: CommandResponder,
+    command: CompanionCommandMessage,
+  ): void {
     if (this.pendingCommands.has(command.cmdId)) {
-      this.rejectCommand(pane, command.cmdId, 'duplicate-cmd-id');
+      this.rejectCommand(responder, command.cmdId, 'duplicate-cmd-id');
       return;
     }
 
@@ -747,7 +834,7 @@ export class CompanionHub {
         tabId: command.tabId,
       });
       if (!result.accepted) {
-        this.rejectCommand(pane, command.cmdId, result.reason);
+        this.rejectCommand(responder, command.cmdId, result.reason);
         return;
       }
 
@@ -756,7 +843,7 @@ export class CompanionHub {
       if (result.activeTabChanged) {
         this.broadcastActiveTabState();
       }
-      this.sendJson(pane.socket, {
+      this.deliverCommandAck(responder, {
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
         cmdId: command.cmdId,
@@ -766,9 +853,12 @@ export class CompanionHub {
       return;
     }
 
-    if (pane.pendingIds.size >= this.maxPendingCommandsPerPane) {
+    if (
+      responder.kind === 'pane' &&
+      responder.pane.pendingIds.size >= this.maxPendingCommandsPerPane
+    ) {
       this.counters.rateLimitedCommands += 1;
-      this.rejectCommand(pane, command.cmdId, 'too-many-pending-commands');
+      this.rejectCommand(responder, command.cmdId, 'too-many-pending-commands');
       return;
     }
 
@@ -784,7 +874,7 @@ export class CompanionHub {
           connection.socket.readyState === WebSocket.OPEN,
       );
       this.rejectCommand(
-        pane,
+        responder,
         command.cmdId,
         hasExtension ? 'no-active-tab' : 'extension-disconnected',
       );
@@ -793,7 +883,7 @@ export class CompanionHub {
 
     const owner = this.tabOwners.get(targetTabId);
     if (owner === undefined) {
-      this.rejectCommand(pane, command.cmdId, 'unknown-tab');
+      this.rejectCommand(responder, command.cmdId, 'unknown-tab');
       return;
     }
     const { extension, rawTabId } = owner;
@@ -801,7 +891,7 @@ export class CompanionHub {
       !this.connections.has(extension.socket) ||
       extension.socket.readyState !== WebSocket.OPEN
     ) {
-      this.rejectCommand(pane, command.cmdId, 'extension-disconnected');
+      this.rejectCommand(responder, command.cmdId, 'extension-disconnected');
       return;
     }
 
@@ -809,16 +899,18 @@ export class CompanionHub {
       const pending = this.pendingCommands.get(command.cmdId);
       if (pending === undefined) return;
       this.releasePending(pending);
-      this.rejectCommand(pending.pane, pending.cmdId, 'command-timeout');
+      this.rejectCommand(pending.responder, pending.cmdId, 'command-timeout');
     }, this.commandTimeoutMs);
     timer.unref?.();
 
-    pane.pendingIds.add(command.cmdId);
+    if (responder.kind === 'pane') {
+      responder.pane.pendingIds.add(command.cmdId);
+    }
     this.pendingCommands.set(command.cmdId, {
       cmdId: command.cmdId,
       action: command.action,
       routedTabId: targetTabId,
-      pane,
+      responder,
       extension,
       timer,
       phase: 'awaiting-ack',
@@ -838,11 +930,17 @@ export class CompanionHub {
   private releasePending(pending: PendingCommand): void {
     clearTimeout(pending.timer);
     this.pendingCommands.delete(pending.cmdId);
-    pending.pane.pendingIds.delete(pending.cmdId);
+    if (pending.responder.kind === 'pane') {
+      pending.responder.pane.pendingIds.delete(pending.cmdId);
+    }
   }
 
-  private rejectCommand(pane: PaneConnection, cmdId: string, error: string): void {
-    this.sendJson(pane.socket, {
+  private rejectCommand(
+    responder: CommandResponder,
+    cmdId: string,
+    error: string,
+  ): void {
+    this.deliverCommandAck(responder, {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'command-ack',
       cmdId,
@@ -850,6 +948,17 @@ export class CompanionHub {
       handledAtEpochMs: this.now(),
       error,
     });
+  }
+
+  private deliverCommandAck(
+    responder: CommandResponder,
+    ack: CommandAckMessage,
+  ): void {
+    if (responder.kind === 'pane') {
+      this.sendJson(responder.pane.socket, ack);
+      return;
+    }
+    responder.resolve(ack);
   }
 
   private handleExtensionCommandAck(
@@ -894,13 +1003,13 @@ export class CompanionHub {
             };
           }
           this.releasePending(pending);
-          this.sendJson(pending.pane.socket, focusAck);
+          this.deliverCommandAck(pending.responder, focusAck);
         });
       return;
     }
 
     this.releasePending(pending);
-    this.sendJson(pending.pane.socket, ack);
+    this.deliverCommandAck(pending.responder, ack);
   }
 
   private broadcastArbitratorUpdate(
@@ -939,19 +1048,34 @@ export class CompanionHub {
     sender: PaneConnection,
     message: OverlayControlMessage,
   ): void {
-    if (message.dockStatus !== undefined) {
+    this.applyOverlayControl(sender, message);
+  }
+
+  private applyOverlayControl(
+    sender: PaneConnection | null,
+    message: OverlayControlMessage,
+  ): void {
+    if (sender !== null && message.dockStatus !== undefined) {
       this.overlayConnection = sender;
     } else if (
       message.overlayVisible === true ||
+      message.visible === true ||
+      message.toggleVisible === true ||
       message.redock === true ||
       message.dockEnabled === true
     ) {
-      this.maybeLaunchOverlayApp(message.overlayVisible === true);
+      this.maybeLaunchOverlayApp(
+        message.overlayVisible === true ||
+          message.visible === true ||
+          message.toggleVisible === true,
+      );
     }
     if (
       message.dockStatus !== undefined ||
       message.overlayVisible !== undefined ||
-      message.dockEnabled !== undefined
+      message.dockEnabled !== undefined ||
+      message.displayMode !== undefined ||
+      message.locked !== undefined
     ) {
       this.lastOverlayControl = {
         version: COMPANION_PROTOCOL_VERSION,
@@ -965,14 +1089,28 @@ export class CompanionHub {
         ...(this.lastOverlayControl?.dockEnabled === undefined
           ? {}
           : { dockEnabled: this.lastOverlayControl.dockEnabled }),
-        ...(message.dockStatus === undefined ? {} : { dockStatus: message.dockStatus }),
+        ...(this.lastOverlayControl?.displayMode === undefined
+          ? {}
+          : { displayMode: this.lastOverlayControl.displayMode }),
+        ...(this.lastOverlayControl?.locked === undefined
+          ? {}
+          : { locked: this.lastOverlayControl.locked }),
+        ...(message.dockStatus === undefined
+          ? {}
+          : { dockStatus: message.dockStatus }),
         ...(message.overlayVisible === undefined
           ? {}
           : { overlayVisible: message.overlayVisible }),
-        ...(message.dockEnabled === undefined ? {} : { dockEnabled: message.dockEnabled }),
+        ...(message.dockEnabled === undefined
+          ? {}
+          : { dockEnabled: message.dockEnabled }),
+        ...(message.displayMode === undefined
+          ? {}
+          : { displayMode: message.displayMode }),
+        ...(message.locked === undefined ? {} : { locked: message.locked }),
       };
     }
-    this.broadcastToPanes(message, sender.socket);
+    this.broadcastToPanes(message, sender?.socket);
   }
 
   private maybeLaunchOverlayApp(showPanel: boolean): void {
@@ -1010,8 +1148,23 @@ export class CompanionHub {
       ...(this.lastOverlayControl?.dockEnabled === undefined
         ? {}
         : { dockEnabled: this.lastOverlayControl.dockEnabled }),
+      ...(this.lastOverlayControl?.displayMode === undefined
+        ? {}
+        : { displayMode: this.lastOverlayControl.displayMode }),
+      ...(this.lastOverlayControl?.locked === undefined
+        ? {}
+        : { locked: this.lastOverlayControl.locked }),
       ...(activeBrowserPid === undefined ? {} : { browserPid: activeBrowserPid }),
     };
+  }
+
+  private sendActiveSnapshot(ws: WebSocket, activeTab: ArbitratedTab): void {
+    const message = toSessionSnapshotMessage(activeTab);
+    if (this.cachedSnapshotTab !== activeTab || this.cachedSnapshotJson === null) {
+      this.cachedSnapshotTab = activeTab;
+      this.cachedSnapshotJson = JSON.stringify(message);
+    }
+    this.sendJson(ws, message, this.cachedSnapshotJson);
   }
 
   private broadcastActiveTabState(): void {

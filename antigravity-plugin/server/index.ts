@@ -2,8 +2,15 @@ import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 
+import {
+  CompanionClientError,
+  dispatchCompanionCommand,
+  dispatchCompanionOverlayControl,
+  fetchCompanionRuntimeState,
+  type CompanionEndpointCredentials,
+} from './companion-client';
 import { CompanionHub, isAddrInUseError, type PaneBootstrapPayload } from './hub';
-import { createCompanionMcpServer } from './mcp-server';
+import { createCompanionMcpServer, type AgentBackend } from './mcp-server';
 import { createMacOverlayLauncher } from './overlay-launcher';
 import { probeCompanionSession, resolveDefaultSessionFilePath } from './session-file';
 
@@ -38,6 +45,16 @@ async function loadPaneHtml(): Promise<string> {
   );
 }
 
+function toEndpointCredentials(
+  payload: PaneBootstrapPayload,
+): CompanionEndpointCredentials {
+  return {
+    port: payload.port,
+    wsUrl: payload.wsUrl,
+    sessionToken: payload.sessionToken,
+  };
+}
+
 async function main(): Promise<void> {
   const sessionFilePath = resolveDefaultSessionFilePath();
   const hub = new CompanionHub({
@@ -58,7 +75,10 @@ async function main(): Promise<void> {
     }
   }
 
-  await startOrReuse(10);
+  const initialPayload = await startOrReuse(10);
+  let cachedFollowerCredentials: CompanionEndpointCredentials | null =
+    hub.getAddress() === null ? toEndpointCredentials(initialPayload) : null;
+
   let acquiring: Promise<PaneBootstrapPayload> | undefined;
   function getBootstrapPayload(): Promise<PaneBootstrapPayload> | PaneBootstrapPayload {
     if (acquiring !== undefined) return acquiring;
@@ -67,7 +87,79 @@ async function main(): Promise<void> {
     return acquiring;
   }
 
-  const mcpServer = createCompanionMcpServer({ hub, loadPaneHtml, getBootstrapPayload });
+  async function withAgentBackend<T>(
+    localFn: () => Promise<T> | T,
+    remoteFn: (credentials: CompanionEndpointCredentials) => Promise<T>,
+  ): Promise<T> {
+    if (hub.getAddress() !== null) {
+      cachedFollowerCredentials = null;
+      return await localFn();
+    }
+
+    const cached = cachedFollowerCredentials;
+    if (cached !== null) {
+      try {
+        return await remoteFn(cached);
+      } catch (err) {
+        if (
+          !(err instanceof CompanionClientError) ||
+          err.code !== 'HUB_UNREACHABLE'
+        ) {
+          throw err;
+        }
+        if (cachedFollowerCredentials === cached) {
+          cachedFollowerCredentials = null;
+        }
+      }
+    }
+
+    let fresh: PaneBootstrapPayload;
+    try {
+      fresh = await getBootstrapPayload();
+    } catch {
+      throw new CompanionClientError(
+        'HUB_UNREACHABLE',
+        'Unable to reach or acquire DuetSub Companion Hub.',
+      );
+    }
+
+    if (hub.getAddress() !== null) {
+      cachedFollowerCredentials = null;
+      return await localFn();
+    }
+
+    const credentials = toEndpointCredentials(fresh);
+    cachedFollowerCredentials = credentials;
+    return await remoteFn(credentials);
+  }
+
+  const agentBackend: AgentBackend = {
+    getState: () =>
+      withAgentBackend(
+        () => hub.getAgentHubState(),
+        (credentials) =>
+          fetchCompanionRuntimeState({ credentials, role: 'follower' }),
+      ),
+    dispatchCommand: (action, target) =>
+      withAgentBackend(
+        () => hub.dispatchLocalCommand(action, target),
+        (credentials) =>
+          dispatchCompanionCommand({ credentials }, { ...action, ...target }),
+      ),
+    dispatchOverlayControl: (control) =>
+      withAgentBackend(
+        () => hub.dispatchLocalOverlayControl(control),
+        (credentials) =>
+          dispatchCompanionOverlayControl({ credentials }, control),
+      ),
+  };
+
+  const mcpServer = createCompanionMcpServer({
+    hub,
+    loadPaneHtml,
+    getBootstrapPayload,
+    agentBackend,
+  });
   const transport = new StdioServerTransport();
 
   let shuttingDown = false;
