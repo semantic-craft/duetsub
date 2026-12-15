@@ -58,6 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var diagnosticsErrorReported = false
     private var lastSentOverlayVisible: Bool?
     private var lastSentDockStatus: DockStatus?
+    private var lastSentDisplayMode: DisplayMode?
+    private var lastSentLocked: Bool?
+    private var lastStatusItemAccessibilityValue: String?
 
     init(options: OverlayOptions) { self.options = options }
 
@@ -69,6 +72,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         overlay.onCycleMode = { [weak self] in
             self?.model.cycleDisplayMode()
             self?.refresh()
+            self?.broadcastOverlayStateIfNeeded()
         }
         overlay.onToggleDock = { [weak self] in self?.toggleOrRedock() }
         overlay.onToggleLock = { [weak self] in self?.toggleLock() }
@@ -112,6 +116,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if state == .waitingForTab && (previousState == .waitingForServer || previousState == .connecting) {
                 self.lastSentOverlayVisible = nil
                 self.lastSentDockStatus = nil
+                self.lastSentDisplayMode = nil
+                self.lastSentLocked = nil
             }
             self.syncDocker()
             self.syncRefreshTimer()
@@ -154,6 +160,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         item.button?.title = "DS"
         item.button?.toolTip = "DuetSub"
+        item.button?.setAccessibilityIdentifier(OverlayAccessibilityID.statusItem.rawValue)
         item.button?.setAccessibilityLabel("DuetSub")
         let menu = NSMenu(title: "DuetSub")
         menu.addItem(summaryItem)
@@ -193,6 +200,32 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         addMenuItem("退出", action: #selector(quit), to: menu)
         item.menu = menu
         statusItem = item
+        updateStatusItemAccessibility(
+            state: model.state,
+            visible: model.isVisible,
+            displayMode: model.displayMode,
+            locked: model.isLocked,
+            dockStatus: model.dockStatus
+        )
+    }
+
+    private func updateStatusItemAccessibility(
+        state: OverlayState,
+        visible: Bool,
+        displayMode: DisplayMode,
+        locked: Bool,
+        dockStatus: DockStatus
+    ) {
+        let value = OverlayAccessibilityValue.statusItemSummary(
+            state: state,
+            visible: visible,
+            displayMode: displayMode,
+            locked: locked,
+            dockStatus: dockStatus
+        )
+        guard lastStatusItemAccessibilityValue != value else { return }
+        lastStatusItemAccessibilityValue = value
+        statusItem?.button?.setAccessibilityValue(value)
     }
 
     private func addMenuItem(_ title: String, action: Selector, to menu: NSMenu) {
@@ -212,6 +245,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 
     private func handleMessage(_ message: CompanionMessage) {
+        let wasLocked = model.isLocked
         model.receive(message, nowPerfMs: Self.monotonicMs, nowEpochMs: Date().timeIntervalSince1970 * 1000)
 
         if case .overlayControl(let control) = message {
@@ -221,6 +255,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 } else {
                     hidePanel()
                 }
+            }
+            if wasLocked && !model.isLocked {
+                overlay.setDesktopTemporaryUnlock(false)
             }
             if control.redock == true {
                 docker.redock()
@@ -257,12 +294,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func broadcastOverlayStateIfNeeded() {
         guard model.state == .waitingForTab || model.state == .active else { return }
-        guard lastSentOverlayVisible != model.isVisible || lastSentDockStatus != model.dockStatus else { return }
+        guard lastSentOverlayVisible != model.isVisible ||
+            lastSentDockStatus != model.dockStatus ||
+            lastSentDisplayMode != model.displayMode ||
+            lastSentLocked != model.isLocked else { return }
         lastSentOverlayVisible = model.isVisible
         lastSentDockStatus = model.dockStatus
+        lastSentDisplayMode = model.displayMode
+        lastSentLocked = model.isLocked
         client.send(.overlayControl(OverlayControl(
             dockStatus: model.dockStatus,
-            overlayVisible: model.isVisible
+            overlayVisible: model.isVisible,
+            displayMode: model.displayMode,
+            locked: model.isLocked
         )))
     }
 
@@ -323,6 +367,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let state: NSControl.StateValue = mode == snapshot.displayMode ? .on : .off
             if item.state != state { item.state = state }
         }
+        updateStatusItemAccessibility(
+            state: snapshot.state,
+            visible: snapshot.isVisible,
+            displayMode: snapshot.displayMode,
+            locked: snapshot.isLocked,
+            dockStatus: snapshot.dockStatus
+        )
         writeDiagnostics(snapshot, now: now)
     }
 
@@ -362,12 +413,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     @objc private func selectMode(_ sender: NSMenuItem) {
         model.displayMode = DisplayMode.allCases[sender.tag]
         refresh()
+        broadcastOverlayStateIfNeeded()
     }
 
     @objc private func toggleLock() {
         model.isLocked.toggle()
         if !model.isLocked { overlay.setDesktopTemporaryUnlock(false) }
         refresh()
+        broadcastOverlayStateIfNeeded()
     }
 
     @objc private func toggleDock() {

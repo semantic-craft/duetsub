@@ -66,6 +66,20 @@ final class HUDSurface: NSView {
     }
 }
 
+final class AccessibleTextField: NSTextField {
+    private var semanticAccessibilityValue: String?
+
+    func setSemanticAccessibilityValue(_ value: String) {
+        guard semanticAccessibilityValue != value else { return }
+        semanticAccessibilityValue = value
+        setAccessibilityValue(value)
+    }
+
+    override func accessibilityValue() -> String? {
+        semanticAccessibilityValue ?? super.accessibilityValue()
+    }
+}
+
 final class ToolbarPillButton: NSButton {
     enum Style { case plain, playback, accent }
 
@@ -77,6 +91,8 @@ final class ToolbarPillButton: NSButton {
     private var symbol: NSImage?
     private var symbolName: String?
     private var style: Style = .plain
+    private var semanticAccessibilityLabel: String?
+    private var semanticAccessibilityValue: String?
     var isHovered = false {
         didSet {
             if oldValue != isHovered { needsDisplay = true }
@@ -101,11 +117,45 @@ final class ToolbarPillButton: NSButton {
     override var mouseDownCanMoveWindow: Bool { false }
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
-    func configure(_ label: String, symbol name: String? = nil, style: Style = .plain, accessibilityLabel: String? = nil) {
-        let accessible = accessibilityLabel ?? label
-        guard label != title || name != symbolName || style != self.style || accessible != self.accessibilityLabel() else { return }
+    override func accessibilityValue() -> Any? {
+        semanticAccessibilityValue ?? super.accessibilityValue()
+    }
+
+    func setSemanticAccessibilityLabel(_ label: String) {
+        guard semanticAccessibilityLabel != label else { return }
+        semanticAccessibilityLabel = label
+        setAccessibilityLabel(label)
+    }
+
+    func setSemanticAccessibilityValue(_ value: String) {
+        guard semanticAccessibilityValue != value else { return }
+        semanticAccessibilityValue = value
+        setAccessibilityValue(value)
+    }
+
+    func configure(
+        _ label: String,
+        symbol name: String? = nil,
+        style: Style = .plain,
+        accessibilityLabel: String? = nil,
+        accessibilityValue: String? = nil
+    ) {
+        let nextLabel = accessibilityLabel ?? semanticAccessibilityLabel ?? label
+        let nextValue = accessibilityValue ?? semanticAccessibilityValue
+        guard label != title ||
+            name != symbolName ||
+            style != self.style ||
+            nextLabel != semanticAccessibilityLabel ||
+            nextValue != semanticAccessibilityValue else { return }
         title = label
-        setAccessibilityLabel(accessible)
+        if nextLabel != semanticAccessibilityLabel {
+            semanticAccessibilityLabel = nextLabel
+            setAccessibilityLabel(nextLabel)
+        }
+        if let nextValue, nextValue != semanticAccessibilityValue {
+            semanticAccessibilityValue = nextValue
+            setAccessibilityValue(nextValue)
+        }
         self.style = style
         if name != symbolName {
             symbolName = name
@@ -169,6 +219,7 @@ struct ControlStripState: Equatable {
     let compact: Bool
     let displayMode: DisplayMode
     let playing: Bool
+    let siteLabel: String?
     let tally: String
     let canControl: Bool
     let canFocus: Bool
@@ -176,6 +227,41 @@ struct ControlStripState: Equatable {
     let temporaryUnlock: Bool
     let dockEnabled: Bool
     let dockStatus: DockStatus
+}
+
+private struct StripAccessibilityIDs {
+    let tally: OverlayAccessibilityID
+    let seekBack: OverlayAccessibilityID
+    let playPause: OverlayAccessibilityID
+    let displayMode: OverlayAccessibilityID
+    let contextToggle: OverlayAccessibilityID
+    let focusTab: OverlayAccessibilityID
+    let close: OverlayAccessibilityID
+
+    static func forContext(_ context: ControlStripState.Context) -> Self {
+        switch context {
+        case .pip:
+            return Self(
+                tally: OverlayAccessibilityID.pipTally,
+                seekBack: OverlayAccessibilityID.pipSeekBackButton,
+                playPause: OverlayAccessibilityID.pipPlayPauseButton,
+                displayMode: OverlayAccessibilityID.pipDisplayModeButton,
+                contextToggle: OverlayAccessibilityID.pipContextToggleButton,
+                focusTab: OverlayAccessibilityID.pipFocusTabButton,
+                close: OverlayAccessibilityID.pipCloseButton
+            )
+        case .desktop:
+            return Self(
+                tally: OverlayAccessibilityID.desktopTally,
+                seekBack: OverlayAccessibilityID.desktopSeekBackButton,
+                playPause: OverlayAccessibilityID.desktopPlayPauseButton,
+                displayMode: OverlayAccessibilityID.desktopDisplayModeButton,
+                contextToggle: OverlayAccessibilityID.desktopContextToggleButton,
+                focusTab: OverlayAccessibilityID.desktopFocusTabButton,
+                close: OverlayAccessibilityID.desktopCloseButton
+            )
+        }
+    }
 }
 
 final class OverlayControlStrip: NSView {
@@ -197,7 +283,7 @@ final class OverlayControlStrip: NSView {
         shadowOffset: -5
     )
 
-    private let tally = NSTextField(labelWithString: "")
+    private let tally = AccessibleTextField(labelWithString: "")
     private let tallyDot = NSView()
     private let separators = (0..<4).map { _ in NSView() }
     private let seekButton = ToolbarPillButton(padding: 7, monospaced: true)
@@ -212,14 +298,18 @@ final class OverlayControlStrip: NSView {
     private weak var hoveredButton: ToolbarPillButton?
     private(set) var fittedWidth: CGFloat = 320
 
-    init() {
+    init(context: ControlStripState.Context) {
         super.init(frame: NSRect(x: 0, y: 0, width: 320, height: Self.barHeight))
         wantsLayer = true
         clipsToBounds = false
         addSubview(surface)
 
+        let ids = StripAccessibilityIDs.forContext(context)
         tally.font = .systemFont(ofSize: 11, weight: .medium)
         tally.textColor = OverlayPalette.mutedText
+        tally.setAccessibilityIdentifier(ids.tally.rawValue)
+        tally.setAccessibilityLabel(context == .pip ? "画中画播放状态" : "桌面字幕播放状态")
+        tally.setSemanticAccessibilityValue(OverlayAccessibilityValue.tally(siteLabel: nil, isPlaying: false))
         tallyDot.wantsLayer = true
         tallyDot.layer?.cornerRadius = 2.5
         for separator in separators {
@@ -228,15 +318,32 @@ final class OverlayControlStrip: NSView {
         }
         for item in [tally, tallyDot] + separators { surface.inset.addSubview(item) }
 
-        configureButton(seekButton, action: #selector(seekBack))
-        configureButton(playButton, action: #selector(togglePlayback))
-        configureButton(modeButton, action: #selector(cycleMode))
-        configureButton(contextToggleButton, action: #selector(contextToggleAction))
-        configureButton(focusButton, action: #selector(focusTab))
-        configureButton(closeButton, action: #selector(closeAction))
+        configureButton(seekButton, id: ids.seekBack, action: #selector(seekBack))
+        configureButton(playButton, id: ids.playPause, action: #selector(togglePlayback))
+        configureButton(modeButton, id: ids.displayMode, action: #selector(cycleMode))
+        configureButton(contextToggleButton, id: ids.contextToggle, action: #selector(contextToggleAction))
+        configureButton(focusButton, id: ids.focusTab, action: #selector(focusTab))
+        configureButton(closeButton, id: ids.close, action: #selector(closeAction))
 
-        seekButton.configure("-5s", accessibilityLabel: "回退 5 秒")
-        closeButton.configure("", symbol: "xmark", accessibilityLabel: "隐藏字幕")
+        seekButton.configure("-5s", accessibilityLabel: "回退 5 秒", accessibilityValue: "-5s")
+        playButton.configure("播放", symbol: "play.fill", style: .playback,
+                             accessibilityLabel: "播放/暂停",
+                             accessibilityValue: OverlayAccessibilityValue.playPause(isPaused: true))
+        modeButton.configure(DisplayMode.bilingual.label,
+                             accessibilityLabel: "切换字幕模式",
+                             accessibilityValue: OverlayAccessibilityValue.displayMode(.bilingual))
+        contextToggleButton.setSemanticAccessibilityLabel(context == .pip ? "画中画侧栏吸附" : "点穿锁定")
+        contextToggleButton.setSemanticAccessibilityValue(
+            context == .pip
+                ? OverlayAccessibilityValue.pipDockToggle(dockEnabled: true, dockStatus: .waitingForPip)
+                : OverlayAccessibilityValue.desktopLockToggle(locked: false)
+        )
+        focusButton.configure("去浏览器", symbol: "arrow.up.right.square",
+                              accessibilityLabel: "去浏览器",
+                              accessibilityValue: "unavailable")
+        closeButton.configure("", symbol: "xmark",
+                              accessibilityLabel: context == .pip ? "隐藏画中画字幕" : "隐藏字幕条",
+                              accessibilityValue: context == .pip ? "hide-pip" : "hide-desktop")
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is unavailable") }
@@ -292,30 +399,39 @@ final class OverlayControlStrip: NSView {
         tallyDot.isHidden = !showTally
         separators[0].isHidden = !showTally
 
+        tally.setSemanticAccessibilityValue(
+            OverlayAccessibilityValue.tally(siteLabel: state.siteLabel, isPlaying: state.playing)
+        )
         if showTally {
             tally.stringValue = state.tally
             tally.sizeToFit()
             tallyDot.layer?.backgroundColor = (state.playing ? OverlayPalette.emerald : OverlayPalette.amber).cgColor
         }
 
+        let playValue = OverlayAccessibilityValue.playPause(isPaused: !state.playing)
+        let focusValue = state.canFocus ? "available" : "unavailable"
         if state.compact {
             playButton.configure(
                 "",
                 symbol: state.playing ? "pause.fill" : "play.fill",
                 style: .playback,
-                accessibilityLabel: state.playing ? "暂停" : "播放"
+                accessibilityValue: playValue
             )
-            focusButton.configure("", symbol: "arrow.up.right.square", accessibilityLabel: "去浏览器")
+            focusButton.configure("", symbol: "arrow.up.right.square", accessibilityValue: focusValue)
         } else {
             playButton.configure(
                 state.playing ? "暂停" : "播放",
                 symbol: state.playing ? "pause.fill" : "play.fill",
-                style: .playback
+                style: .playback,
+                accessibilityValue: playValue
             )
-            focusButton.configure("去浏览器", symbol: "arrow.up.right.square")
+            focusButton.configure("去浏览器", symbol: "arrow.up.right.square", accessibilityValue: focusValue)
         }
 
-        modeButton.configure(state.displayMode.label, accessibilityLabel: "切换字幕模式：\(state.displayMode.label)")
+        modeButton.configure(
+            state.displayMode.label,
+            accessibilityValue: OverlayAccessibilityValue.displayMode(state.displayMode)
+        )
         seekButton.isEnabled = state.canControl
         playButton.isEnabled = state.canControl
         focusButton.isEnabled = state.canFocus
@@ -323,26 +439,32 @@ final class OverlayControlStrip: NSView {
         switch state.context {
         case .pip:
             let dockAvailable = state.dockStatus != .unavailable
+            let dockValue = OverlayAccessibilityValue.pipDockToggle(
+                dockEnabled: state.dockEnabled,
+                dockStatus: state.dockStatus
+            )
             contextToggleButton.isEnabled = dockAvailable
             if state.dockStatus == .undocked {
-                contextToggleButton.configure("重吸", symbol: "sidebar.right", style: .accent, accessibilityLabel: "重新吸附到侧栏")
+                contextToggleButton.configure("重吸", symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
             } else if state.dockStatus == .docked {
-                contextToggleButton.configure("已吸附", symbol: "sidebar.right", style: .accent, accessibilityLabel: "暂停吸附，改为自由悬浮")
+                contextToggleButton.configure("已吸附", symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
             } else if state.dockEnabled {
-                contextToggleButton.configure("吸附", symbol: "sidebar.right", style: .plain, accessibilityLabel: "暂停侧栏吸附")
+                contextToggleButton.configure("吸附", symbol: "sidebar.right", style: .plain, accessibilityValue: dockValue)
             } else {
-                contextToggleButton.configure("悬浮", symbol: "pip.swap", style: .plain, accessibilityLabel: "开启侧栏吸附")
+                contextToggleButton.configure("悬浮", symbol: "pip.swap", style: .plain, accessibilityValue: dockValue)
             }
             closeButton.toolTip = "隐藏画中画字幕 · ⌥+单击彻底退出"
         case .desktop:
+            let lockValue = OverlayAccessibilityValue.desktopLockToggle(locked: state.locked)
             contextToggleButton.isEnabled = true
             if state.locked && state.temporaryUnlock {
-                contextToggleButton.configure("松开 ⌥ 恢复点穿 · 点此解锁", symbol: "lock.open.fill", style: .accent)
+                contextToggleButton.configure("松开 ⌥ 恢复点穿 · 点此解锁", symbol: "lock.open.fill", style: .accent, accessibilityValue: lockValue)
             } else {
                 contextToggleButton.configure(
                     state.locked ? "已点穿" : "点穿锁定",
                     symbol: state.locked ? "lock.fill" : "lock",
-                    style: state.locked ? .accent : .plain
+                    style: state.locked ? .accent : .plain,
+                    accessibilityValue: lockValue
                 )
             }
             closeButton.toolTip = "单击隐藏 · ⌥+单击或右键退出"
@@ -385,7 +507,8 @@ final class OverlayControlStrip: NSView {
         return fittedWidth
     }
 
-    private func configureButton(_ button: ToolbarPillButton, action: Selector) {
+    private func configureButton(_ button: ToolbarPillButton, id: OverlayAccessibilityID, action: Selector) {
+        button.setAccessibilityIdentifier(id.rawValue)
         button.target = self
         button.action = action
         surface.inset.addSubview(button)

@@ -94,8 +94,20 @@ private final class DesktopOverlayContentView: NSView {
 }
 
 private final class NonActivatingPanel: NSPanel {
+    private var semanticAccessibilityValue: String?
+
     override var canBecomeKey: Bool { false }
     override var canBecomeMain: Bool { false }
+
+    func setSemanticAccessibilityValue(_ value: String) {
+        guard semanticAccessibilityValue != value else { return }
+        semanticAccessibilityValue = value
+        setAccessibilityValue(value)
+    }
+
+    override func accessibilityValue() -> Any? {
+        semanticAccessibilityValue ?? super.accessibilityValue()
+    }
 }
 
 final class UnifiedSubtitleOverlay {
@@ -115,8 +127,8 @@ final class UnifiedSubtitleOverlay {
     // MARK: - PiP-attached transparent caption surface (layer 4, 100% click-through)
     private let pipCaptionWindow: NonActivatingPanel
     private let pipBackdrop = NSView()
-    private let pipTopLabel = NSTextField(wrappingLabelWithString: "")
-    private let pipBottomLabel = NSTextField(wrappingLabelWithString: "")
+    private let pipTopLabel = AccessibleTextField(wrappingLabelWithString: "")
+    private let pipBottomLabel = AccessibleTextField(wrappingLabelWithString: "")
 
     private struct PipCaptionKey: Equatable {
         let lines: CaptionLines
@@ -126,7 +138,7 @@ final class UnifiedSubtitleOverlay {
 
     // MARK: - PiP-attached outside-frame hover control strip (layer 4, clickable)
     private let pipControlWindow: NonActivatingPanel
-    private let pipControlStrip = OverlayControlStrip()
+    private let pipControlStrip = OverlayControlStrip(context: .pip)
     private var pipControlsShown = false
     private var lastTrackedPipFrame: DockRect?
     private var pipSettledAfterMs: Double = 0
@@ -143,10 +155,10 @@ final class UnifiedSubtitleOverlay {
         shadowRadius: 18,
         shadowOffset: -8
     )
-    private let desktopControlStrip = OverlayControlStrip()
-    private let desktopTopLabel = NSTextField(wrappingLabelWithString: "")
-    private let desktopBottomLabel = NSTextField(wrappingLabelWithString: "")
-    private let desktopStatusLabel = NSTextField(wrappingLabelWithString: "")
+    private let desktopControlStrip = OverlayControlStrip(context: .desktop)
+    private let desktopTopLabel = AccessibleTextField(wrappingLabelWithString: "")
+    private let desktopBottomLabel = AccessibleTextField(wrappingLabelWithString: "")
+    private let desktopStatusLabel = AccessibleTextField(wrappingLabelWithString: "")
     private let progressTrack = NSView()
     private let progressFill = CALayer()
 
@@ -164,6 +176,8 @@ final class UnifiedSubtitleOverlay {
     private var desktopPlateHeightFloor: CGFloat = 0
     private var desktopHoverExitTimer: Timer?
     private var lastDesktopLocked = false
+    private var lastDisplayMode: DisplayMode = .bilingual
+    private var lastDockStatus: DockStatus = .waitingForPip
 
     init(controlsVisible: Bool) {
         alwaysShowControls = controlsVisible
@@ -176,7 +190,14 @@ final class UnifiedSubtitleOverlay {
             backing: .buffered,
             defer: false
         )
-        Self.configureOverlayPanel(pipCaptionWindow, level: pipLevel, clickThrough: true)
+        Self.configureOverlayPanel(
+            pipCaptionWindow,
+            level: pipLevel,
+            clickThrough: true,
+            id: OverlayAccessibilityID.pipCaptionPanel,
+            label: "DuetSub PiP Captions",
+            kind: .pipCaption
+        )
         let pipCaptionRoot = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 48))
         pipCaptionRoot.wantsLayer = true
         pipCaptionRoot.layer?.backgroundColor = NSColor.clear.cgColor
@@ -189,8 +210,8 @@ final class UnifiedSubtitleOverlay {
         pipBackdrop.layer?.masksToBounds = true
         pipCaptionRoot.addSubview(pipBackdrop)
 
-        Self.configurePipLabel(pipTopLabel)
-        Self.configurePipLabel(pipBottomLabel)
+        Self.configurePipLabel(pipTopLabel, id: OverlayAccessibilityID.pipTopCaption, label: "PiP Top Caption")
+        Self.configurePipLabel(pipBottomLabel, id: OverlayAccessibilityID.pipBottomCaption, label: "PiP Bottom Caption")
         pipBackdrop.addSubview(pipTopLabel)
         pipBackdrop.addSubview(pipBottomLabel)
 
@@ -201,7 +222,14 @@ final class UnifiedSubtitleOverlay {
             backing: .buffered,
             defer: false
         )
-        Self.configureOverlayPanel(pipControlWindow, level: pipLevel, clickThrough: false)
+        Self.configureOverlayPanel(
+            pipControlWindow,
+            level: pipLevel,
+            clickThrough: false,
+            id: OverlayAccessibilityID.pipControlPanel,
+            label: "DuetSub PiP Controls",
+            kind: .pipControl
+        )
         pipControlWindow.acceptsMouseMovedEvents = true
         let pipControlRoot = NSView(frame: pipControlWindow.contentRect(forFrameRect: pipControlWindow.frame))
         pipControlRoot.wantsLayer = true
@@ -219,7 +247,14 @@ final class UnifiedSubtitleOverlay {
             backing: .buffered,
             defer: false
         )
-        Self.configureOverlayPanel(desktopWindow, level: .floating, clickThrough: false)
+        Self.configureOverlayPanel(
+            desktopWindow,
+            level: .floating,
+            clickThrough: false,
+            id: OverlayAccessibilityID.desktopPanel,
+            label: "DuetSub Desktop Overlay",
+            kind: .desktop
+        )
         desktopWindow.isMovableByWindowBackground = true
         desktopWindow.acceptsMouseMovedEvents = true
         desktopWindow.contentView = desktopRoot
@@ -232,9 +267,27 @@ final class UnifiedSubtitleOverlay {
         desktopRoot.addSubview(desktopControlStrip)
         desktopControlStrip.isHidden = true
 
-        Self.configureDesktopLabel(desktopTopLabel, font: .systemFont(ofSize: 22, weight: .semibold), color: OverlayPalette.primaryText)
-        Self.configureDesktopLabel(desktopBottomLabel, font: .systemFont(ofSize: 17), color: OverlayPalette.secondaryText)
-        Self.configureDesktopLabel(desktopStatusLabel, font: .systemFont(ofSize: 14, weight: .medium), color: OverlayPalette.mutedText)
+        Self.configureDesktopLabel(
+            desktopTopLabel,
+            font: .systemFont(ofSize: 22, weight: .semibold),
+            color: OverlayPalette.primaryText,
+            id: OverlayAccessibilityID.desktopTopCaption,
+            label: "Desktop Top Caption"
+        )
+        Self.configureDesktopLabel(
+            desktopBottomLabel,
+            font: .systemFont(ofSize: 17),
+            color: OverlayPalette.secondaryText,
+            id: OverlayAccessibilityID.desktopBottomCaption,
+            label: "Desktop Bottom Caption"
+        )
+        Self.configureDesktopLabel(
+            desktopStatusLabel,
+            font: .systemFont(ofSize: 14, weight: .medium),
+            color: OverlayPalette.mutedText,
+            id: OverlayAccessibilityID.desktopStatus,
+            label: "Desktop Status"
+        )
         desktopPlate.inset.addSubview(desktopTopLabel)
         desktopPlate.inset.addSubview(desktopBottomLabel)
         desktopPlate.inset.addSubview(desktopStatusLabel)
@@ -297,6 +350,9 @@ final class UnifiedSubtitleOverlay {
         pipCaptionWindow.orderOut(nil)
         pipControlWindow.orderOut(nil)
         desktopWindow.orderOut(nil)
+        updatePanelAccessibility(pipCaptionWindow, kind: .pipCaption, locked: false)
+        updatePanelAccessibility(pipControlWindow, kind: .pipControl, locked: false)
+        updatePanelAccessibility(desktopWindow, kind: .desktop, locked: lastDesktopLocked)
     }
 
     func render(
@@ -305,6 +361,8 @@ final class UnifiedSubtitleOverlay {
         pipCaptionsEnabled: Bool,
         nowMs: Double
     ) {
+        lastDisplayMode = snapshot.displayMode
+        lastDockStatus = snapshot.dockStatus
         let shouldAttachToPip = pipCaptionsEnabled && snapshot.state == .active && snapshot.pipActive && pipFrameAX != nil
         pipOverlayActive = shouldAttachToPip
 
@@ -341,12 +399,18 @@ final class UnifiedSubtitleOverlay {
         let lines = CaptionLines(snapshot, includeStatus: false)
         guard !lines.isEmpty else {
             lastPipCaptionKey = nil
+            pipTopLabel.setSemanticAccessibilityValue("")
+            pipBottomLabel.setSemanticAccessibilityValue("")
             if pipCaptionWindow.isVisible { pipCaptionWindow.orderOut(nil) }
+            updatePanelAccessibility(pipCaptionWindow, kind: .pipCaption, locked: false)
             return
         }
 
         let key = PipCaptionKey(lines: lines, pipFrame: pipFrameAX)
-        guard key != lastPipCaptionKey || !pipCaptionWindow.isVisible else { return }
+        guard key != lastPipCaptionKey || !pipCaptionWindow.isVisible else {
+            updatePanelAccessibility(pipCaptionWindow, kind: .pipCaption, locked: false)
+            return
+        }
         lastPipCaptionKey = key
 
         let style = PipCaptionLayout.style(for: pipFrameAX)
@@ -404,27 +468,32 @@ final class UnifiedSubtitleOverlay {
         if let bottomAttr {
             pipBottomLabel.isHidden = false
             pipBottomLabel.attributedStringValue = bottomAttr
+            pipBottomLabel.setSemanticAccessibilityValue(lines.bottom)
             let h = min(ceil(bottomSize.height), max(1, bounds.height - 2 * padY))
             pipBottomLabel.frame = NSRect(x: padX, y: y, width: innerWidth, height: h)
             y += h + gap
         } else {
             pipBottomLabel.isHidden = true
             pipBottomLabel.stringValue = ""
+            pipBottomLabel.setSemanticAccessibilityValue("")
         }
 
         if let topAttr {
             pipTopLabel.isHidden = false
             pipTopLabel.attributedStringValue = topAttr
+            pipTopLabel.setSemanticAccessibilityValue(lines.top)
             let h = min(ceil(topSize.height), max(1, bounds.height - padY - y))
             pipTopLabel.frame = NSRect(x: padX, y: y, width: innerWidth, height: h)
         } else {
             pipTopLabel.isHidden = true
             pipTopLabel.stringValue = ""
+            pipTopLabel.setSemanticAccessibilityValue("")
         }
 
         if !pipCaptionWindow.isVisible {
             pipCaptionWindow.orderFrontRegardless()
         }
+        updatePanelAccessibility(pipCaptionWindow, kind: .pipCaption, locked: false)
     }
 
     private func renderPipControlStrip(snapshot: DiagnosticsSnapshot, pipFrameAX: DockRect, nowMs: Double) {
@@ -441,6 +510,7 @@ final class UnifiedSubtitleOverlay {
             compact: compact,
             displayMode: snapshot.displayMode,
             playing: playing,
+            siteLabel: snapshot.siteLabel,
             tally: tallyLabel,
             canControl: snapshot.canControlPlayback,
             canFocus: snapshot.activeTabId != nil,
@@ -540,6 +610,7 @@ final class UnifiedSubtitleOverlay {
         } else if pipControlsShown || pipControlWindow.isVisible {
             hidePipControlsImmediate()
         }
+        updatePanelAccessibility(pipControlWindow, kind: .pipControl, locked: false)
     }
 
     private func hidePipControlsImmediate() {
@@ -548,12 +619,16 @@ final class UnifiedSubtitleOverlay {
         if pipControlWindow.isVisible {
             pipControlWindow.orderOut(nil)
         }
+        updatePanelAccessibility(pipControlWindow, kind: .pipControl, locked: false)
     }
 
     private func hidePipWindows() {
         lastPipCaptionKey = nil
         lastTrackedPipFrame = nil
+        pipTopLabel.setSemanticAccessibilityValue("")
+        pipBottomLabel.setSemanticAccessibilityValue("")
         if pipCaptionWindow.isVisible { pipCaptionWindow.orderOut(nil) }
+        updatePanelAccessibility(pipCaptionWindow, kind: .pipCaption, locked: false)
         hidePipControlsImmediate()
     }
 
@@ -568,6 +643,7 @@ final class UnifiedSubtitleOverlay {
             compact: false,
             displayMode: snapshot.displayMode,
             playing: playing,
+            siteLabel: snapshot.siteLabel,
             tally: tallyLabel,
             canControl: snapshot.canControlPlayback,
             canFocus: snapshot.activeTabId != nil,
@@ -608,6 +684,7 @@ final class UnifiedSubtitleOverlay {
             desktopWindow.orderFrontRegardless()
             updateDesktopToolbarVisibility(immediate: true)
         }
+        updatePanelAccessibility(desktopWindow, kind: .desktop, locked: snapshot.isLocked)
     }
 
     private func layoutDesktopCaptions(_ lines: CaptionLines) {
@@ -617,10 +694,13 @@ final class UnifiedSubtitleOverlay {
             color: OverlayPalette.primaryText,
             kern: -0.33
         )
+        desktopTopLabel.setSemanticAccessibilityValue(lines.top)
         desktopBottomLabel.stringValue = lines.bottom
         desktopBottomLabel.font = lines.promoted ? .systemFont(ofSize: 21, weight: .semibold) : .systemFont(ofSize: 17)
         desktopBottomLabel.textColor = lines.promoted ? OverlayPalette.primaryText : OverlayPalette.secondaryText
+        desktopBottomLabel.setSemanticAccessibilityValue(lines.bottom)
         desktopStatusLabel.stringValue = lines.status
+        desktopStatusLabel.setSemanticAccessibilityValue(lines.status)
 
         let textInset: CGFloat = 29
         let textWidth = plateWidth - 2 * textInset
@@ -756,6 +836,23 @@ final class UnifiedSubtitleOverlay {
             desktopWindow.orderOut(nil)
         }
         resetDesktopHover()
+        updatePanelAccessibility(desktopWindow, kind: .desktop, locked: lastDesktopLocked)
+    }
+
+    private func updatePanelAccessibility(
+        _ panel: NonActivatingPanel,
+        kind: OverlayAccessibilityValue.PanelKind,
+        locked: Bool
+    ) {
+        panel.setSemanticAccessibilityValue(
+            OverlayAccessibilityValue.panelSummary(
+                kind: kind,
+                visible: panel.isVisible,
+                displayMode: lastDisplayMode,
+                locked: locked,
+                dockStatus: lastDockStatus
+            )
+        )
     }
 
     // MARK: - Context Menu
@@ -791,7 +888,14 @@ final class UnifiedSubtitleOverlay {
 
     // MARK: - Helpers
 
-    private static func configureOverlayPanel(_ panel: NSPanel, level: NSWindow.Level, clickThrough: Bool) {
+    private static func configureOverlayPanel(
+        _ panel: NonActivatingPanel,
+        level: NSWindow.Level,
+        clickThrough: Bool,
+        id: OverlayAccessibilityID,
+        label: String,
+        kind: OverlayAccessibilityValue.PanelKind
+    ) {
         panel.isReleasedWhenClosed = false
         panel.isFloatingPanel = true
         panel.hidesOnDeactivate = false
@@ -802,9 +906,20 @@ final class UnifiedSubtitleOverlay {
         panel.hasShadow = false
         panel.ignoresMouseEvents = clickThrough
         panel.animationBehavior = .none
+        panel.setAccessibilityIdentifier(id.rawValue)
+        panel.setAccessibilityLabel(label)
+        panel.setSemanticAccessibilityValue(
+            OverlayAccessibilityValue.panelSummary(
+                kind: kind,
+                visible: false,
+                displayMode: .bilingual,
+                locked: false,
+                dockStatus: .waitingForPip
+            )
+        )
     }
 
-    private static func configurePipLabel(_ field: NSTextField) {
+    private static func configurePipLabel(_ field: AccessibleTextField, id: OverlayAccessibilityID, label: String) {
         field.isEditable = false
         field.isSelectable = false
         field.isBezeled = false
@@ -814,14 +929,26 @@ final class UnifiedSubtitleOverlay {
         field.lineBreakMode = .byWordWrapping
         field.maximumNumberOfLines = 2
         field.cell?.truncatesLastVisibleLine = true
+        field.setAccessibilityIdentifier(id.rawValue)
+        field.setAccessibilityLabel(label)
+        field.setSemanticAccessibilityValue("")
     }
 
-    private static func configureDesktopLabel(_ label: NSTextField, font: NSFont, color: NSColor) {
-        label.font = font
-        label.textColor = color
-        label.alignment = .center
-        label.isSelectable = false
-        label.maximumNumberOfLines = 6
+    private static func configureDesktopLabel(
+        _ field: AccessibleTextField,
+        font: NSFont,
+        color: NSColor,
+        id: OverlayAccessibilityID,
+        label: String
+    ) {
+        field.font = font
+        field.textColor = color
+        field.alignment = .center
+        field.isSelectable = false
+        field.maximumNumberOfLines = 6
+        field.setAccessibilityIdentifier(id.rawValue)
+        field.setAccessibilityLabel(label)
+        field.setSemanticAccessibilityValue("")
     }
 
     private static func measurePipText(_ attributed: NSAttributedString, maxWidth: CGFloat) -> CGSize {

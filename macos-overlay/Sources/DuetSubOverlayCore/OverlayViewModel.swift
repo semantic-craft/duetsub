@@ -1,6 +1,6 @@
 import Foundation
 
-public enum OverlayState: String, Codable {
+public enum OverlayState: String, Codable, Sendable {
     case waitingForServer, connecting, waitingForTab, active
 
     public var label: String {
@@ -9,26 +9,6 @@ public enum OverlayState: String, Codable {
         case .connecting: return "正在连接伴侣服务…"
         case .waitingForTab: return "等待浏览器播放"
         case .active: return "已连接"
-        }
-    }
-}
-
-public enum DisplayMode: String, Codable, CaseIterable {
-    case bilingual, originalOnly, translationOnly
-
-    public var label: String {
-        switch self {
-        case .bilingual: return "双语"
-        case .originalOnly: return "仅原文"
-        case .translationOnly: return "仅译文"
-        }
-    }
-
-    public var next: Self {
-        switch self {
-        case .bilingual: return .originalOnly
-        case .originalOnly: return .translationOnly
-        case .translationOnly: return .bilingual
         }
     }
 }
@@ -153,6 +133,12 @@ public final class OverlayViewModel {
             }
             if let pid = control.browserPid, pid > 0 {
                 browserPid = pid
+            }
+            if let mode = control.displayMode {
+                displayMode = mode
+            }
+            if let locked = control.locked {
+                isLocked = locked
             }
         default:
             break
