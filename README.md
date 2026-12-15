@@ -106,7 +106,7 @@ The settings interface is available in English, Simplified Chinese, and Traditio
 
 Automated checks cover subtitle parsing, track ownership, lifecycle generations, seeking, native-subtitle restoration, translation batching and cancellation, multi-tab companion arbitration, loopback handshake security, and release-package invariants.
 
-The `0.4.1` release unifies the macOS `DuetSubOverlay.app` into a single caption and control engine that renders transparent click-through bilingual subtitles (with a subtle dark translucent text scrim) directly inside Chrome Picture-in-Picture windows plus an out-of-frame proximity hover control strip (`-5s`, Play/Pause, Bilingual/Original/Translation toggle, Dock/Float toggle, Focus tab, Hide), auto-launches `DuetSubOverlay.app --hidden` on demand from the Companion Hub, and enlarges the active subtitle line in the Antigravity side pane.
+The `0.5.0` release makes the DuetSub Companion and macOS overlay agent-ready with four model-visible deep domain MCP tools (`open_duetsub_pane`, `duetsub_snapshot`, `duetsub_query`, `duetsub_act`), a unified `duetsub --json` CLI installed to `~/.local/bin/duetsub`, centralized `OverlayAccessibilityID` (`duetsub.*`) identifiers and semantic `AXValue` reporting in `DuetSubOverlay.app`, semantic `data-testid` and `allow`-gated verification hooks in the Antigravity side pane, and a GitHub Actions `pull_request` CI gate while keeping the Chrome Web Store extension runtime and host permissions unchanged.
 
 See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the evidence ledger.
 
@@ -147,7 +147,7 @@ npm run release:build
 npm run store:build
 ```
 
-Both archives (`duetsub-0.4.1-chrome.zip` for local development and `duetsub-0.4.1-chrome-web-store.zip` for Store upload) are written under `.output/`.
+Both archives (`duetsub-0.5.0-chrome.zip` for local development and `duetsub-0.5.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
 ## Repository boundaries
 

@@ -106,7 +106,7 @@ duetsub act overlay-mode --mode top-only --json
 
 自动化检查覆盖字幕解析、轨道归属、播放生命周期世代、拖动进度、原生字幕恢复、翻译批处理与取消回收、多标签伴侣仲裁、本机回环握手鉴权以及发布包边界。
 
-`0.4.1` 版本将 macOS `DuetSubOverlay.app` 收敛为一套统一字幕与控制引擎：支持在 Chrome 画中画内部直接叠加 100% 鼠标点穿的透明淡黑底双语字幕，并在画框外侧 6px 处按需悬停呼出统一控制胶囊（`-5s`、播放/暂停、双语/仅原文/仅译文、吸附/悬浮、去浏览器、隐藏）；伴侣服务新增按需静默拉起 `DuetSubOverlay.app --hidden`，同时放大了 Antigravity 侧栏当前进度字幕字号。
+`0.5.0` 版本完成 DuetSub 伴侣侧栏与 macOS 原生浮窗的全面 Agent 友好化：提供 4 个模型可见深度领域 MCP 工具（`open_duetsub_pane`、`duetsub_snapshot`、`duetsub_query`、`duetsub_act`）、随 `npm run plugin:install` 安装至 `~/.local/bin/duetsub` 的统一 `--json` CLI、macOS `DuetSubOverlay.app` 集中式 `OverlayAccessibilityID`（`duetsub.*`）与语义 `AXValue` 注册表、Antigravity 侧栏 `data-testid` 与 `allow` 门控观测合约，以及 `pull_request` GitHub Actions CI 门禁，同时保持 Chrome 应用商店扩展核心运行时与权限白名单不变。
 
 详细证据见 [docs/VERIFICATION.md](docs/VERIFICATION.md)。
 
@@ -147,7 +147,7 @@ npm run release:build
 npm run store:build
 ```
 
-两个压缩包（含本地开发包 `duetsub-0.4.1-chrome.zip` 与商店上传包 `duetsub-0.4.1-chrome-web-store.zip`）都会写入 `.output/`。
+两个压缩包（含本地开发包 `duetsub-0.5.0-chrome.zip` 与商店上传包 `duetsub-0.5.0-chrome-web-store.zip`）都会写入 `.output/`。
 
 ## 仓库边界
 

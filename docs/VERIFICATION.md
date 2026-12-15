@@ -1,6 +1,6 @@
 # Verification ledger
 
-Last updated: December 7, 2026
+Last updated: December 15, 2026
 
 Gate labels are strict:
 
@@ -21,6 +21,36 @@ Run `npm run release:build`. It must pass:
 - archive checks excluding source maps, environment files, and private keys.
 
 The command output for the release commit is the authoritative count; this document does not freeze a stale test total.
+
+## `v0.5.0` release candidate
+
+- **PASS — automated release archive:** `npm run release:build` passed 73 test
+  files / 538 tests with one opt-in live suite skipped, TypeScript checking across
+  the extension and companion plugin (`cli/`, `server/`, `ui/`), Chrome MV3
+  packaging, stable-ID verification, archive-content checks, and the
+  least-privilege host boundary. The 27-file archive SHA-256 is
+  `313937d99631076d8692e19762edd385b07f0d450bf8cc2495cacd6d705a9200`.
+- **PASS — automated store archive:** `npm run store:build` passed the same
+  behavior and type gates. The 27-file Store package omits `manifest.key`, uses
+  the Store-assigned identity boundary, keeps Chrome extension runtime and
+  manifest permissions unchanged from `0.4.1`, and has SHA-256
+  `be02cf73f3e9faa76ef0aa4922ec21fa234caae33bdc77f28bed5cb3ba397859`.
+- **PASS — native macOS overlay AX registry & watch-mode:** `swift test --package-path macos-overlay`
+  passed all 37 unit tests (including `OverlayAccessibilityRegistryTests` static
+  coverage), `npm run overlay:build-app` produced and verified the Developer ID
+  signed `DuetSubOverlay.app`, and `npm run verify:watch-mode -- --skip-builds`
+  passed all gates (`0%` hidden / `0.33%` active overlay CPU, `68.3 MB` Hub RSS,
+  `0 pt` live Chrome PiP dock/redock error, untouched live `session.json`).
+- **PASS — agent end-to-end acceptance:** `npm run verify:agent-e2e` passed
+  across bundled stdio MCP (`version: 0.5.0`, exact 4 model-visible tools),
+  unified `duetsub --json` CLI (exit codes `0/2/3/4/5`, 5 concurrent snapshots,
+  zero secret leaks), live Chrome CDP (`smoke/video.html` + `dist/pane.html`, 21
+  `PANE_TEST_IDS`, 7 root `data-*` state attributes, 0 console errors), and
+  native macOS AX desktop overlay (`bilingual` -> `top-only` -> `bilingual`).
+- **NOT RUN — live DRM playback replay & Chrome Web Store dashboard upload:**
+  Chrome extension playback runtime and manifest permissions did not change
+  relative to `0.4.1`; live DRM sites were not reloaded redundantly and no new
+  Store submission was uploaded (`0.4.1` remains the submitted Store package).
 
 ## `v0.4.1` release candidate
 
