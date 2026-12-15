@@ -5,6 +5,10 @@ import { describe, expect, it } from 'vitest';
 import type { ConfigEnv, UserManifestFn } from 'wxt';
 
 import wxtConfig from '../wxt.config';
+import {
+  MCP_SERVER_VERSION,
+  MODEL_VISIBLE_MCP_TOOLS,
+} from '../antigravity-plugin/server/mcp-server';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const SOURCE_ROOTS = [
@@ -222,6 +226,42 @@ describe('repository invariants', () => {
       expect(buildScript).toMatch(/const\s+distDir\s*=\s*path\.join\(pluginRoot,\s*['"]dist['"]\)/u);
       expect(buildScript).toMatch(/path\.join\(distDir,\s*['"]server\.cjs['"]\)/u);
     });
+
+    it('keeps MCP server version synced to root package.json without hardcoded stale versions', () => {
+      const rootPkg = readJson<{ version: string }>('package.json');
+      const mcpSource = readFileSync(
+        resolve(ROOT, 'antigravity-plugin/server/mcp-server.ts'),
+        'utf8',
+      );
+
+      expect(mcpSource).not.toMatch(/version\s*:\s*['"]0\.4\.0['"]/u);
+      expect(mcpSource).not.toMatch(/version\s*:\s*['"]\d+\.\d+\.\d+['"]/u);
+      expect(MCP_SERVER_VERSION).toBe(rootPkg.version);
+    });
+
+    it('bounds model-visible MCP tools and isolates agent-domain.ts from secrets and runtime transports', () => {
+      expect(MODEL_VISIBLE_MCP_TOOLS.length).toBeLessThanOrEqual(6);
+      expect(new Set(MODEL_VISIBLE_MCP_TOOLS).size).toBe(
+        MODEL_VISIBLE_MCP_TOOLS.length,
+      );
+      expect(MODEL_VISIBLE_MCP_TOOLS).not.toContain('duetsub_bootstrap');
+
+      const domainSource = readFileSync(
+        resolve(ROOT, 'antigravity-plugin/server/agent-domain.ts'),
+        'utf8',
+      );
+      expect(domainSource).not.toMatch(/\bsessionToken\b|\bapiKey\b/u);
+
+      const importedSpecifiers = extractAllImportSpecifiers(domainSource);
+      expect(importedSpecifiers.length).toBeGreaterThan(0);
+      for (const specifier of importedSpecifiers) {
+        expect(specifier).not.toMatch(/^(?:ws|node:|@modelcontextprotocol\/)/u);
+        expect([
+          '../../src/companion/protocol',
+          '../../src/companion/clock',
+        ]).toContain(specifier);
+      }
+    });
   });
 
   describe('verifier session-file isolation', () => {
@@ -296,6 +336,21 @@ function stripCommentsPreservingStrings(source: string): string {
     /("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)|\/\/[^\n]*|\/\*[\s\S]*?\*\//gu,
     (_match, literal: string | undefined) => literal ?? ' ',
   );
+}
+
+function extractAllImportSpecifiers(source: string): string[] {
+  const cleaned = stripCommentsPreservingStrings(source);
+  const specifiers: string[] = [];
+  const staticImportOrExport =
+    /(?:^|[;\n])\s*(?:import|export)\s+(?:type\s+)?(?:[^;'"]*?\s+from\s+)?['"]([^'"]+)['"]/gu;
+  for (const match of cleaned.matchAll(staticImportOrExport)) {
+    specifiers.push(match[1]!);
+  }
+  const dynamicImport = /\bimport\s*\(\s*['"]([^'"]+)['"]\s*\)/gu;
+  for (const match of cleaned.matchAll(dynamicImport)) {
+    specifiers.push(match[1]!);
+  }
+  return specifiers;
 }
 
 function extractRelativeSpecifiers(source: string): string[] {
