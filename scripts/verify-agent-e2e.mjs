@@ -183,20 +183,22 @@ async function waitFor(predicate, label, timeoutMs = 8_000, intervalMs = 60) {
   throw new Error(`Timed out waiting for ${label}${detail}`);
 }
 
-function openWs(url, headers = {}) {
+function openWs(url, headers = {}, onMessage = null) {
   return new Promise((resolve, reject) => {
     const ws = new WebSocket(url, { headers });
+    if (typeof onMessage === 'function') {
+      ws.on('message', (raw) => onMessage(raw, ws));
+    }
     ws.once('open', () => resolve(ws));
     ws.once('error', reject);
   });
 }
 
 async function makeCdpSession(wsUrl) {
-  const ws = await openWs(wsUrl);
   let nextId = 1;
   const pending = new Map();
   const errors = [];
-  ws.on('message', (raw) => {
+  const ws = await openWs(wsUrl, {}, (raw) => {
     const msg = JSON.parse(raw.toString('utf8'));
     if (msg.id && pending.has(msg.id)) {
       const { resolve, reject } = pending.get(msg.id);
@@ -458,103 +460,117 @@ async function main() {
     let clockGeneration = 1;
     const receivedCommands = [];
 
-    extWs = await openWs(`ws://127.0.0.1:${port}/ws?role=extension`, {
-      Origin: EXTENSION_ORIGIN,
+    let resolveSync;
+    let rejectSync;
+    const syncPromise = new Promise((resolve, reject) => {
+      resolveSync = resolve;
+      rejectSync = reject;
     });
+    syncPromise.catch(() => undefined);
+    const syncTimer = setTimeout(
+      () => rejectSync(new Error('Timed out waiting for extension sync')),
+      5_000,
+    );
+    syncTimer.unref?.();
 
-    await new Promise((resolve, reject) => {
-      const timer = setTimeout(
-        () => reject(new Error('Timed out waiting for extension sync')),
-        5_000,
+    const handleExtensionMessage = (raw, ws) => {
+      const msg = JSON.parse(raw.toString('utf8'));
+      if (msg.type === 'request-sync') {
+        ws.send(
+          JSON.stringify({
+            version: 1,
+            type: 'session-snapshot',
+            tabId: 404,
+            siteId: 'youtube',
+            title: 'DuetSub Agent E2E Smoke',
+            episodeKey: 'ep-agent-e2e',
+            generation: {
+              contentGeneration: 1,
+              selectionGeneration: 0,
+              clockGeneration,
+            },
+            topLang: 'en',
+            bottomLang: 'zh-Hans',
+            lines,
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            version: 1,
+            type: 'playback-tick',
+            tabId: 404,
+            generation: {
+              contentGeneration: 1,
+              selectionGeneration: 0,
+              clockGeneration,
+            },
+            timeMs: currentTimeMs,
+            paused,
+            playbackRate: 1,
+            sentAtEpochMs: Date.now(),
+            pip: { active: false },
+          }),
+        );
+        ws.send(
+          JSON.stringify({ version: 1, type: 'ping', sentAtEpochMs: 111 }),
+        );
+        return;
+      }
+      if (msg.type === 'pong' && msg.sentAtEpochMs === 111) {
+        clearTimeout(syncTimer);
+        resolveSync();
+        return;
+      }
+      if (msg.type === 'companion-command') {
+        receivedCommands.push(msg);
+        if (msg.action === 'seek-to') currentTimeMs = msg.timeMs;
+        else if (msg.action === 'seek-relative') {
+          currentTimeMs = Math.max(0, currentTimeMs + msg.deltaMs);
+        } else if (msg.action === 'toggle-play') {
+          paused = !paused;
+        }
+        clockGeneration += 1;
+        ws.send(
+          JSON.stringify({
+            version: 1,
+            type: 'command-ack',
+            cmdId: msg.cmdId,
+            ok: true,
+            appliedTimeMs: currentTimeMs,
+            paused,
+            handledAtEpochMs: Date.now(),
+          }),
+        );
+        ws.send(
+          JSON.stringify({
+            version: 1,
+            type: 'playback-tick',
+            tabId: 404,
+            generation: {
+              contentGeneration: 1,
+              selectionGeneration: 0,
+              clockGeneration,
+            },
+            timeMs: currentTimeMs,
+            paused,
+            playbackRate: 1,
+            sentAtEpochMs: Date.now(),
+            pip: { active: false },
+          }),
+        );
+      }
+    };
+
+    try {
+      extWs = await openWs(
+        `ws://127.0.0.1:${port}/ws?role=extension`,
+        { Origin: EXTENSION_ORIGIN },
+        handleExtensionMessage,
       );
-      extWs.on('message', (raw) => {
-        const msg = JSON.parse(raw.toString('utf8'));
-        if (msg.type === 'request-sync') {
-          extWs.send(
-            JSON.stringify({
-              version: 1,
-              type: 'session-snapshot',
-              tabId: 404,
-              siteId: 'youtube',
-              title: 'DuetSub Agent E2E Smoke',
-              episodeKey: 'ep-agent-e2e',
-              generation: {
-                contentGeneration: 1,
-                selectionGeneration: 0,
-                clockGeneration,
-              },
-              topLang: 'en',
-              bottomLang: 'zh-Hans',
-              lines,
-            }),
-          );
-          extWs.send(
-            JSON.stringify({
-              version: 1,
-              type: 'playback-tick',
-              tabId: 404,
-              generation: {
-                contentGeneration: 1,
-                selectionGeneration: 0,
-                clockGeneration,
-              },
-              timeMs: currentTimeMs,
-              paused,
-              playbackRate: 1,
-              sentAtEpochMs: Date.now(),
-              pip: { active: false },
-            }),
-          );
-          extWs.send(
-            JSON.stringify({ version: 1, type: 'ping', sentAtEpochMs: 111 }),
-          );
-          return;
-        }
-        if (msg.type === 'pong' && msg.sentAtEpochMs === 111) {
-          clearTimeout(timer);
-          resolve();
-          return;
-        }
-        if (msg.type === 'companion-command') {
-          receivedCommands.push(msg);
-          if (msg.action === 'seek-to') currentTimeMs = msg.timeMs;
-          else if (msg.action === 'seek-relative') {
-            currentTimeMs = Math.max(0, currentTimeMs + msg.deltaMs);
-          } else if (msg.action === 'toggle-play') {
-            paused = !paused;
-          }
-          clockGeneration += 1;
-          extWs.send(
-            JSON.stringify({
-              version: 1,
-              type: 'command-ack',
-              cmdId: msg.cmdId,
-              ok: true,
-              appliedTimeMs: currentTimeMs,
-              paused,
-              handledAtEpochMs: Date.now(),
-            }),
-          );
-          extWs.send(
-            JSON.stringify({
-              version: 1,
-              type: 'playback-tick',
-              tabId: 404,
-              generation: {
-                contentGeneration: 1,
-                selectionGeneration: 0,
-                clockGeneration,
-              },
-              timeMs: currentTimeMs,
-              paused,
-              playbackRate: 1,
-              sentAtEpochMs: Date.now(),
-              pip: { active: false },
-            }),
-          );
-        }
-      });
-    });
+      await syncPromise;
+    } finally {
+      clearTimeout(syncTimer);
+    }
 
     if (useOverlay) {
       overlayProc = spawn(

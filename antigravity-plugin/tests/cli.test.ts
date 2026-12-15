@@ -293,6 +293,46 @@ describe('duetsub CLI', () => {
         },
       });
       expect(
+        parseCliArgs(['query', '--search', '-h', '--json']),
+      ).toEqual({
+        ok: true,
+        command: {
+          kind: 'query',
+          json: true,
+          query: { mode: 'search', text: '-h' },
+        },
+      });
+      expect(
+        parseCliArgs(['query', '--search', '--help', '--json']),
+      ).toEqual({
+        ok: true,
+        command: {
+          kind: 'query',
+          json: true,
+          query: { mode: 'search', text: '--help' },
+        },
+      });
+      expect(
+        parseCliArgs(['query', '--search', '--json']),
+      ).toEqual({
+        ok: true,
+        command: {
+          kind: 'query',
+          json: false,
+          query: { mode: 'search', text: '--json' },
+        },
+      });
+      expect(
+        parseCliArgs(['query', '--before', '25', '--after', '25', '--json']),
+      ).toEqual({
+        ok: true,
+        command: {
+          kind: 'query',
+          json: true,
+          query: { mode: 'window', before: 25, after: 25 },
+        },
+      });
+      expect(
         parseCliArgs([
           'act',
           'overlay-mode',
@@ -320,6 +360,8 @@ describe('duetsub CLI', () => {
         ['status', '--port', 'abc'],
         ['query', '--limit', '51'],
         ['query', '--limit', '0'],
+        ['query', '--before', '26'],
+        ['query', '--after', '26'],
         ['query', '--offset', '-1'],
         ['query', '--mode', 'bogus'],
         ['query', '--search', 'hi', '--start-ms', '0', '--end-ms', '1000'],
@@ -348,6 +390,22 @@ describe('duetsub CLI', () => {
           expect(result.code).toBe('INVALID_ARGS');
         }
       }
+
+      const unknownActFlag = parseCliArgs(['act', 'toggle-play', '--bogus']);
+      expect(unknownActFlag).toEqual({
+        ok: false,
+        code: 'INVALID_ARGS',
+        error: 'Unknown option for act: --bogus',
+        json: false,
+      });
+
+      const unknownQueryFlag = parseCliArgs(['query', '--bogus', '--json']);
+      expect(unknownQueryFlag).toEqual({
+        ok: false,
+        code: 'INVALID_ARGS',
+        error: 'Unknown option for query: --bogus',
+        json: true,
+      });
     });
   });
 
@@ -399,6 +457,7 @@ describe('duetsub CLI', () => {
       });
 
       const secretToken = 'super-secret-token-xyz-987654321';
+      const secretApiKey = 'sk-secret-api-key-9999';
       const secretUrl = `ws://127.0.0.1:47821/ws?role=pane&token=${secretToken}`;
       const unreachable = await runInProcess(['snapshot', '--json'], {
         client: {
@@ -406,13 +465,16 @@ describe('duetsub CLI', () => {
           fetchState: async () => {
             throw new CompanionClientError(
               'HUB_UNREACHABLE',
-              `Failed connecting to ${secretUrl} with sessionToken=${secretToken}`,
+              `Failed connecting to ${secretUrl} {"sessionToken":"${secretToken}","apiKey":"${secretApiKey}"} sessionToken="${secretToken}" token=${secretToken}`,
             );
           },
         },
       });
       expect(unreachable.exitCode).toBe(4);
       expect(unreachable.stdout).not.toContain(secretToken);
+      expect(unreachable.stdout).not.toContain(secretApiKey);
+      expect(unreachable.stdout).not.toContain('sessionToken');
+      expect(unreachable.stdout).not.toContain('apiKey');
       expect(unreachable.stdout).not.toContain('ws://127.0.0.1');
       expect(unreachable.stderr).toBe('');
       expect(JSON.parse(unreachable.stdout)).toMatchObject({
@@ -420,6 +482,73 @@ describe('duetsub CLI', () => {
         code: 'HUB_UNREACHABLE',
         data: null,
       });
+
+      const overRadius = await runInProcess(['query', '--before', '26', '--json'], {
+        client: mockClient,
+      });
+      expect(overRadius.exitCode).toBe(2);
+      expect(JSON.parse(overRadius.stdout)).toMatchObject({
+        ok: false,
+        code: 'INVALID_ARGS',
+        data: null,
+      });
+
+      const searchDashH = await runInProcess(
+        ['query', '--search', '-h', '--json'],
+        { client: mockClient },
+      );
+      expect(searchDashH.exitCode).toBe(0);
+      expect(JSON.parse(searchDashH.stdout)).toMatchObject({
+        ok: true,
+        code: 'OK',
+        data: { mode: 'search', matchedCount: 0 },
+      });
+
+      let readSessionCalls = 0;
+      const seenCredentialPorts: number[] = [];
+      const singleReadClient: CliCompanionClient = {
+        ...mockClient,
+        readSessionMeta: undefined,
+        readSession: async () => {
+          readSessionCalls += 1;
+          return {
+            meta: {
+              port: 47821,
+              pid: 9999,
+              startedAtEpochMs: 1_700_000_000_000,
+            },
+            credentials: {
+              port: 47821,
+              wsUrl: 'ws://127.0.0.1:47821/ws?role=pane',
+              sessionToken: 'single-read-token',
+            },
+          };
+        },
+        fetchState: async (opts) => {
+          if (opts.credentials) seenCredentialPorts.push(opts.credentials.port);
+          return state;
+        },
+        dispatchCommand: async (opts, cmd) => {
+          if (opts.credentials) seenCredentialPorts.push(opts.credentials.port);
+          return {
+            version: 1,
+            type: 'command-ack',
+            cmdId: cmd.cmdId ?? 'cmd-1',
+            ok: true,
+            appliedTimeMs: 6000,
+            paused: true,
+            handledAtEpochMs: 100_000,
+          };
+        },
+      };
+      const singleReadAct = await runInProcess(
+        ['act', 'seek-to', '--time-ms', '6000', '--port', '47821', '--json', '--session-file', '/tmp/one-read.json'],
+        { client: singleReadClient },
+      );
+      expect(singleReadAct.exitCode).toBe(0);
+      expect(readSessionCalls).toBe(1);
+      expect(seenCredentialPorts).toEqual([47821, 47821]);
+      expect(singleReadAct.stdout).not.toContain('single-read-token');
 
       const disconnected = await runInProcess(['act', 'toggle-play', '--json'], {
         client: mockClient,

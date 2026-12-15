@@ -6,6 +6,7 @@ import {
   MAX_QUERY_LIMIT,
   MAX_SUBTITLE_TEXT_LENGTH,
   MAX_TITLE_LENGTH,
+  MAX_WINDOW_RADIUS,
   buildAgentSnapshot,
   evaluateActionPolicy,
   mapCommandErrorToAgentCode,
@@ -35,6 +36,7 @@ import {
   fetchCompanionRuntimeState,
   type CompanionClientOptions,
   type CompanionCommandInput,
+  type CompanionEndpointCredentials,
 } from '../server/companion-client';
 import {
   COMPANION_SESSION_FILE_VERSION,
@@ -95,6 +97,11 @@ export interface CliSessionMeta {
   readonly startedAtEpochMs: number;
 }
 
+export interface CliSessionRecord {
+  readonly meta: CliSessionMeta;
+  readonly credentials?: CompanionEndpointCredentials;
+}
+
 export interface CliStatusData {
   readonly reachable: true;
   readonly hub: {
@@ -126,6 +133,7 @@ export interface CliCompanionClient {
     options: CompanionClientOptions,
     control: HubOverlayControlPayload,
   ): Promise<void>;
+  readSession?(sessionFilePath: string): Promise<CliSessionRecord>;
   readSessionMeta?(sessionFilePath: string): Promise<CliSessionMeta>;
 }
 
@@ -153,7 +161,7 @@ Global options:
 
 Query options:
   --mode <window|search|range>
-  --around-ms <n> --before <n> --after <n>
+  --around-ms <n> --before <0..25> --after <0..25>
   --search <text> --field <top|bottom|both>
   --start-ms <n> --end-ms <n>
   --limit <1..50> --offset <n>
@@ -196,6 +204,33 @@ const ACTION_ALLOWED_FLAGS: Readonly<Record<AgentActionName, ReadonlySet<string>
   'overlay-lock': new Set(['--locked']),
 };
 
+const GLOBAL_VALUE_FLAGS = new Set(['--session-file', '--port']);
+
+const QUERY_VALUE_FLAGS = new Set([
+  '--mode',
+  '--around-ms',
+  '--before',
+  '--after',
+  '--search',
+  '--field',
+  '--start-ms',
+  '--end-ms',
+  '--limit',
+  '--offset',
+]);
+
+const ACT_VALUE_FLAGS = new Set([
+  '--delta-ms',
+  '--time-ms',
+  '--tab-id',
+  '--target-tab-id',
+  '--dock-enabled',
+  '--mode',
+  '--locked',
+  '--expected-episode-key',
+  '--expected-content-generation',
+]);
+
 const ACTION_SPECIFIC_FLAGS = new Set([
   '--delta-ms',
   '--time-ms',
@@ -210,7 +245,7 @@ const DEFAULT_CLIENT: CliCompanionClient = {
   dispatchCommand: (options, command) => dispatchCompanionCommand(options, command),
   dispatchOverlayControl: (options, control) =>
     dispatchCompanionOverlayControl(options, control),
-  readSessionMeta: readSessionMetadata,
+  readSession: readSessionRecord,
 };
 
 export function mapErrorCodeToExitCode(code: AgentErrorCode): number {
@@ -238,8 +273,7 @@ export function mapErrorCodeToExitCode(code: AgentErrorCode): number {
 }
 
 export function parseCliArgs(argv: readonly string[]): ParseCliArgsResult {
-  const hasJson = argv.some((token) => token === '--json' || token === '--json=true');
-  const hasHelp = argv.some((token) => token === '--help' || token === '-h');
+  const { hasJson, hasHelp } = scanFlagHints(argv);
   if (hasHelp) {
     return { ok: true, command: { kind: 'help', json: hasJson } };
   }
@@ -352,14 +386,8 @@ export async function runCli(
     return CLI_EXIT_CODES.OK;
   }
 
-  const clientOptions: CompanionClientOptions = {
-    ...(cmd.sessionFile === undefined ? {} : { sessionFilePath: cmd.sessionFile }),
-    env,
-    role: 'follower',
-  };
-
   try {
-    const sessionMeta = await resolveAndValidateSessionMeta(
+    const { meta: sessionMeta, clientOptions } = await resolveSession(
       cmd,
       env,
       client,
@@ -553,41 +581,76 @@ export async function runCli(
   }
 }
 
-async function resolveAndValidateSessionMeta(
+async function resolveSession(
   cmd: Extract<ParsedCliCommand, { readonly sessionFile?: string; readonly port?: number }>,
   env: NodeJS.ProcessEnv,
   client: CliCompanionClient,
-): Promise<CliSessionMeta | null> {
-  if (client.readSessionMeta === undefined) {
-    return null;
+): Promise<{
+  readonly meta: CliSessionMeta | null;
+  readonly clientOptions: CompanionClientOptions;
+}> {
+  if (client.readSession !== undefined) {
+    const filePath =
+      cmd.sessionFile !== undefined
+        ? cmd.sessionFile
+        : resolveDefaultSessionFilePath(env);
+    if (filePath === null || filePath.trim().length === 0) {
+      throw new CompanionClientError(
+        'HUB_UNREACHABLE',
+        'No Companion session file path is configured.',
+      );
+    }
+    const record = await client.readSession(filePath);
+    if (cmd.port !== undefined && record.meta.port !== cmd.port) {
+      throw new CompanionClientError(
+        'HUB_UNREACHABLE',
+        `Companion Hub session is on port ${record.meta.port}, not requested port ${cmd.port}.`,
+      );
+    }
+    const clientOptions: CompanionClientOptions =
+      record.credentials !== undefined
+        ? { credentials: record.credentials, env, role: 'follower' }
+        : { sessionFilePath: filePath, env, role: 'follower' };
+    return { meta: record.meta, clientOptions };
   }
-  const needsMeta = cmd.kind === 'status' || cmd.port !== undefined;
-  if (!needsMeta) {
-    return null;
+
+  let meta: CliSessionMeta | null = null;
+  if (
+    client.readSessionMeta !== undefined &&
+    (cmd.kind === 'status' || cmd.port !== undefined)
+  ) {
+    const filePath =
+      cmd.sessionFile !== undefined
+        ? cmd.sessionFile
+        : resolveDefaultSessionFilePath(env);
+    if (filePath === null || filePath.trim().length === 0) {
+      throw new CompanionClientError(
+        'HUB_UNREACHABLE',
+        'No Companion session file path is configured.',
+      );
+    }
+    meta = await client.readSessionMeta(filePath);
+    if (cmd.port !== undefined && meta.port !== cmd.port) {
+      throw new CompanionClientError(
+        'HUB_UNREACHABLE',
+        `Companion Hub session is on port ${meta.port}, not requested port ${cmd.port}.`,
+      );
+    }
   }
-  const filePath =
-    cmd.sessionFile !== undefined
-      ? cmd.sessionFile
-      : resolveDefaultSessionFilePath(env);
-  if (filePath === null || filePath.trim().length === 0) {
-    throw new CompanionClientError(
-      'HUB_UNREACHABLE',
-      'No Companion session file path is configured.',
-    );
-  }
-  const meta = await client.readSessionMeta(filePath);
-  if (cmd.port !== undefined && meta.port !== cmd.port) {
-    throw new CompanionClientError(
-      'HUB_UNREACHABLE',
-      `Companion Hub session is on port ${meta.port}, not requested port ${cmd.port}.`,
-    );
-  }
-  return meta;
+
+  return {
+    meta,
+    clientOptions: {
+      ...(cmd.sessionFile === undefined ? {} : { sessionFilePath: cmd.sessionFile }),
+      env,
+      role: 'follower',
+    },
+  };
 }
 
-async function readSessionMetadata(
+async function readSessionRecord(
   filePath: string,
-): Promise<CliSessionMeta> {
+): Promise<CliSessionRecord> {
   let rawParsed: unknown;
   try {
     rawParsed = JSON.parse(await readFile(filePath, 'utf8'));
@@ -622,10 +685,66 @@ async function readSessionMetadata(
   }
 
   return {
-    port: rawParsed.port,
-    pid: rawParsed.pid,
-    startedAtEpochMs: rawParsed.startedAtEpochMs,
+    meta: {
+      port: rawParsed.port,
+      pid: rawParsed.pid,
+      startedAtEpochMs: rawParsed.startedAtEpochMs,
+    },
+    credentials: {
+      port: rawParsed.port,
+      wsUrl: rawParsed.wsUrl,
+      sessionToken: rawParsed.sessionToken,
+    },
   };
+}
+
+function scanFlagHints(argv: readonly string[]): {
+  readonly hasJson: boolean;
+  readonly hasHelp: boolean;
+} {
+  let hasJson = false;
+  let hasHelp = false;
+  let subcommand: string | undefined;
+  let expectingActName = false;
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i]!;
+    if (token === '--') break;
+
+    if (!token.startsWith('-')) {
+      if (subcommand === undefined) {
+        subcommand = token;
+        expectingActName = token === 'act';
+      } else if (expectingActName) {
+        expectingActName = false;
+      }
+      continue;
+    }
+
+    const parsed = splitFlagToken(token);
+    if (
+      parsed.inlineValue === undefined &&
+      (parsed.name === '--help' || parsed.name === '-h')
+    ) {
+      hasHelp = true;
+      continue;
+    }
+    if (parsed.name === '--json') {
+      hasJson =
+        parsed.inlineValue === undefined || parsed.inlineValue === 'true';
+      continue;
+    }
+
+    const takesValue =
+      GLOBAL_VALUE_FLAGS.has(parsed.name) ||
+      (subcommand === 'query' && QUERY_VALUE_FLAGS.has(parsed.name)) ||
+      (subcommand === 'act' && ACT_VALUE_FLAGS.has(parsed.name));
+    if (takesValue && parsed.inlineValue === undefined) {
+      i += 1;
+    }
+  }
+
+  return { hasJson, hasHelp };
 }
 
 interface ParsedFlagToken {
@@ -808,6 +927,10 @@ function parseQueryArgs(
       continue;
     }
 
+    if (!QUERY_VALUE_FLAGS.has(parsed.name)) {
+      return invalidArgs(`Unknown option for query: ${parsed.name}`, hasJson);
+    }
+
     if (seen.has(parsed.name)) {
       return invalidArgs(`Duplicate flag: ${parsed.name}.`, hasJson);
     }
@@ -844,17 +967,23 @@ function parseQueryArgs(
         break;
       }
       case '--before': {
-        const num = parseStrictInt(val.value, 0, Number.MAX_SAFE_INTEGER);
+        const num = parseStrictInt(val.value, 0, MAX_WINDOW_RADIUS);
         if (num === undefined) {
-          return invalidArgs('--before must be a non-negative integer.', hasJson);
+          return invalidArgs(
+            `--before must be an integer between 0 and ${MAX_WINDOW_RADIUS}.`,
+            hasJson,
+          );
         }
         before = num;
         break;
       }
       case '--after': {
-        const num = parseStrictInt(val.value, 0, Number.MAX_SAFE_INTEGER);
+        const num = parseStrictInt(val.value, 0, MAX_WINDOW_RADIUS);
         if (num === undefined) {
-          return invalidArgs('--after must be a non-negative integer.', hasJson);
+          return invalidArgs(
+            `--after must be an integer between 0 and ${MAX_WINDOW_RADIUS}.`,
+            hasJson,
+          );
         }
         after = num;
         break;
@@ -1065,22 +1194,11 @@ function parseActArgs(
       continue;
     }
 
-    if (seen.has(parsed.name)) {
-      return invalidArgs(`Duplicate flag: ${parsed.name}.`, hasJson);
-    }
-    seen.add(parsed.name);
-
-    if (
-      ACTION_SPECIFIC_FLAGS.has(parsed.name) &&
-      !allowedSpecificFlags.has(parsed.name)
-    ) {
-      return invalidArgs(
-        `${parsed.name} is not valid for action ${rawAction}.`,
-        hasJson,
-      );
-    }
-
     if (parsed.name === '--dry-run') {
+      if (seen.has('--dry-run')) {
+        return invalidArgs('Duplicate flag: --dry-run.', hasJson);
+      }
+      seen.add('--dry-run');
       if (parsed.inlineValue === undefined) {
         dryRun = true;
       } else {
@@ -1094,6 +1212,25 @@ function parseActArgs(
         dryRun = boolVal;
       }
       continue;
+    }
+
+    if (!ACT_VALUE_FLAGS.has(parsed.name)) {
+      return invalidArgs(`Unknown option for act: ${parsed.name}`, hasJson);
+    }
+
+    if (seen.has(parsed.name)) {
+      return invalidArgs(`Duplicate flag: ${parsed.name}.`, hasJson);
+    }
+    seen.add(parsed.name);
+
+    if (
+      ACTION_SPECIFIC_FLAGS.has(parsed.name) &&
+      !allowedSpecificFlags.has(parsed.name)
+    ) {
+      return invalidArgs(
+        `${parsed.name} is not valid for action ${rawAction}.`,
+        hasJson,
+      );
     }
 
     const val = readFlagValue(tokens, i, parsed);
@@ -1350,8 +1487,11 @@ function mapUnexpectedError(err: unknown): CliEnvelope<null> {
 
 function sanitizeErrorMessage(message: string): string {
   const redacted = message
-    .replace(/wss?:\/\/[^\s'"]+/giu, '[redacted-url]')
-    .replace(/\b(?:token|sessionToken|apiKey)\s*[=:]\s*[^\s&,'"]+/giu, '[redacted]');
+    .replace(/wss?:\/\/[^\s'"`,}]+/giu, '[redacted-url]')
+    .replace(
+      /["']?\b(?:sessionToken|apiKey|wsUrl|token)\b["']?\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s&,;'"}\]]+)/giu,
+      '[redacted]',
+    );
   return sanitizeUntrustedText(redacted, MAX_TITLE_LENGTH);
 }
 
