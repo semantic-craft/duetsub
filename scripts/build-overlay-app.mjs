@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import {
-  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync,
+  chmodSync, copyFileSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
   readFileSync, rmSync, writeFileSync,
 } from 'node:fs';
 import { homedir } from 'node:os';
@@ -92,6 +92,7 @@ if (process.argv.includes('--install')) {
   const installDir = resolve(process.env.DUETSUB_OVERLAY_INSTALL_DIR?.trim() || userApps);
   const target = resolve(installDir, `${appName}.app`);
   mkdirSync(installDir, { recursive: true });
+  assertManagedOverlayTarget(target);
   const temp = mkdtempSync(resolve(installDir, '.duetsub-'));
   try {
     const staged = resolve(temp, `${appName}.app`);
@@ -105,6 +106,26 @@ if (process.argv.includes('--install')) {
   if (installDir === userApps || installDir === '/Applications') {
     const lsregister = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
     execFileSync(lsregister, ['-f', target], { stdio: 'inherit' });
+  }
+}
+
+function assertManagedOverlayTarget(target) {
+  const existing = lstatSync(target, { throwIfNoEntry: false });
+  if (!existing || existing.isSymbolicLink() || process.argv.includes('--force')) {
+    return;
+  }
+  const plist = resolve(target, 'Contents/Info.plist');
+  let bundleId = '';
+  try {
+    bundleId = execFileSync('plutil', ['-extract', 'CFBundleIdentifier', 'raw', '-o', '-', plist], {
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+  } catch {
+    bundleId = '';
+  }
+  if (bundleId !== 'com.duetsub.overlay') {
+    throw new Error(`Refusing to overwrite unmanaged target ${target}; pass --force to replace it.`);
   }
 }
 
