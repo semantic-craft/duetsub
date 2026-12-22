@@ -72,14 +72,14 @@ cd duetsub
 npm ci
 npm run plugin:install
 # macOS 13+（启用画中画自动吸附、画中画内透明双语字幕与外框悬停控制条）：
-npm run overlay:build-app
+npm run overlay:install
 ```
 
 本机伴侣服务（`127.0.0.1:47821`）会自动识别你的商店版扩展，并在打开侧栏或进入画中画时按需静默拉起 `DuetSubOverlay.app --hidden`。未安装本机伴侣时，扩展在网页播放器内纯粹独立工作。
 
 ### Agent 操控：MCP 工具、统一 CLI 与 macOS 辅助功能标识
 
-运行 `npm run plugin:install` 会同时安装 Antigravity MCP 插件与 `~/.local/bin/duetsub` 命令行软链（传 `--no-cli` 可跳过 CLI 软链）。
+`npm run plugin:install` 会复制 Antigravity MCP 插件与 `~/.local/bin/duetsub` 命令行工具，两者都能脱离源码目录运行。只安装插件可用 `npm run plugin:install -- --no-cli`。在 macOS 上，`npm run overlay:install` 会把签名后的浮窗应用安装到 `~/Applications`。替换已有插件或应用时，需要 Python 3 执行原子交换。
 
 - **4 个模型可见 MCP 工具：** `open_duetsub_pane`（打开侧栏）、`duetsub_snapshot`（读取脱敏后的标签页、播放时钟、当前 3 句窗口、浮窗状态与允许动作）、`duetsub_query`（按 `window` / `search` / `range` 分页查字幕，单页上限 50 句）、`duetsub_act`（带策略门禁、支持 `dryRun` 与剧集防陈旧校验的控播/切标签/浮窗动作）。
 - **统一命令行（`duetsub`）：** 提供 `status`、`snapshot`、`query`、`act` 四个子命令，与 MCP 复用同一套领域引擎与本机回环客户端。加 `--json` 固定输出 `{ ok, code, data, error }`，退出码严格区分（`0` 成功、`2` 参数错误、`3` 策略拒绝、`4` Hub 不可达、`5` 运行时/指令失败），且绝不回显 `sessionToken` 或 `wsUrl`。

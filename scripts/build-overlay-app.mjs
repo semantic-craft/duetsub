@@ -1,6 +1,11 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import {
+  chmodSync, copyFileSync, cpSync, existsSync, mkdirSync, mkdtempSync,
+  readFileSync, rmSync, writeFileSync,
+} from 'node:fs';
+import { homedir } from 'node:os';
 import { resolve } from 'node:path';
+import { publishStaged } from './publish-staged.mjs';
 
 const root = resolve(import.meta.dirname, '..');
 const overlayDir = resolve(root, 'macos-overlay');
@@ -78,11 +83,36 @@ console.log(
     : `Signing ${appDir} with "${identity.name}" (${identity.hash})...`,
 );
 execFileSync('codesign', signArgs, { stdio: 'inherit' });
-execFileSync('codesign', ['--verify', '--strict', '--verbose=2', appDir], {
-  stdio: 'inherit',
-});
+verifyBundle(appDir);
 
 console.log(`Built and verified signed app bundle: ${appDir}`);
+
+if (process.argv.includes('--install')) {
+  const userApps = resolve(homedir(), 'Applications');
+  const installDir = resolve(process.env.DUETSUB_OVERLAY_INSTALL_DIR?.trim() || userApps);
+  const target = resolve(installDir, `${appName}.app`);
+  mkdirSync(installDir, { recursive: true });
+  const temp = mkdtempSync(resolve(installDir, '.duetsub-'));
+  try {
+    const staged = resolve(temp, `${appName}.app`);
+    cpSync(appDir, staged, { recursive: true });
+    verifyBundle(staged);
+    publishStaged(staged, target);
+  } finally {
+    rmSync(temp, { recursive: true, force: true });
+  }
+  console.log(`Installed ${target}`);
+  if (installDir === userApps || installDir === '/Applications') {
+    const lsregister = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister';
+    execFileSync(lsregister, ['-f', target], { stdio: 'inherit' });
+  }
+}
+
+function verifyBundle(bundle) {
+  execFileSync('codesign', ['--verify', '--strict', '--verbose=2', bundle], {
+    stdio: 'inherit',
+  });
+}
 
 function detectSigningIdentity() {
   const override = process.env.DUETSUB_CODESIGN_IDENTITY?.trim();

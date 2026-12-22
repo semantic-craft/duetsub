@@ -4,7 +4,10 @@ import {
   chmod,
   lstat,
   mkdtemp,
-  readlink,
+  mkdir,
+  readdir,
+  readFile,
+  symlink,
   rm,
   writeFile,
 } from 'node:fs/promises';
@@ -949,56 +952,87 @@ describe('duetsub CLI', () => {
     }, 20_000);
   });
 
-  describe('install-local.mjs CLI symlink safety', () => {
-    it('links duetsub into DUETSUB_CLI_BIN_DIR, respects --no-cli, and refuses to overwrite non-symlinks without --force', async () => {
+  describe('install-local.mjs standalone installation', () => {
+    async function fixture() {
       const root = await mkdtemp(path.join(tmpdir(), 'duetsub-install-test-'));
       const pluginsDir = path.join(root, 'plugins');
       const binDir = path.join(root, 'bin');
-      const env = {
-        ...process.env,
-        DUETSUB_PLUGINS_DIR: pluginsDir,
-        DUETSUB_CLI_BIN_DIR: binDir,
-      };
-      try {
-        execFileSync(process.execPath, [installLocalScript], {
-          env,
-          stdio: 'pipe',
-        });
-        const cliLink = path.join(binDir, 'duetsub');
-        const pluginLink = path.join(pluginsDir, 'duetsub-companion');
-        expect((await lstat(cliLink)).isSymbolicLink()).toBe(true);
-        expect(await readlink(cliLink)).toBe(distCliPath);
-        expect(execFileSync(cliLink, ['--help'], { encoding: 'utf8' })).toContain(
-          'Usage: duetsub',
-        );
-        expect((await lstat(pluginLink)).isSymbolicLink()).toBe(true);
-        expect(await readlink(pluginLink)).toBe(pluginRoot);
+      const plugin = path.join(pluginsDir, 'duetsub-companion');
+      const cli = path.join(binDir, 'duetsub');
+      const install = (...args: string[]) => execFileSync(process.execPath, [installLocalScript, ...args], {
+        env: { ...process.env, DUETSUB_PLUGINS_DIR: pluginsDir, DUETSUB_CLI_BIN_DIR: binDir },
+        stdio: 'pipe',
+      });
+      return { root, pluginsDir, binDir, plugin, cli, install };
+    }
 
-        await rm(cliLink);
-        await writeFile(cliLink, 'custom-user-binary', 'utf8');
+    it('migrates both links to self-contained copies and supports in-place upgrades', async ({ onTestFinished }) => {
+      const { root, pluginsDir, binDir, plugin, cli, install } = await fixture();
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      await mkdir(pluginsDir);
+      await mkdir(binDir);
+      await symlink(pluginRoot, plugin);
+      await symlink(distCliPath, cli);
 
-        expect(() =>
-          execFileSync(process.execPath, [installLocalScript], {
-            env,
-            stdio: 'pipe',
-          }),
-        ).toThrow();
-
-        execFileSync(process.execPath, [installLocalScript, '--no-cli'], {
-          env,
-          stdio: 'pipe',
-        });
-        expect((await lstat(cliLink)).isSymbolicLink()).toBe(false);
-
-        execFileSync(process.execPath, [installLocalScript, '--force'], {
-          env,
-          stdio: 'pipe',
-        });
-        expect((await lstat(cliLink)).isSymbolicLink()).toBe(true);
-        expect(await readlink(cliLink)).toBe(distCliPath);
-      } finally {
-        await rm(root, { recursive: true, force: true });
+      install();
+      expect((await lstat(plugin)).isDirectory()).toBe(true);
+      expect((await lstat(cli)).isFile()).toBe(true);
+      expect((await readdir(plugin)).sort()).toEqual(['assets', 'dist', 'mcp_config.json', 'plugin.json']);
+      expect((await readdir(path.join(plugin, 'dist'))).sort()).toEqual(['cli.cjs', 'pane.html', 'server.cjs']);
+      for (const file of await readdir(plugin, { recursive: true })) {
+        const installed = path.join(plugin, file);
+        const stat = await lstat(installed);
+        expect(stat.isSymbolicLink(), file).toBe(false);
+        if (stat.isFile()) {
+          const contents = await readFile(installed, 'utf8');
+          expect(contents.includes(path.dirname(pluginRoot)), file).toBe(false);
+          expect(contents.includes('/Volumes/'), file).toBe(false);
+        }
       }
+      const bundledCli = path.join(plugin, 'dist', 'cli.cjs');
+      for (const file of [cli, bundledCli]) {
+        expect((await lstat(file)).mode & 0o777).toBe(0o755);
+        expect((await readFile(file)).equals(await readFile(distCliPath))).toBe(true);
+      }
+      expect(execFileSync(cli, ['--help'], { cwd: root, encoding: 'utf8' })).toContain('Usage: duetsub');
+
+      await writeFile(path.join(plugin, 'dist', 'pane.html'), 'old pane');
+      install();
+      expect(await readFile(path.join(plugin, 'dist', 'pane.html'), 'utf8')).not.toBe('old pane');
+      expect(await readdir(pluginsDir)).toEqual(['duetsub-companion']);
+      expect(await readdir(binDir)).toEqual(['duetsub']);
+    }, 15_000);
+
+    it('protects unmanaged destinations before publishing either copy and honors --no-cli and --force', async ({ onTestFinished }) => {
+      const { root, binDir, plugin, cli, install } = await fixture();
+      onTestFinished(() => rm(root, { recursive: true, force: true }));
+      await mkdir(binDir);
+      await writeFile(cli, 'custom-user-binary');
+      expect(() => install()).toThrow(/--force/);
+      expect(existsSync(plugin)).toBe(false);
+
+      install('--no-cli');
+      expect((await lstat(plugin)).isDirectory()).toBe(true);
+      expect(await readFile(cli, 'utf8')).toBe('custom-user-binary');
+
+      await rm(plugin, { recursive: true });
+      await mkdir(plugin);
+      const custom = path.join(plugin, 'custom');
+      await writeFile(custom, 'keep');
+      expect(() => install('--no-cli')).toThrow(/--force/);
+      expect(await readFile(custom, 'utf8')).toBe('keep');
+
+      await rm(custom);
+      const manifest = path.join(plugin, 'plugin.json');
+      await writeFile(manifest, '{"name":"duetsub-companion"}');
+      expect(() => install('--no-cli')).toThrow(/--force/);
+      expect(await readFile(manifest, 'utf8')).toBe('{"name":"duetsub-companion"}');
+
+      install('--force');
+      expect(existsSync(path.join(plugin, 'dist', 'server.cjs'))).toBe(true);
+      expect((await lstat(plugin)).isDirectory()).toBe(true);
+      expect((await lstat(cli)).isFile()).toBe(true);
+      expect(execFileSync(cli, ['--help'], { encoding: 'utf8' })).toContain('Usage: duetsub');
     }, 15_000);
   });
 });

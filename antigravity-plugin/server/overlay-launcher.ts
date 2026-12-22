@@ -32,10 +32,10 @@ export function resolveOverlayAppPath(
   }
 
   candidates.push(
-    path.resolve(resolvedRuntimeDir, '../../macos-overlay/.build/release/DuetSubOverlay.app'),
-    path.resolve(resolvedRuntimeDir, '../macos-overlay/.build/release/DuetSubOverlay.app'),
     path.join(homedir(), 'Applications', 'DuetSubOverlay.app'),
     '/Applications/DuetSubOverlay.app',
+    path.resolve(resolvedRuntimeDir, '../../macos-overlay/.build/release/DuetSubOverlay.app'),
+    path.resolve(resolvedRuntimeDir, '../macos-overlay/.build/release/DuetSubOverlay.app'),
   );
 
   for (const candidate of candidates) {

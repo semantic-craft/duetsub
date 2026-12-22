@@ -72,14 +72,14 @@ cd duetsub
 npm ci
 npm run plugin:install
 # On macOS 13+ (enables PiP auto-docking, in-PiP transparent bilingual captions, and hover control strip):
-npm run overlay:build-app
+npm run overlay:install
 ```
 
 The local Companion Hub (`127.0.0.1:47821`) authenticates your Store extension automatically and launches `DuetSubOverlay.app --hidden` on demand whenever you open the side pane or enter Picture-in-Picture. When no local companion is running, the extension operates standalone inside the browser player.
 
 ### Agent control: MCP tools, CLI, and macOS Accessibility
 
-`npm run plugin:install` installs both the Antigravity MCP plugin and the `~/.local/bin/duetsub` CLI symlink (`--no-cli` skips the CLI link).
+`npm run plugin:install` copies the Antigravity MCP plugin and the `~/.local/bin/duetsub` CLI. Both run independently of the checkout. Use `npm run plugin:install -- --no-cli` to install only the plugin. On macOS, `npm run overlay:install` installs the signed app in `~/Applications`. Replacing an existing plugin or app uses Python 3 for the atomic swap.
 
 - **MCP tools (4 model-visible):** `open_duetsub_pane` (open side pane), `duetsub_snapshot` (sanitized tabs, playback clock, 3-cue window, overlay state, allowed actions), `duetsub_query` (`window`, `search`, or `range` subtitle queries capped at 50 cues), and `duetsub_act` (policy-checked playback, tab, and overlay actions with `dryRun` and episode staleness guards).
 - **Unified CLI (`duetsub`):** `status`, `snapshot`, `query`, and `act` share the same domain engine and loopback client as MCP. Passing `--json` emits `{ ok, code, data, error }` with deterministic exit codes (`0` OK, `2` invalid args, `3` policy denied, `4` Hub unreachable, `5` runtime/command error) and never outputs `sessionToken` or `wsUrl`.
