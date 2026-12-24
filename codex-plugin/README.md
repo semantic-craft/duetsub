@@ -1,6 +1,6 @@
 # DuetSub for Codex
 
-Follow bilingual captions in a local thread while your agent works. Open the DuetSub panel, select a few lines and confirm **Save and attach**. Remove any lines you do not want to share before sending the draft. Ask for a replay card. Opening the card keeps playback in place until you choose replay.
+Follow bilingual captions in a local thread while your agent works. Select lines in the DuetSub panel or ask Codex to add a line and show a preview. If Codex shows a code, allow access in the panel with that code. Review the selection and choose **Save and attach** yourself. Remove any lines you do not want to share before sending the draft. Ask for a replay card. Opening the card keeps playback in place until you choose replay.
 
 Use Node.js 22+ on PATH. For live captions, install the [DuetSub Chrome extension](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) on this computer and play a supported video with captions available. Allow the local plugin connection. Search saved excerpts even when Chrome is closed.
 
