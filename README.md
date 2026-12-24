@@ -1,6 +1,6 @@
 # DuetSub
 
-English | [简体中文](README.zh-CN.md) | [日本語（インストール・更新）](docs/releases/v0.6.1.md#日本語) | [한국어(설치 및 업데이트)](docs/releases/v0.6.1.md#한국어)
+English | [简体中文](README.zh-CN.md) | [日本語（インストール・更新）](docs/releases/v0.7.0.md#日本語) | [한국어(설치 및 업데이트)](docs/releases/v0.7.0.md#한국어)
 
 ## Let your agent work. Keep watching.
 
@@ -100,7 +100,7 @@ duetsub act seek-to --time-ms 6000 --json
 duetsub act overlay-mode --mode top-only --json
 ```
 
-The macOS helper exposes panel, caption, and control state through `AXIdentifier` and `AXValue` with identifiers under `duetsub.*`. See the [verification notes](docs/VERIFICATION.md) and [0.6.1 release notes](docs/releases/v0.6.1.md#english).
+The macOS helper exposes panel, caption, and control state through `AXIdentifier` and `AXValue` with identifiers under `duetsub.*`. See the [verification notes](docs/VERIFICATION.md) and [0.7.0 release notes](docs/releases/v0.7.0.md#english).
 
 ## Development
 
@@ -133,7 +133,7 @@ npm run release:build
 npm run store:build
 ```
 
-Both archives (`duetsub-0.6.1-chrome.zip` for local development and `duetsub-0.6.1-chrome-web-store.zip` for Store upload) are written under `.output/`.
+Both archives (`duetsub-0.7.0-chrome.zip` for local development and `duetsub-0.7.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
 For one desktop plugin, run `npm run check -w codex-plugin` and `npm run package -w codex-plugin` after installing dependencies at the repository root. Replace `codex-plugin` with `antigravity-plugin` for Antigravity. The package command builds and archives only the selected plugin.
 
