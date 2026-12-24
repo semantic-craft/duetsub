@@ -2,6 +2,7 @@ import type { App } from '@modelcontextprotocol/ext-apps';
 import type { SessionSnapshotMessage as Snapshot } from '../../src/companion/protocol';
 import type { Excerpt, SavedSearchItem } from '../server/excerpts';
 import { translate, type MessageKey, type UiLocale, type UiText } from './locale';
+import { createLinePicker } from './line-picker';
 import { formatTimestampMs } from './state';
 
 export interface HostView {
@@ -99,9 +100,7 @@ export function mountLibrary(
   status.setAttribute('role', 'status');
   panel.hidden = true;
   root.querySelector('.pane-header')!.after(bar, status, panel);
-  const selected = new Set<string>();
   let current: Snapshot | null = null,
-    picking = false,
     revision = 0,
     question = '',
     busy = false;
@@ -127,35 +126,32 @@ export function mountLibrary(
         busy = false;
       });
   }
+  const picker = createLinePicker(
+    root,
+    () => busy,
+    () => {
+      close();
+      render();
+    },
+    () => notice('limit'),
+  );
+  const { selected, picking } = picker;
   const host = factory(app, {
     locale,
     notice,
     navigate: (id, lines) => {
       void show(id, lines).catch((e) => notice(failureKey(e)));
     },
-    remove: (ids) => {
-      if (!picking) return;
-      let changed = false;
-      for (const id of ids) if (selected.delete(id)) changed = true;
-      if (changed) {
-        close();
-        render();
-      }
-    },
+    remove: picker.remove,
   });
-  const select = button('', () => {
-    picking = !picking;
-    selected.clear();
-    close();
-    render();
-  });
+  const select = button('', picker.toggle);
   const save = button('', () =>
     run(async () => {
       await persist();
       notice('saved');
     }),
   );
-  const attach = button('', () => run(preview));
+  const attach = button('', previewSelection);
   const open = button('', () => run(() => list()));
   const connect = button('', () =>
     run(async () => {
@@ -166,7 +162,7 @@ export function mountLibrary(
   connect.hidden = true;
   bar.append(select, save, attach, open, connect, hint);
   function localize() {
-    select.textContent = picking ? t(['cancel', selected.size]) : t('pick');
+    select.textContent = picking() ? t(['cancel', selected().length]) : t('pick');
     save.textContent = t('save');
     attach.textContent = t(host.label);
     open.textContent = t('library');
@@ -176,43 +172,22 @@ export function mountLibrary(
     refreshHint();
   }
   function render() {
-    select.textContent = picking ? t(['cancel', selected.size]) : t('pick');
-    save.hidden = attach.hidden = !picking;
-    save.disabled = attach.disabled = !selected.size;
-    for (const row of root.querySelectorAll<HTMLElement>('.lyric-line')) {
-      row.classList.toggle('ds-selected', selected.has(row.dataset.lineId!));
+    if (lastNotice === 'limit') {
+      lastNotice = undefined;
+      status.textContent = '';
     }
+    select.textContent = picking() ? t(['cancel', selected().length]) : t('pick');
+    select.setAttribute('aria-pressed', String(picking()));
+    save.hidden = attach.hidden = !picking();
+    save.disabled = attach.disabled = !selected().length;
   }
-  root.addEventListener(
-    'click',
-    (e) => {
-      const row = (e.target as Element).closest<HTMLElement>('.lyric-line');
-      if (!picking || !row) return;
-      e.preventDefault();
-      e.stopPropagation();
-      if (busy) return;
-      const id = row.dataset.lineId!;
-      if (!selected.delete(id)) {
-        if (selected.size >= 50) {
-          notice('limit');
-          return;
-        }
-        selected.add(id);
-      }
-      close();
-      row.classList.toggle('ds-selected', selected.has(id));
-      select.textContent = t(['cancel', selected.size]);
-      save.disabled = attach.disabled = !selected.size;
-    },
-    true,
-  );
   function request(op: string) {
     const s = current;
-    if (!s || !selected.size || selected.size >= s.lines.length)
+    if (!s || !selected().length || selected().length >= s.lines.length)
       throw new UiError('range');
     return {
       op,
-      lines: [...selected],
+      lines: [...selected()],
       tabId: s.tabId,
       episodeKey: s.episodeKey,
       content: s.generation.contentGeneration,
@@ -241,11 +216,16 @@ export function mountLibrary(
     panel.hidden = false;
     panel.scrollTop = 0;
   }
-  async function preview() {
+  function previewSelection() {
+    if (busy || !selected().length) return false;
     if (!host.available()) {
       notice(host.unavailable ?? 'unsupported');
-      return;
+      return false;
     }
+    run(preview);
+    return true;
+  }
+  async function preview() {
     const ticket = ++revision;
     const refresh = () => library<Excerpt>(app, request('preview'));
     const item = await refresh();
@@ -360,6 +340,10 @@ export function mountLibrary(
   return {
     host,
     localize,
+    selection: picker.selection,
+    editSelection: picker.editSelection,
+    previewSelection,
+    dispose: picker.dispose,
     async connected() {
       prefs = await host.connected?.();
       refreshHint();
@@ -370,23 +354,21 @@ export function mountLibrary(
       notice('unavailable');
     },
     update(snapshot: Snapshot | null) {
-      if (
-        current &&
-        (current.episodeKey !== snapshot?.episodeKey ||
-          current.tabId !== snapshot?.tabId ||
-          current.generation.selectionGeneration !== snapshot?.generation.selectionGeneration ||
-          current.generation.contentGeneration !== snapshot?.generation.contentGeneration)
-      ) {
-        if (picking) {
-          close();
-          notice('reset');
-        }
+      const switched = current !== null && (
+        current.episodeKey !== snapshot?.episodeKey ||
+        current.tabId !== snapshot?.tabId ||
+        current.topLang !== snapshot?.topLang ||
+        current.bottomLang !== snapshot?.bottomLang ||
+        current.generation.selectionGeneration !== snapshot?.generation.selectionGeneration ||
+        current.generation.contentGeneration !== snapshot?.generation.contentGeneration
+      );
+      if (switched) {
+        if (picking()) notice('reset');
         host.reset?.();
-        selected.clear();
-        picking = false;
         question = '';
       }
       current = snapshot;
+      picker.update(snapshot?.lines.map(line => line.id) ?? [], switched);
       refreshHint();
       render();
     },

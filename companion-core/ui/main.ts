@@ -325,6 +325,7 @@ export class DuetSubPaneController {
     this.clearScrollGuardTimer();
     this.clearToastTimer();
     this.clearSeekingFeedback();
+    this.library?.dispose();
     this.docking.dispose();
     this.wsClient.dispose();
     if (
