@@ -69,11 +69,11 @@ final class OverlayViewModelTests: XCTestCase {
         let model = OverlayViewModel()
         model.setConnectionState(.waitingForTab)
         model.receive(.sessionSnapshot(fixtureSnapshot), nowPerfMs: 0, nowEpochMs: 10000)
-        XCTAssertEqual(model.displayMode.label, "双语")
+        XCTAssertEqual(model.displayMode.label, OverlayStrings.current.label(for: .bilingual))
         model.cycleDisplayMode()
         XCTAssertEqual(model.displayMode, .originalOnly)
         model.cycleDisplayMode()
-        XCTAssertEqual(model.displayMode.label, "仅译文")
+        XCTAssertEqual(model.displayMode.label, OverlayStrings.current.label(for: .translationOnly))
         model.cycleDisplayMode()
         XCTAssertEqual(model.displayMode, .bilingual)
         model.isLocked = true
