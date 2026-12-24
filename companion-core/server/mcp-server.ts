@@ -36,6 +36,7 @@ import type {
 export { PANE_RESOURCE_URI } from './surfaces';
 export const MCP_SERVER_VERSION = pluginPackage.version;
 export const MODEL_VISIBLE_MCP_TOOLS = [
+  'duetsub_selection',
   'open_duetsub_pane',
   'duetsub_snapshot',
   'duetsub_query',

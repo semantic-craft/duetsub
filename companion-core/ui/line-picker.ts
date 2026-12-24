@@ -162,9 +162,10 @@ export function createLinePicker(
     update(ids: string[], switched: boolean) {
       order = ids;
       index = new Map(ids.map((id, i) => [id, i]));
-      if (!picking()) {
-        if (switched) version++;
-      } else if (switched || selected().some(id => !index.has(id))) {
+      // A new line order can change the meaning of a cue index even within one track.
+      version++;
+      if (!picking()) return;
+      if (switched || selected().some(id => !index.has(id))) {
         reset(false);
       } else {
         release();

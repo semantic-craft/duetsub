@@ -106,12 +106,14 @@ export function mountLibrary(
     busy = false;
   let prefs: Awaited<ReturnType<NonNullable<HostView['connected']>>>;
   let lastNotice: UiText | undefined;
+  let reviewing = false;
   let refreshPanel: (() => void) | undefined;
   const notice = (message: UiText) => {
     lastNotice = message;
     status.textContent = t(message);
   };
   const close = () => {
+    reviewing = false;
     revision++;
     panel.hidden = true;
     refreshPanel = undefined;
@@ -202,6 +204,7 @@ export function mountLibrary(
   }
   function display(...children: (HTMLElement | Label)[]) {
     children.push(action('close', close));
+    reviewing = false;
     const labels = children.filter((child): child is Label => 'element' in child);
     refreshPanel = () => {
       for (const { element, label } of labels) {
@@ -216,27 +219,38 @@ export function mountLibrary(
     panel.hidden = false;
     panel.scrollTop = 0;
   }
-  function previewSelection() {
+  async function previewSelection() {
     if (busy || !selected().length) return false;
     if (!host.available()) {
       notice(host.unavailable ?? 'unsupported');
       return false;
     }
-    run(preview);
-    return true;
+    busy = true;
+    try {
+      return await preview();
+    } catch (error) {
+      notice(failureKey(error));
+      return false;
+    } finally {
+      busy = false;
+    }
   }
   async function preview() {
+    reviewing = true;
     const ticket = ++revision;
     const refresh = () => library<Excerpt>(app, request('preview'));
     const item = await refresh();
-    if (ticket !== revision) return;
+    if (ticket !== revision) return false;
     const input = node('textarea');
     input.value = question;
     input.oninput = () => {
       question = input.value;
     };
     const active = () => ticket === revision;
-    const submit = host.prepareSubmission({ item, refresh, save: persist, active });
+    const submit = host.prepareSubmission({
+      item, refresh, active,
+      save: () => library<Excerpt>(app, { ...request('save'), reviewed: item.cueFingerprint }),
+    });
     const confirm = action(host.confirm, () =>
       run(async () => {
         if (!active()) return;
@@ -256,6 +270,8 @@ export function mountLibrary(
       ...(host.question ? [{ element: input, label: 'question' } as const] : []),
       confirm,
     );
+    reviewing = true;
+    return true;
   }
   async function show(id: string, lines?: string[]) {
     const ticket = ++revision;
@@ -367,6 +383,7 @@ export function mountLibrary(
         host.reset?.();
         question = '';
       }
+      if (reviewing) close();
       current = snapshot;
       picker.update(snapshot?.lines.map(line => line.id) ?? [], switched);
       refreshHint();

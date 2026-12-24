@@ -1,3 +1,4 @@
+import { mountSelectionTool } from './selection-tool';
 import { errors } from '../library-errors';
 import { label, localize } from './locale';
 import { randomUUID } from 'node:crypto';
@@ -61,6 +62,7 @@ const action = z.discriminatedUnion('op', [
     episodeKey: z.string(),
     content: z.number().int(),
     selection: z.number().int(),
+    reviewed: z.string().length(64).optional(),
   }),
   z.object({ op: z.literal('delete'), id: recordId, confirmed: z.literal(true) }),
   z.object({ op: z.literal('clear'), confirmed: z.literal(true) }),
@@ -126,6 +128,7 @@ export function mountDesktop(
     );
     return uri;
   };
+  const selectionRef = mountSelectionTool(server, adapter.host, bootstrap);
   for (const kind of ['thread', 'global'] as const) {
     const name = kind === 'thread' ? 'open_duetsub_pane' : 'duetsub_workspace';
     const title = kind === 'thread' ? 'DuetSub' : label('DuetSub · 观影', 'DuetSub · 視聴', 'DuetSub · 시청');
@@ -147,10 +150,13 @@ export function mountDesktop(
         const t = localize(_meta);
         try {
           const { tabList } = await bootstrap();
+          const link = kind === 'thread' && supportsView(server) ? selectionRef() : undefined;
           return {
-            content: [{ type: 'text', text: 'DuetSub · ' + tabList.tabs.length + t(' 个播放标签页', ' 件の再生タブ', '개 재생 탭') }],
+            content: [{ type: 'text', text: 'DuetSub · ' + tabList.tabs.length + t(' 个播放标签页', ' 件の再生タブ', '개 재생 탭') + (link ? ' · ref ' + link.ref : '') }],
+            ...(link ? { _meta: { selectionProof: link.proof } } : {}),
             structuredContent: {
               port,
+              ...(link ? { ref: link.ref } : {}),
               tabCount: tabList.tabs.length,
               activeTabId: tabList.activeTabId,
             },
@@ -229,6 +235,8 @@ export function mountDesktop(
               snap.generation.contentGeneration !== r.content ||
               snap.generation.selectionGeneration !== r.selection
             )
+              return fail('字幕已切换，请重新选择');
+            if (r.op === 'save' && r.reviewed && previewExcerpt(snap, r.lines).cueFingerprint !== r.reviewed)
               return fail('字幕已切换，请重新选择');
             return privateResult(
               r.op === 'preview'

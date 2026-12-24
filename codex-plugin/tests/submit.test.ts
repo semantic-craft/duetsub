@@ -201,3 +201,17 @@ it('reads edits already present in host state when an update times out', async (
   confirm.onclick!();
   await vi.waitFor(() => expect(pick.textContent).toBe(locale.t(['cancel', 3])));
 });
+
+it('does not attach changed text from a first save or submit a stale preview', async () => {
+  const { update, tool, view, status, confirm, locale, panel } = await previewDraft();
+  const changed = { ...episode, lines: episode.lines.map(row => ({ ...row, bottomText: 'changed' })) };
+  tool.mockResolvedValueOnce({ content: [], _meta: { duetsub: cite(previewExcerpt(changed, ids)) } });
+  confirm.onclick!();
+  await vi.waitFor(() => expect(status.textContent).toBe(locale.t('changed')));
+  expect(update).not.toHaveBeenCalled();
+  view.update(changed);
+  expect(panel.children).toHaveLength(0);
+  confirm.onclick!();
+  await setImmediate();
+  expect(tool).toHaveBeenCalledTimes(2);
+});

@@ -112,7 +112,9 @@ it('reuses a running stdio Hub and takes over after the owner exits', async () =
       });
     });
     const tool = await follower.callTool({ name: 'open_duetsub_pane' });
-    expect(tool.structuredContent).toEqual({ port, tabCount: 1, activeTabId: 42 });
+    expect(tool.structuredContent).toEqual({ port, tabCount: 1, activeTabId: 42, ref: expect.any(String) });
+    expect(tool._meta?.selectionProof).toEqual(expect.any(String));
+    expect(JSON.stringify(tool.content)).not.toContain(tool._meta!.selectionProof as string);
     const resource = await follower.readResource({ uri: PANE_RESOURCE_URI });
     expect(resource.contents[0]).toMatchObject({
       text: expect.stringContaining('<main>DuetSub pane</main>'),

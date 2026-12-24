@@ -1,7 +1,7 @@
 import { OpenAIExtensions } from '@openai/mcp-extensions/app';
 import type { Excerpt as LocalExcerpt } from '../../companion-core/server/excerpts';
 type Excerpt = LocalExcerpt & { refs?: string[] };
-import { library, UiError, type ViewFactory } from '../../companion-core/ui/library';
+import { excerptText, library, UiError, type ViewFactory } from '../../companion-core/ui/library';
 import { parseReference } from './replay';
 import { formatTimestampMs } from '../../companion-core/ui/state';
 
@@ -122,6 +122,8 @@ export const context: ViewFactory = (app, events) => {
           ? await library(app, { op: 'get', ...original })
           : await save();
         if (!active()) return;
+        if (!original && (record.cueFingerprint !== item.cueFingerprint || excerptText(record) !== excerptText(item)))
+          throw new UiError('changed');
         original ??= { id: record.id, lines: record.refs };
         const content = blocks(record);
         // Codex can report the new draft and its removal before update resolves.

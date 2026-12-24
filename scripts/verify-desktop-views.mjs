@@ -266,6 +266,43 @@ try {
     assert(await cx.f.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
     await cx.page.setViewportSize({ width: 410, height: 800 });
   }
+  const selection = async (client, args, expected = 'OK') => {
+    const result = await call(client, 'duetsub_selection', args);
+    const data = JSON.parse(result.content[0].text);
+    assert.equal(data.code, expected, JSON.stringify(data));
+    assert.equal(Boolean(result.isError), !['PENDING', 'OK'].includes(expected));
+    return data;
+  };
+  const opened = await call(codex, 'open_duetsub_pane');
+  const { ref } = opened.structuredContent;
+  assert(ref && opened._meta.selectionProof);
+  assert(!opened.content[0].text.includes(opened._meta.selectionProof));
+  await cx.notify('ui/notifications/tool-result', opened);
+  await cx.page.waitForTimeout(120);
+  const read = await selection(codex, { op: 'read', ref });
+  assert.deepEqual(read.indices, [1, 2, 3, 4]);
+  await selection(agy, { op: 'read', ref }, 'EXPIRED');
+  await line(cx, 5).click();
+  const append = { ref, op: 'append', indices: [4, 6, 6, 7] };
+  await selection(codex, { ...append, version: read.version }, 'STALE_SELECTION');
+  await assertPicked(cx, 1, 2, 3, 4, 5);
+  const current = await selection(codex, { op: 'read', ref });
+  const added = await selection(codex, { ...append, version: current.version });
+  assert.deepEqual(added.indices, [1, 2, 3, 4, 5, 6, 7]);
+  await assertPicked(cx, ...added.indices);
+  await selection(codex, {
+    ...append, version: added.version, indices: Array.from({ length: 50 }, (_, i) => 10 + i),
+  }, 'LIMIT');
+  const removed = await selection(codex, { ref, op: 'remove', version: added.version, indices: [5] });
+  assert.deepEqual(removed.indices, [1, 2, 3, 4, 6, 7]);
+  const kept = await selection(codex, {
+    ref, op: 'replace', version: removed.version, indices: [4, 3, 2, 1],
+  });
+  await assertPicked(cx, 1, 2, 3, 4);
+  await selection(codex, { op: 'preview', ref, version: kept.version });
+  assert.equal(draft.length, 0);
+  assert.equal(saved, undefined);
+  await cx.click(text('关闭', '閉じる', '닫기'));
   await cx.click(text('附到草稿', '下書きに添付', '초안에 첨부'));
   await cx.click(text('保存并附到草稿', '保存して下書きに添付', '저장하고 초안에 첨부'));
   await cx.f.getByText(text('已附到草稿', '下書きに4行添付しました', '초안에 4줄을 첨부했습니다')).waitFor();
@@ -291,7 +328,19 @@ try {
   await cx.f.getByText(text('取消 · 4', '解除 · 4', '취소 · 4')).waitFor();
   const secondView = await view(codex, 'pane');
   assert.equal(await secondView.f.locator('.ds-selected').count(), 0);
+  const pending = await selection(codex, { op: 'read' }, 'PENDING');
+  for (const target of [cx, secondView])
+    await target.f.locator('.ds-bind').getByText(pending.challenge, { exact: false }).waitFor();
+  await secondView.shot('bind');
+  await secondView.f.locator('.ds-bind button').first().click();
+  await cx.f.locator('.ds-bind').waitFor({ state: 'hidden' });
+  const linked = await selection(codex, { op: 'read', ref: pending.ref });
+  assert.deepEqual(linked.indices, []);
+  await selection(codex, { op: 'append', ref: pending.ref, version: linked.version, indices: [8] });
+  await assertPicked(secondView, 8);
+  await assertPicked(cx, 1, 3, 4, 5);
   await secondView.page.close();
+  await selection(codex, { op: 'read', ref: pending.ref }, 'EXPIRED');
   const inline = await view(codex, 'card');
   await inline.notify('ui/notifications/tool-result', card);
   link = await inline.f.locator('a').getAttribute('href');
@@ -338,7 +387,13 @@ try {
   await line(ag, 1).click(shift);
   await assertPicked(ag, 1, 2);
   assert.equal(commands, 1);
-  await ag.click(text('另开讨论', '別のチャット', '새 대화'));
+  const invite = await selection(agy, { op: 'read' }, 'PENDING');
+  await ag.f.locator('.ds-bind button').first().click();
+  await ag.f.locator('.ds-bind').waitFor({ state: 'hidden' });
+  const active = await selection(agy, { op: 'read', ref: invite.ref });
+  assert.deepEqual(active.indices, [1, 2]);
+  await selection(agy, { op: 'preview', ref: invite.ref, version: active.version });
+  await assertPicked(cx, 1, 3, 4, 5);
   await ag.f.locator('textarea').fill(text('风向变了是什么意思？', '風向きが変わったとは？', '바람의 방향이 바뀌었다는 게 무슨 뜻인가요?'));
   await ag.shot('agy-question');
   assert.equal(messages.length, 0);
@@ -360,8 +415,17 @@ try {
     episodeKey: 'next',
     generation: { ...base.generation, contentGeneration: 2 },
   };
+  const beforeInsert = await selection(codex, { op: 'read', ref });
+  await selection(codex, { op: 'preview', ref, version: beforeInsert.version });
+  send({ ...snapshot, lines: [{ ...lines[0], id: 'inserted' }, ...lines] });
+  await cx.f.locator('[data-line-id="inserted"]').waitFor({ state: 'attached' });
+  await cx.f.locator('.ds-drawer').waitFor({ state: 'hidden' });
+  await selection(codex, { ...append, version: beforeInsert.version }, 'STALE_SELECTION');
+  await assertPicked(cx, 1, 3, 4, 5);
+  const previous = await selection(codex, { op: 'read', ref });
   send(nextEpisode);
   await assertReset(cx);
+  await selection(codex, { ...append, version: previous.version }, 'STALE_SELECTION');
   await line(cx, 3).click();
   await assertPicked(cx, 3);
   send({

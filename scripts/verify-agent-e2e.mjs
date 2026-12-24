@@ -44,6 +44,7 @@ const EXTENSION_ORIGIN =
   'chrome-extension://nopbidmmkeonplhniidecfeibhnanmig';
 
 const EXPECTED_MODEL_TOOLS = [
+  'duetsub_selection',
   'open_duetsub_pane',
   'duetsub_snapshot',
   'duetsub_query',
@@ -430,7 +431,7 @@ async function main() {
       name: 'open_duetsub_pane',
       arguments: {},
     });
-    recordOutput('mcp:open_duetsub_pane', JSON.stringify(openRes));
+    recordOutput('mcp:open_duetsub_pane', JSON.stringify(openRes.structuredContent));
 
     // Only the synthetic pane uses the temporary discovery file. This MCP client
     // has no UI capability and must never receive the connection via a tool.
