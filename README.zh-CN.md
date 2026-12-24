@@ -38,6 +38,14 @@ Chrome 负责播放、选轨和翻译。你可以单独安装一个桌面插件�
 
 ## 安装桌面组件
 
+### 从 GitHub Release 安装或更新
+
+在[最新版本](https://github.com/semantic-craft/duetsub/releases/latest)下载文件名带有 **antigravity-installer** 或 **codex-installer** 的 ZIP。实时字幕需要同一台电脑上启用一份 Chrome 扩展。准备 Node.js 22+ 和对应的命令行工具（`agy` 或 `codex`）。macOS 上的 Codex 还需要命令行开发工具（`xcode-select --install`）。更新需要 Python 3。
+
+解压后在含 `install.mjs` 的目录打开终端，运行 `node install.mjs`。更新时将新版解压至新文件夹，重复同一命令。安装后在 Antigravity 的 MCP 页重启 DuetSub，或在 Codex 的插件详情里重新连接。安装包和解压目录随后可以删除。
+
+### 从源码构建或安装 macOS 助手
+
 保留 Chrome 扩展，在同一台电脑上准备 Node.js 22 或更高版本、npm 和对应客户端的命令行工具（`codex` 或 `agy`）。macOS 构建需要命令行开发工具，升级已有组件时需要 Python 3。
 
 ```bash

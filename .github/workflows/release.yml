@@ -13,7 +13,8 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  chrome:
+  release:
+    timeout-minutes: 15
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -31,16 +32,10 @@ jobs:
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
           version="${RELEASE_TAG#v}"
-          archive=".output/duetsub-${version}-chrome.zip"
-          notes="docs/releases/${RELEASE_TAG}.md"
-          if [[ -f "$notes" ]]; then
-            gh release create "$RELEASE_TAG" "$archive" \
-              --verify-tag \
-              --title "DuetSub $RELEASE_TAG" \
-              --notes-file "$notes"
-          else
-            gh release create "$RELEASE_TAG" "$archive" \
-              --verify-tag \
-              --title "DuetSub $RELEASE_TAG" \
-              --generate-notes
-          fi
+          gh release create "$RELEASE_TAG" \
+            ".output/duetsub-${version}-chrome.zip" \
+            ".output/duetsub-${version}-antigravity-installer.zip" \
+            ".output/duetsub-${version}-codex-installer.zip" \
+            --verify-tag \
+            --title "DuetSub $RELEASE_TAG" \
+            --notes-file "docs/releases/${RELEASE_TAG}.md"
