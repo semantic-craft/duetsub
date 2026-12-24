@@ -8,6 +8,7 @@ public struct SessionRecord: Codable, Equatable {
     public let port: Int
     public let pid: Int
     public let sessionToken: String
+    public let desktopTokens: [String: String]?
     public let wsUrl: String
     public let startedAtEpochMs: Double
 
@@ -21,7 +22,7 @@ public struct SessionRecord: Codable, Equatable {
         components.path = "/ws"
         components.queryItems = [
             URLQueryItem(name: "role", value: "pane"),
-            URLQueryItem(name: "token", value: sessionToken)
+            URLQueryItem(name: "token", value: desktopTokens?["helper"] ?? sessionToken)
         ]
         components.percentEncodedQuery = components.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         return components.url

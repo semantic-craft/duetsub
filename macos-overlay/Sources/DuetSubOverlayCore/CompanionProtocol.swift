@@ -95,7 +95,47 @@ public struct PaneLayout: Codable, Equatable {
     }
 }
 
+public struct DockMessage: Codable, Equatable {
+    public enum Kind: String, Codable {
+        case request, capture, accepted, rejected, commit, renew, release, cancel, lost, arm, restore
+    }
+
+    public enum Host: String, Codable { case antigravity, codex }
+
+    public let kind: Kind
+    public let marker: String
+    public let claim: Int?
+    public let host: Host?
+    public let reason: String?
+    public let browserPid: Int32?
+    public let tabId: Int?
+
+    public init(kind: Kind, marker: String, claim: Int, reason: String? = nil) {
+        self.kind = kind
+        self.marker = marker
+        self.claim = claim
+        self.reason = reason
+        self.host = nil
+        self.browserPid = nil
+        self.tabId = nil
+    }
+
+    public var valid: Bool {
+        guard marker.utf8.count == 40,
+              marker.range(of: "^DuetSub-[0-9a-f]{32}$", options: .regularExpression) != nil else { return false }
+        if kind == .request || kind == .cancel { return claim == nil }
+        guard let claim, (1...9007199254740991).contains(claim) else { return false }
+        switch kind {
+        case .capture: return host != nil
+        case .lost, .rejected: return (1...64).contains(reason?.count ?? 0)
+        case .arm, .restore: return (browserPid ?? 0) > 0 && (tabId ?? -1) >= 0
+        default: return true
+        }
+    }
+}
+
 public struct OverlayControl: Codable, Equatable {
+    public let docking: DockMessage?
     public let visible: Bool?
     public let toggleVisible: Bool?
     public let dockEnabled: Bool?
@@ -107,12 +147,14 @@ public struct OverlayControl: Codable, Equatable {
     public let locked: Bool?
 
     private enum CodingKeys: String, CodingKey {
-        case visible, toggleVisible, dockEnabled, redock, browserPid, dockStatus, overlayVisible, displayMode, locked
+        case docking, visible, toggleVisible, dockEnabled, redock, browserPid, dockStatus, overlayVisible, displayMode, locked
     }
 
     public init(visible: Bool? = nil, toggleVisible: Bool? = nil, dockEnabled: Bool? = nil,
                 redock: Bool? = nil, browserPid: Int? = nil, dockStatus: DockStatus? = nil,
-                overlayVisible: Bool? = nil, displayMode: DisplayMode? = nil, locked: Bool? = nil) {
+                overlayVisible: Bool? = nil, displayMode: DisplayMode? = nil, locked: Bool? = nil,
+                docking: DockMessage? = nil) {
+        self.docking = docking
         self.visible = visible
         self.toggleVisible = toggleVisible
         self.dockEnabled = dockEnabled
@@ -126,6 +168,11 @@ public struct OverlayControl: Codable, Equatable {
 
     public init(from decoder: Decoder) throws {
         let container = try decoder.container(keyedBy: CodingKeys.self)
+        docking = try container.decodeIfPresent(DockMessage.self, forKey: .docking)
+        if docking?.valid == false {
+            throw DecodingError.dataCorruptedError(forKey: .docking, in: container,
+                                                   debugDescription: "Invalid dock claim")
+        }
         visible = try container.decodeIfPresent(Bool.self, forKey: .visible)
         toggleVisible = try container.decodeIfPresent(Bool.self, forKey: .toggleVisible)
         dockEnabled = try container.decodeIfPresent(Bool.self, forKey: .dockEnabled)
@@ -214,10 +261,11 @@ public struct CompanionCommand: Codable, Equatable {
     public let targetTabId: Int?
     public let expectedEpisodeKey: String?
     public let expectedContentGeneration: Int?
+    public let expectedSelectionGeneration: Int?
     public let action: CommandAction
 
     private enum CodingKeys: String, CodingKey {
-        case cmdId, targetTabId, expectedEpisodeKey, expectedContentGeneration
+        case cmdId, targetTabId, expectedEpisodeKey, expectedContentGeneration, expectedSelectionGeneration
         case action, deltaMs, timeMs, tabId
     }
 
@@ -232,7 +280,8 @@ public struct CompanionCommand: Codable, Equatable {
     }
 
     public init(cmdId: String, targetTabId: Int?, expectedEpisodeKey: String?,
-                expectedContentGeneration: Int?, action: CommandAction) {
+                expectedContentGeneration: Int?, expectedSelectionGeneration: Int? = nil, action: CommandAction) {
+        self.expectedSelectionGeneration = expectedSelectionGeneration
         self.cmdId = cmdId
         self.targetTabId = targetTabId
         self.expectedEpisodeKey = expectedEpisodeKey
@@ -245,6 +294,7 @@ public struct CompanionCommand: Codable, Equatable {
         cmdId = try container.decode(String.self, forKey: .cmdId)
         targetTabId = try container.decodeIfPresent(Int.self, forKey: .targetTabId)
         expectedEpisodeKey = try container.decodeIfPresent(String.self, forKey: .expectedEpisodeKey)
+        expectedSelectionGeneration = try container.decodeIfPresent(Int.self, forKey: .expectedSelectionGeneration)
         expectedContentGeneration = try container.decodeIfPresent(Int.self, forKey: .expectedContentGeneration)
         switch try container.decode(ActionName.self, forKey: .action) {
         case .togglePlay: action = .togglePlay
@@ -262,6 +312,7 @@ public struct CompanionCommand: Codable, Equatable {
         try container.encode(cmdId, forKey: .cmdId)
         try container.encodeIfPresent(targetTabId, forKey: .targetTabId)
         try container.encodeIfPresent(expectedEpisodeKey, forKey: .expectedEpisodeKey)
+        try container.encodeIfPresent(expectedSelectionGeneration, forKey: .expectedSelectionGeneration)
         try container.encodeIfPresent(expectedContentGeneration, forKey: .expectedContentGeneration)
         switch action {
         case .togglePlay:

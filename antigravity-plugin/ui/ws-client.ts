@@ -271,6 +271,7 @@ export class CompanionPaneWsClient {
     const message: OverlayControlMessage = {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'overlay-control',
+      ...(control.docking === undefined ? {} : { docking: control.docking }),
       ...(control.visible === undefined ? {} : { visible: control.visible }),
       ...(control.toggleVisible === undefined
         ? {}

@@ -1,5 +1,6 @@
 import {mountLibrary,type ViewFactory} from '../../companion-core/ui/library'
 import {version} from '../package.json'
+import { DockingController } from '../../companion-core/ui/docking';
 import {
   App,
   applyDocumentTheme,
@@ -159,6 +160,8 @@ export class DuetSubPaneController {
   private snapshot: SessionSnapshotMessage | null = null;
   private clock: PlaybackClockState | undefined = undefined;
   private pipState: PipState | undefined = undefined;
+  private readonly docking: DockingController;
+  private dockReason?: string;
   private dockEnabled = true;
   private dockStatus: DockStatus = 'waiting-for-pip';
   private overlayVisible = false;
@@ -208,11 +211,21 @@ export class DuetSubPaneController {
       onTabClosed: (message) => this.handleTabClosed(message),
       onOverlayControl: (message) => this.handleOverlayControl(message),
     });
+    this.docking = new DockingController(
+      this.elements.videoDockSlot, (control) => this.wsClient.sendOverlayControl(control),
+      (status, reason) => {
+        this.dockStatus = status;
+        this.dockReason = reason;
+        this.renderWatchMode();
+        this.reportPaneLayoutIfChanged();
+      },
+    );
     this.stageResizeObserver = new ResizeObserver(() => this.centerCurrentLine('auto'));
     this.stageResizeObserver.observe(this.elements.lyricsStage);
     this.shellResizeObserver = new ResizeObserver((entries) => {
       const measuredWidth = entries[0]?.contentRect?.width;
       this.measurePaneGeometry(measuredWidth);
+      if (this.paneWidth < MIN_DOCK_PANE_WIDTH) this.docking.release();
       this.renderWatchMode();
       this.reportPaneLayoutIfChanged();
     });
@@ -298,6 +311,7 @@ export class DuetSubPaneController {
     this.clearScrollGuardTimer();
     this.clearToastTimer();
     this.clearSeekingFeedback();
+    this.docking.dispose();
     this.wsClient.dispose();
     if (
       typeof window !== 'undefined' &&
@@ -466,23 +480,31 @@ export class DuetSubPaneController {
       );
     });
 
-    pipBtn.addEventListener('click', () => {
-      const pipActive = this.pipState?.active === true;
-      void this.dispatchCommand({
-        action: pipActive ? 'exit-pip' : 'prompt-pip',
-      });
-    });
-
-    dockToggleBtn.addEventListener('click', () => {
-      if (this.dockStatus === 'undocked') {
-        this.redockVideo();
+    pipBtn.addEventListener('click', async (event) => {
+      if (this.pipState?.active) {
+        await this.dispatchCommand({ action: 'exit-pip' });
         return;
       }
-      this.setDockEnabled(!this.dockEnabled);
+      if (event.isTrusted && this.dockEnabled) {
+        const target = this.snapshot;
+        const accepted = await this.docking.request();
+        if (this.disposed || this.snapshot !== target || this.pipState?.active ||
+            document.visibilityState === 'hidden' || (!accepted && this.dockStatus !== 'unavailable')) {
+          this.docking.release();
+          return;
+        }
+      }
+      if (!this.pipState?.active) this.docking.waitForPip();
+      const result = await this.dispatchCommand({ action: 'prompt-pip' });
+      if (!result.ok) this.docking.release();
     });
 
-    videoDockRedockBtn.addEventListener('click', () => {
-      this.redockVideo();
+    dockToggleBtn.addEventListener('click', (event) => {
+      if (event.isTrusted) this.setDockEnabled(!this.docking.active);
+    });
+
+    videoDockRedockBtn.addEventListener('click', (event) => {
+      if (event.isTrusted) this.setDockEnabled(true);
     });
 
     overlayToggleBtn.addEventListener('click', () => {
@@ -536,6 +558,7 @@ export class DuetSubPaneController {
 
   private handleConnectionStatus(status: PaneConnectionStatus): void {
     this.connectionStatus = status;
+    if (status !== 'connected') this.docking.release();
     const { statusDot } = this.elements;
     statusDot.dataset.status = status;
     statusDot.title = statusLabel(status);
@@ -596,6 +619,7 @@ export class DuetSubPaneController {
 
     this.snapshot = message;
     if (switchedContext) {
+      this.docking.release();
       this.pipState = undefined;
       this.resumeAutoFollow(false);
     }
@@ -640,6 +664,8 @@ export class DuetSubPaneController {
       Date.now(),
     );
     if (message.pip !== undefined) {
+      if (this.pipState?.active && !message.pip.active) this.docking.release();
+      if (message.pip.active) this.docking.pipActivated();
       this.pipState = message.pip;
     }
 
@@ -655,14 +681,9 @@ export class DuetSubPaneController {
   }
 
   private handleOverlayControl(message: OverlayControlMessage): void {
-    if (message.dockStatus !== undefined) {
-      this.dockStatus = message.dockStatus;
-    }
+    this.docking.receive(message);
     if (message.overlayVisible !== undefined) {
       this.overlayVisible = message.overlayVisible;
-    }
-    if (message.dockEnabled !== undefined) {
-      this.dockEnabled = message.dockEnabled;
     }
     this.renderWatchMode();
     this.reportPaneLayoutIfChanged();
@@ -679,6 +700,7 @@ export class DuetSubPaneController {
   }
 
   private clearDisplayedSession(): void {
+    this.docking.release();
     this.snapshot = null;
     this.library?.update(null)
     this.clock = undefined;
@@ -1087,9 +1109,8 @@ export class DuetSubPaneController {
     if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
       return false;
     }
-    const pipActive = this.pipState?.active === true;
     return (
-      pipActive &&
+      this.docking.active &&
       this.dockEnabled &&
       this.paneWidth >= MIN_DOCK_PANE_WIDTH &&
       this.dockStatus !== 'undocked' &&
@@ -1124,7 +1145,12 @@ export class DuetSubPaneController {
       videoDockSlot.style.height = '';
     }
 
-    if (pipActive && this.dockStatus === 'undocked') {
+    if (this.dockReason) {
+      videoDockBanner.hidden = false;
+      videoDockBannerText.textContent = this.dockReason;
+      videoDockRedockBtn.hidden = !pipActive;
+      videoDockRedockBtn.disabled = !isConnected;
+    } else if (pipActive && this.dockStatus === 'undocked') {
       videoDockBanner.hidden = false;
       videoDockBannerText.textContent = '画中画已自由悬浮';
       videoDockRedockBtn.hidden = false;
@@ -1145,22 +1171,22 @@ export class DuetSubPaneController {
       videoDockRedockBtn.hidden = true;
     }
 
-    pipBtn.textContent = pipActive ? '关画中画' : '画中画';
-    pipBtn.title = pipActive ? '退出视频画中画' : '在浏览器中开启视频画中画';
+    pipBtn.textContent = pipActive ? '关画中画' : this.dockEnabled ? '画中画并吸附' : '画中画';
+    pipBtn.title = pipActive ? '退出视频画中画' : this.dockEnabled ? '开启画中画并吸附到当前面板' : '在浏览器中开启视频画中画';
     pipBtn.setAttribute('aria-label', pipBtn.title);
     pipBtn.setAttribute('aria-pressed', String(pipActive));
-    pipBtn.disabled = !isConnected || !hasTarget;
+    pipBtn.disabled = !isConnected || !hasTarget || (!pipActive && this.docking.active);
 
     dockToggleBtn.hidden = !pipActive;
     dockToggleBtn.textContent = '吸附侧栏';
     dockToggleBtn.disabled =
-      !isConnected || !pipActive || this.dockStatus === 'unavailable';
-    const dockPressed = this.dockEnabled && this.dockStatus !== 'undocked';
+      !isConnected || !pipActive;
+    const dockPressed = this.docking.active;
     dockToggleBtn.setAttribute('aria-pressed', String(dockPressed));
     dockToggleBtn.title =
       this.dockStatus === 'undocked'
         ? '重新吸附画中画到侧栏'
-        : this.dockEnabled
+        : dockPressed
           ? '暂停侧栏自动吸附'
           : '启用侧栏自动吸附';
     dockToggleBtn.setAttribute('aria-label', dockToggleBtn.title);
@@ -1176,17 +1202,10 @@ export class DuetSubPaneController {
     this.syncRootStateAttrs();
   }
 
-  private redockVideo(): void {
-    this.dockEnabled = true;
-    this.dockStatus = 'waiting-for-pip';
-    this.renderWatchMode();
-    this.reportPaneLayoutIfChanged();
-    this.wsClient.sendOverlayControl({ redock: true, dockEnabled: true });
-  }
-
   private setDockEnabled(enabled: boolean): void {
     this.dockEnabled = enabled;
-    this.wsClient.sendOverlayControl({ dockEnabled: this.dockEnabled });
+    if (enabled) void this.docking.request();
+    else this.docking.release();
     this.renderWatchMode();
     this.reportPaneLayoutIfChanged();
   }
@@ -1314,12 +1333,8 @@ export class DuetSubPaneController {
         this.resumeAutoFollow(true);
         return ok();
       case 'set-dock-enabled':
-        if (parsed.enabled && this.dockStatus === 'undocked') this.redockVideo();
-        else this.setDockEnabled(parsed.enabled);
-        return ok();
       case 'redock':
-        this.redockVideo();
-        return ok();
+        return fail(parsed.type, 'ACTION_NOT_ALLOWED', 'Use the dock button in the intended window.');
       case 'toggle-overlay':
         return this.wsClient.sendOverlayControl({ toggleVisible: true })
           ? ok()
@@ -1343,7 +1358,7 @@ export class DuetSubPaneController {
 
   private reportPaneLayoutIfChanged(force = false): void {
     const next: Omit<PaneLayoutMessage, 'version' | 'type'> = {
-      dockSlotVisible: this.isDockSlotVisible(),
+      dockSlotVisible: this.docking.confirmed && this.isDockSlotVisible(),
       dockEnabled: this.dockEnabled,
       paneWidth: Math.max(0, Math.round(this.paneWidth)),
       slotTopOffset: Math.max(0, Math.round(this.headerHeight)),
@@ -1411,9 +1426,7 @@ export class DuetSubPaneController {
     let expectation: CommandEpisodeExpectation = {};
     if (
       action.action !== 'pin-tab' &&
-      action.action !== 'focus-tab' &&
-      action.action !== 'prompt-pip' &&
-      action.action !== 'exit-pip'
+      action.action !== 'focus-tab'
     ) {
       if (this.snapshot === null || this.snapshot.tabId !== targetTabId) {
         this.showToast('正在等待当前剧集同步', 'info', false);

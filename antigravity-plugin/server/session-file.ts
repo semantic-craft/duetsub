@@ -1,3 +1,4 @@
+import { bindDesktopTokens, type DesktopTokens } from '../../companion-core/server/docking';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
@@ -16,6 +17,7 @@ export const COMPANION_SESSION_FILE_VERSION = 1;
 
 export interface CompanionSessionFileRecord {
   readonly version: 1;
+  readonly desktopTokens?: DesktopTokens;
   readonly host: '127.0.0.1';
   readonly port: number;
   readonly pid: number;
@@ -108,11 +110,11 @@ export async function probeCompanionSession(
           settled = true;
           clearTimeout(timer);
           const { activeTabId } = tabList;
-          resolve({
+          resolve(bindDesktopTokens({
             port, wsUrl, sessionToken, tabList,
             activeSnapshot: activeSnapshot?.tabId === activeTabId ? activeSnapshot : null,
             activeTick: activeTick?.tabId === activeTabId ? activeTick : null,
-          });
+          }, record.desktopTokens));
           socket.close();
           break;
         }

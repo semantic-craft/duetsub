@@ -47,7 +47,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var statusItem: NSStatusItem?
     private let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
     private let lockItem = NSMenuItem(title: "点穿锁定 (⌃⌥L)", action: nil, keyEquivalent: "")
-    private let dockItem = NSMenuItem(title: "吸附到 AGY 侧栏", action: nil, keyEquivalent: "")
+    private let dockItem = NSMenuItem(title: "允许吸附到当前面板", action: nil, keyEquivalent: "")
     private let pipCaptionsItem = NSMenuItem(title: "画中画内字幕", action: nil, keyEquivalent: "")
     private let visibilityItem = NSMenuItem(title: "隐藏字幕条 (⌃⌥D)", action: nil, keyEquivalent: "")
     private var modeItems: [NSMenuItem] = []
@@ -88,7 +88,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         hotkeys.onToggleLock = { [weak self] in self?.toggleLock() }
         hotkeys.start()
 
-        docker = WindowDocker()
+        docker = WindowDocker(verification: options.diagnosticsFile != nil &&
+                              options.sessionFile != SessionDiscovery.defaultPath())
+        docker.onDockMessage = { [weak self] message, status in
+            self?.client?.send(.overlayControl(OverlayControl(dockStatus: status, docking: message)))
+        }
         docker.onStatusChange = { [weak self] status in
             guard let self else { return }
             self.model.dockStatus = status
@@ -103,7 +107,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         docker.update(
             dockEnabled: model.dockEnabled,
             pipState: model.pipState,
-            paneLayout: model.paneLayout,
             browserPid: model.browserPid
         )
         docker.start()
@@ -112,6 +115,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         client = WebSocketClient(onStateChange: { [weak self] state in
             guard let self else { return }
             let previousState = self.model.state
+            if state == .waitingForServer || state == .connecting { self.docker.reset() }
             self.model.setConnectionState(state)
             if state == .waitingForTab && (previousState == .waitingForServer || previousState == .connecting) {
                 self.lastSentOverlayVisible = nil
@@ -259,9 +263,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             if wasLocked && !model.isLocked {
                 overlay.setDesktopTemporaryUnlock(false)
             }
-            if control.redock == true {
-                docker.redock()
-            }
+            if let docking = control.docking { docker.receive(docking) }
         }
 
         syncDocker()
@@ -286,7 +288,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         docker.update(
             dockEnabled: model.dockEnabled,
             pipState: model.pipState,
-            paneLayout: model.paneLayout,
             browserPid: model.browserPid
         )
         model.dockStatus = docker.status

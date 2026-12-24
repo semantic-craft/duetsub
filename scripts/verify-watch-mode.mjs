@@ -1,5 +1,5 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { createServer as createHttpServer } from 'node:http';
@@ -144,9 +144,7 @@ func readAXFrame(_ w: AXUIElement) -> [String: Double]? {
 var result: [String: Any] = ["axTrusted": AXIsProcessTrusted()]
 
 let explicitTargetPid = pid_t(${targetHostPid})
-let agyPidToInspect: pid_t? = explicitTargetPid > 0 ? explicitTargetPid : NSWorkspace.shared.runningApplications.first(where: {
-    !$0.isTerminated && $0.activationPolicy == .regular && (($0.bundleIdentifier?.lowercased() == "com.google.antigravity") || ($0.localizedName?.localizedCaseInsensitiveContains("antigravity") == true))
-})?.processIdentifier
+let agyPidToInspect: pid_t? = explicitTargetPid > 0 ? explicitTargetPid : nil
 
 if let targetPid = agyPidToInspect {
     result["agyPid"] = Int(targetPid)
@@ -326,6 +324,8 @@ async function main() {
   let paneWs = null;
   let cdpWs = null;
   let targetHostPid = 0;
+  let dockHeartbeat;
+  const marker = 'DuetSub-' + randomBytes(16).toString('hex');
 
   try {
     hubProc = spawn(process.execPath, [serverBundle], {
@@ -341,8 +341,10 @@ async function main() {
       throw new Error(`Expected hub port ${hubPort}, got ${session.port}`);
     }
 
-    const initialFrames = inspectWindowFrames(0, 0);
-    if (!initialFrames.agyFrame || !initialFrames.agyOnScreen) {
+    // Use a disposable, labelled test window. A real host must never be
+    // selected implicitly, even if the user has one in the foreground.
+    {
+      execFileSync('codesign', ['--verify', '--strict', path.resolve(overlayBinary, '../../..')]);
       const { writeFile } = await import('node:fs/promises');
       const hostSwiftPath = path.join(workDir, 'mock_host.swift');
       const hostBinPath = path.join(workDir, 'mock_host');
@@ -351,20 +353,21 @@ async function main() {
         `
 import AppKit
 final class HostDelegate: NSObject, NSApplicationDelegate {
-    var win: NSPanel!
+    var win: NSWindow!
+    var activate: DispatchSourceSignal!
     func applicationDidFinishLaunching(_ notification: Notification) {
         let vis = NSScreen.screens.first?.visibleFrame ?? NSRect(x: 0, y: 0, width: 1440, height: 900)
         let w: CGFloat = min(1240, vis.width - 120)
         let h: CGFloat = min(740, vis.height - 120)
         let frame = NSRect(x: floor(vis.midX - w / 2), y: floor(vis.midY - h / 2), width: w, height: h)
-        win = NSPanel(
+        win = NSWindow(
             contentRect: frame,
-            styleMask: [.borderless, .nonactivatingPanel],
+            styleMask: [.titled, .resizable],
             backing: .buffered,
             defer: false
         )
         win.title = "Antigravity Verification Host"
-        win.level = NSWindow.Level(rawValue: NSWindow.Level.floating.rawValue - 1)
+        win.level = .normal
         win.hidesOnDeactivate = false
         win.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         let bg = NSView(frame: win.contentView!.bounds)
@@ -387,6 +390,12 @@ final class HostDelegate: NSObject, NSApplicationDelegate {
         hdr.frame = NSRect(x: 16, y: side.bounds.height - 64, width: 348, height: 22)
         hdr.autoresizingMask = [.width, .minYMargin]
         side.addSubview(hdr)
+        let slot = NSView(frame: NSRect(x: 8, y: side.bounds.height - 86 - 205, width: 364, height: 205))
+        slot.autoresizingMask = [.minYMargin]
+        slot.setAccessibilityElement(true)
+        slot.setAccessibilityRole(.group)
+        slot.setAccessibilityLabel("${marker}")
+        side.addSubview(slot)
         let sub = NSTextField(labelWithString: "Good architecture makes verification effortless.\\n好的架构让验证变得毫不费力。")
         sub.textColor = NSColor.white.withAlphaComponent(0.80)
         sub.font = .systemFont(ofSize: 14, weight: .medium)
@@ -394,12 +403,21 @@ final class HostDelegate: NSObject, NSApplicationDelegate {
         sub.autoresizingMask = [.width, .minYMargin]
         side.addSubview(sub)
         win.contentView?.addSubview(bg)
-        win.orderFrontRegardless()
-        win.setFrame(frame, display: true)
+        win.makeKeyAndOrderFront(nil)
+        signal(SIGUSR1, SIG_IGN)
+        activate = DispatchSource.makeSignalSource(signal: SIGUSR1, queue: .main)
+        activate.setEventHandler { [weak self] in
+            self?.win.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+        }
+        activate.resume()
+        let box = win.convertToScreen(slot.convert(slot.bounds, to: nil))
+        let rect = ["x": box.minX, "y": NSScreen.screens.first!.frame.height - box.maxY, "width": box.width]
+        try! JSONEncoder().encode(rect).write(to: URL(fileURLWithPath: CommandLine.arguments[1]), options: .atomic)
     }
 }
 let app = NSApplication.shared
-app.setActivationPolicy(.accessory)
+app.setActivationPolicy(.regular)
 let delegate = HostDelegate()
 app.delegate = delegate
 app.run()
@@ -407,7 +425,7 @@ app.run()
         'utf8',
       );
       execFileSync('swiftc', [hostSwiftPath, '-o', hostBinPath], { stdio: 'ignore' });
-      mockHostProc = spawn(hostBinPath, [], { stdio: 'ignore' });
+      mockHostProc = spawn(hostBinPath, [path.join(workDir, 'slot.json')], { stdio: 'ignore' });
       const hostDeadline = Date.now() + 8000;
       while (Date.now() < hostDeadline) {
         if (inspectWindowFrames(0, 0, mockHostProc.pid).agyFrame) {
@@ -419,21 +437,23 @@ app.run()
       if (!targetHostPid) throw new Error('Mock host window did not appear');
     }
 
-    overlayProc = spawn(
+    const launchHelper = (fixtureBrowserPid = 0) => spawn(
       overlayBinary,
       ['--session-file', sessionFile, '--diagnostics-file', diagnosticsFile, '--controls-visible'],
       {
         env: {
           ...process.env,
-          ...(targetHostPid > 0 ? { DUETSUB_DOCK_TARGET_PID: String(targetHostPid) } : {}),
+          DUETSUB_DOCK_TARGET_PID: String(targetHostPid),
+          DUETSUB_DOCK_BROWSER_PID: String(fixtureBrowserPid),
         },
         stdio: ['ignore', 'pipe', process.env.DUETSUB_DOCK_DEBUG === '1' ? 'inherit' : 'pipe'],
       },
     );
 
+    overlayProc = launchHelper();
     const extConn = await openWs(`ws://127.0.0.1:${hubPort}/ws?role=extension`, { Origin: EXTENSION_ORIGIN });
     extWs = extConn.ws;
-    const paneConn = await openWs(`ws://127.0.0.1:${hubPort}/ws?role=pane&token=${session.sessionToken}`);
+    const paneConn = await openWs(`ws://127.0.0.1:${hubPort}/ws?role=pane&token=${session.desktopTokens.antigravity}`);
     paneWs = paneConn.ws;
 
     const nowEpoch = Date.now();
@@ -640,25 +660,45 @@ app.run()
       dockTargetBrowserPid = mockPipProc.pid;
     }
 
-    const paneWidth = 380;
-    const slotTopOffset = 48;
-    const slotInsetX = 8;
+    // The fixture publisher is Node, not the browser. Give only this test
+    // process an explicit browser PID, never trust a browserPid from a pane.
+    const exited = new Promise((resolve) => overlayProc.once('exit', resolve));
+    overlayProc.kill('SIGTERM');
+    await Promise.race([exited, sleep(3000)]);
+    if (overlayProc.exitCode === null && !overlayProc.signalCode) throw new Error('Helper did not stop');
+    await rm(diagnosticsFile, { force: true });
+    overlayProc = launchHelper(dockTargetBrowserPid);
+    await waitForDiagnostics(diagnosticsFile, (d) => d.state === 'active');
 
-    paneWs.send(JSON.stringify({
-      version: 1,
-      type: 'pane-layout',
-      dockSlotVisible: true,
-      dockEnabled: true,
-      paneWidth,
-      slotTopOffset,
-      slotInsetX,
-    }));
-    paneWs.send(JSON.stringify({
-      version: 1,
-      type: 'overlay-control',
-      browserPid: dockTargetBrowserPid,
-      dockEnabled: true,
-    }));
+    const passiveLayout = {
+      version: 1, type: 'pane-layout', dockSlotVisible: true, dockEnabled: true,
+      paneWidth: 380, slotTopOffset: 48, slotInsetX: 8,
+    };
+    const control = (docking) => paneWs.send(JSON.stringify({ version: 1, type: 'overlay-control', docking }));
+    let lastClaim = 0;
+    const claimDock = async () => {
+      clearInterval(dockHeartbeat);
+      mockHostProc.kill('SIGUSR1');
+      await sleep(450);
+      control({ kind: 'request', marker });
+      const deadline = Date.now() + 4500;
+      while (Date.now() < deadline) {
+        const answer = paneConn.inbox.map((m) => m.docking).find((m) =>
+          m?.marker === marker && m.claim > lastClaim && ['accepted', 'rejected'].includes(m.kind));
+        if (answer) {
+          if (answer.kind !== 'accepted') throw new Error('Dock capture rejected: ' + answer.reason);
+          lastClaim = answer.claim;
+          dockHeartbeat = setInterval(() => {
+            if (paneWs.readyState === WebSocket.OPEN) control({ kind: 'renew', marker, claim: lastClaim });
+          }, 2000);
+          return;
+        }
+        await sleep(40);
+      }
+      throw new Error('Dock capture was not acknowledged');
+    };
+    paneWs.send(JSON.stringify(passiveLayout));
+    paneWs.send(JSON.stringify({ version: 1, type: 'overlay-control', redock: true, dockEnabled: true }));
     extWs.send(JSON.stringify({
       version: 1,
       type: 'playback-tick',
@@ -671,6 +711,12 @@ app.run()
       pip: { active: true, aspectRatio: pipPage.vw / pipPage.vh },
     }));
 
+    await waitForDiagnostics(diagnosticsFile, (d) => d.pipActive);
+    await sleep(350);
+    if ((await waitForFileJson(diagnosticsFile)).dockStatus === 'docked') {
+      throw new Error('Legacy layout unexpectedly acquired a dock');
+    }
+    await claimDock();
     const dockedDiag = await waitForDiagnostics(diagnosticsFile, (d) => d.dockStatus === 'docked', 8000);
     await sleep(300);
     const dockedFrames1 = inspectWindowFrames(dockTargetBrowserPid, overlayProc.pid, targetHostPid);
@@ -681,9 +727,7 @@ app.run()
       throw new Error(`Missing AX frames while docked: ${JSON.stringify(dockedFrames1)}`);
     }
 
-    const expectedWidth = paneWidth - 2 * slotInsetX;
-    const expectedX = dockedFrames1.agyFrame.x + dockedFrames1.agyFrame.width - paneWidth + (paneWidth - expectedWidth) / 2;
-    const expectedY = dockedFrames1.agyFrame.y + 38 + slotTopOffset;
+    const { x: expectedX, y: expectedY } = await waitForFileJson(path.join(workDir, 'slot.json'));
     const posErrorX = Math.abs(dockedFrames1.pipAxFrame.x - expectedX);
     const posErrorY = Math.abs(dockedFrames1.pipAxFrame.y - expectedY);
     const oscillationPt = Math.max(
@@ -730,16 +774,12 @@ app.run()
       });
     }
 
-    paneWs.send(JSON.stringify({
-      version: 1,
-      type: 'pane-layout',
-      dockSlotVisible: true,
-      dockEnabled: true,
-      paneWidth,
-      slotTopOffset,
-      slotInsetX,
-    }));
-    paneWs.send(JSON.stringify({ version: 1, type: 'overlay-control', redock: true, dockEnabled: true }));
+    paneWs.send(JSON.stringify(passiveLayout));
+    await sleep(240);
+    if ((await waitForFileJson(diagnosticsFile)).dockStatus !== 'undocked') {
+      throw new Error('A passive resize overrode a manual drag');
+    }
+    await claimDock();
     await waitForDiagnostics(diagnosticsFile, (d) => d.dockStatus === 'docked', 5000);
     await sleep(200);
     const redockedFrames = inspectWindowFrames(dockTargetBrowserPid, overlayProc.pid, targetHostPid);
@@ -750,6 +790,8 @@ app.run()
 
     gates.push({
       name: 'pip-docking-undock-redock',
+      host: 'isolated-labelled-test-window',
+      explicitClaims: lastClaim,
       surfaceMode: dockSurfaceMode,
       pass:
         dockedDiag.dockStatus === 'docked' &&
@@ -765,7 +807,15 @@ app.run()
       dockedFrame: dockedFrames1.pipAxFrame,
       expectedTopLeft: { x: Number(expectedX.toFixed(1)), y: Number(expectedY.toFixed(1)) },
     });
+    clearInterval(dockHeartbeat);
+    paneWs.close();
+    await waitForDiagnostics(diagnosticsFile, (d) => d.dockStatus === 'disabled' && d.state === 'active');
+    gates.push({ name: 'close-dock-view-keeps-serving-hub', pass: hubProc.exitCode === null && extWs.readyState === WebSocket.OPEN });
+    hubProc.stdin.end();
+    await waitForDiagnostics(diagnosticsFile, (d) => d.state === 'waitingForServer');
+    gates.push({ name: 'serving-hub-exit-clears-helper', pass: extWs.readyState === WebSocket.CLOSED });
   } finally {
+    clearInterval(dockHeartbeat);
     try { cdpWs?.close(); } catch {}
     try { extWs?.close(); } catch {}
     try { paneWs?.close(); } catch {}

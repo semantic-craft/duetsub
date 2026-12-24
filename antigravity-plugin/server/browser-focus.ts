@@ -12,17 +12,9 @@ export interface BrowserFocusRequest {
 }
 
 export type BrowserFocuser = (request?: BrowserFocusRequest) => Promise<void>;
-export type HostFocuser = () => Promise<void>;
-
 export interface MacPeerInfo {
   readonly appPath: string;
   readonly appPid: number;
-}
-
-export interface MacHostFocuserOptions {
-  readonly platform?: NodeJS.Platform;
-  readonly env?: NodeJS.ProcessEnv;
-  readonly runFocus?: BrowserFocusRunner;
 }
 
 export interface MacBrowserFocuserOptions {
@@ -114,22 +106,6 @@ async function resolveMacPeerApp(
 ): Promise<string | null> {
   const info = await resolveMacPeerInfo(peerPort, hubPort, existsSync);
   return info?.appPath ?? null;
-}
-
-export function createMacHostFocuser(
-  options: MacHostFocuserOptions = {},
-): HostFocuser {
-  const platform = options.platform ?? process.platform;
-  const env = options.env ?? process.env;
-  const runFocus = options.runFocus ?? defaultMacFocusRunner;
-
-  return async (): Promise<void> => {
-    if (platform !== 'darwin') {
-      return;
-    }
-    const appName = env.DUETSUB_HOST_APP?.trim() || 'Antigravity';
-    await runFocus(appName);
-  };
 }
 
 function isValidPort(port?: number): port is number {

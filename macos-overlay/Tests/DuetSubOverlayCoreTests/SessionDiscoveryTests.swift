@@ -4,7 +4,7 @@ import XCTest
 
 final class SessionDiscoveryTests: XCTestCase {
     private func record(port: Int = 47821, token: String = "test+token&value", host: String = "127.0.0.1", version: Int = 1) -> SessionRecord {
-        SessionRecord(version: version, host: host, port: port, pid: 42, sessionToken: token,
+        SessionRecord(version: version, host: host, port: port, pid: 42, sessionToken: token, desktopTokens: nil,
                       wsUrl: "ws://ignored.invalid/ws", startedAtEpochMs: 10000)
     }
 

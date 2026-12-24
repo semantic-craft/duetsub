@@ -42,43 +42,33 @@ public struct DockConstants {
     public static let manualDragThresholdPt = 24.0
     public static let sizeSnapTolerancePt = 8.0
     public static let defaultAspectRatio = 16.0 / 9.0
-    public static let defaultWindowChromeTop = 38.0
+
 }
 
-public struct DockInput: Equatable {
-    public var dockEnabled: Bool
-    public var accessibilityTrusted: Bool
-    public var pipActive: Bool
-    public var aspectRatio: Double?
-    public var agyFrame: DockRect?
-    public var agyVisible: Bool
-    public var spaceTransitioning: Bool
-    public var paneLayout: PaneLayout?
-    public var screenVisible: DockScreenBounds?
-    public var currentPipFrame: DockRect?
+// AX and NSScreen visible frames are already expressed in screen points.
+// A slot may straddle a display edge. Never shift the video outside it.
+public struct DockRegion: Equatable {
+    public let bounds: DockRect
 
-    public init(
-        dockEnabled: Bool,
-        accessibilityTrusted: Bool,
-        pipActive: Bool,
-        aspectRatio: Double? = nil,
-        agyFrame: DockRect? = nil,
-        agyVisible: Bool = true,
-        spaceTransitioning: Bool = false,
-        paneLayout: PaneLayout? = nil,
-        screenVisible: DockScreenBounds? = nil,
-        currentPipFrame: DockRect? = nil
-    ) {
-        self.dockEnabled = dockEnabled
-        self.accessibilityTrusted = accessibilityTrusted
-        self.pipActive = pipActive
-        self.aspectRatio = aspectRatio
-        self.agyFrame = agyFrame
-        self.agyVisible = agyVisible
-        self.spaceTransitioning = spaceTransitioning
-        self.paneLayout = paneLayout
-        self.screenVisible = screenVisible
-        self.currentPipFrame = currentPipFrame
+    public init?(window: DockRect, slot: DockRect, screen: DockScreenBounds) {
+        let x = max(window.x, slot.x, screen.x)
+        let y = max(window.y, slot.y, screen.y)
+        let width = min(window.x + window.width, slot.x + slot.width, screen.x + screen.width) - x
+        let height = min(window.y + window.height, slot.y + slot.height, screen.y + screen.height) - y
+        guard [x, y, width, height].allSatisfy({ $0.isFinite }),
+              width >= DockConstants.minDockPaneWidth - 16,
+              height >= DockConstants.minPipHeight else { return nil }
+        bounds = DockRect(x: x, y: y, width: width, height: height)
+    }
+
+    public func target(_ aspectRatio: Double?, fixed: DockRect? = nil) -> DockRect? {
+        let ratio = aspectRatio ?? DockConstants.defaultAspectRatio
+        guard ratio.isFinite, (0.25...4).contains(ratio) else { return nil }
+        let width = fixed?.width ?? min(bounds.width, bounds.height * ratio)
+        let height = fixed?.height ?? max(DockConstants.minPipHeight, width / ratio)
+        guard width >= 200, width <= bounds.width, height <= bounds.height + 0.01 else { return nil }
+        return DockRect(x: bounds.x + (bounds.width - width) / 2, y: bounds.y,
+                        width: width, height: height)
     }
 }
 
@@ -91,7 +81,7 @@ public enum DockAction: Equatable {
 public struct DockLayoutEngine {
     public private(set) var status: DockStatus = .waitingForPip
     public private(set) var lastWrittenFrame: DockRect?
-    public private(set) var lastAgyFrame: DockRect?
+    public private(set) var lastRegion: DockRect?
     public private(set) var positionOnlyMode = false
     public private(set) var undockedByUser = false
 
@@ -99,7 +89,7 @@ public struct DockLayoutEngine {
 
     public mutating func resetSession() {
         lastWrittenFrame = nil
-        lastAgyFrame = nil
+        lastRegion = nil
         positionOnlyMode = false
         undockedByUser = false
     }
@@ -113,132 +103,64 @@ public struct DockLayoutEngine {
         lastWrittenFrame = actualFrame
     }
 
-    public mutating func evaluate(_ input: DockInput) -> DockAction {
-        if !input.dockEnabled || input.paneLayout?.dockEnabled == false {
-            if !input.pipActive { resetSession() }
-            status = .disabled
-            return .none
-        }
-
-        if !input.accessibilityTrusted {
-            if !input.pipActive { resetSession() }
-            status = .unavailable
-            return .none
-        }
-
-        if !input.pipActive {
-            resetSession()
-            status = .waitingForPip
-            return .none
-        }
-
-        if undockedByUser {
-            status = .undocked
-            return .none
-        }
-
-        guard input.agyVisible,
-              !input.spaceTransitioning,
-              let agyFrame = input.agyFrame,
-              let paneLayout = input.paneLayout,
-              paneLayout.dockSlotVisible,
-              paneLayout.paneWidth >= DockConstants.minDockPaneWidth else {
+    public mutating func evaluate(enabled: Bool, trusted: Bool, pipActive: Bool,
+                                  region: DockRegion?, current: DockRect?, aspectRatio: Double?) -> DockAction {
+        if !pipActive { resetSession() }
+        if !enabled { status = .disabled; return .none }
+        if !trusted { status = .unavailable; return .none }
+        if !pipActive { status = .waitingForPip; return .none }
+        if undockedByUser { status = .undocked; return .none }
+        guard let region, let current,
+              let target = region.target(aspectRatio, fixed: positionOnlyMode ? current : nil) else {
             status = .suspended
             return .none
         }
 
-        if let lastWritten = lastWrittenFrame,
-           let lastAgy = lastAgyFrame,
-           let currentPip = input.currentPipFrame {
-            let agyUnchanged = lastAgy.isWithin(agyFrame, tolerance: DockConstants.deadbandPt)
-            let dragDistance = hypot(currentPip.x - lastWritten.x, currentPip.y - lastWritten.y)
-            if agyUnchanged && dragDistance > DockConstants.manualDragThresholdPt {
-                undockedByUser = true
-                status = .undocked
-                return .none
-            }
-        }
-
-        let target = computeTargetRect(
-            agyFrame: agyFrame,
-            paneLayout: paneLayout,
-            aspectRatio: input.aspectRatio,
-            screenVisible: input.screenVisible,
-            currentPipFrame: input.currentPipFrame
-        )
-
-        if positionOnlyMode {
-            if let current = input.currentPipFrame,
-               abs(current.x - target.x) <= DockConstants.deadbandPt &&
-                abs(current.y - target.y) <= DockConstants.deadbandPt {
-                status = .docked
-                lastAgyFrame = agyFrame
-                return .none
-            }
-            status = .docked
-            lastAgyFrame = agyFrame
-            lastWrittenFrame = DockRect(
-                x: target.x,
-                y: target.y,
-                width: input.currentPipFrame?.width ?? target.width,
-                height: input.currentPipFrame?.height ?? target.height
-            )
-            return .moveOnly(x: target.x, y: target.y)
-        }
-
-        if let current = input.currentPipFrame,
-           current.isWithin(target, tolerance: DockConstants.deadbandPt) {
-            status = .docked
-            lastAgyFrame = agyFrame
-            if lastWrittenFrame == nil { lastWrittenFrame = current }
+        if let written = lastWrittenFrame,
+           hypot(current.x - written.x, current.y - written.y) > DockConstants.manualDragThresholdPt {
+            undockedByUser = true
+            status = .undocked
             return .none
         }
 
         status = .docked
-        lastAgyFrame = agyFrame
+        lastRegion = region.bounds
+        if current.isWithin(target, tolerance: DockConstants.deadbandPt) {
+            if lastWrittenFrame == nil { lastWrittenFrame = current }
+            return .none
+        }
+
         lastWrittenFrame = target
+        if positionOnlyMode { return .moveOnly(x: target.x, y: target.y) }
         return .moveAndResize(target)
     }
+}
 
-    private func computeTargetRect(
-        agyFrame: DockRect,
-        paneLayout: PaneLayout,
-        aspectRatio: Double?,
-        screenVisible: DockScreenBounds?,
-        currentPipFrame: DockRect?
-    ) -> DockRect {
-        let inset = max(8.0, paneLayout.slotInsetX)
-        let rawWidth = max(200.0, paneLayout.paneWidth - 2.0 * inset)
-        let validRatio = aspectRatio.flatMap { $0.isFinite && $0 > 0 ? $0 : nil } ?? DockConstants.defaultAspectRatio
-        let ratio = min(4.0, max(0.25, validRatio))
+// One short handoff. A switch to another app or window is terminal even
+// when the user subsequently comes back to Chrome.
+public struct DockFocus {
+    private let claim: Int
+    private let tab: Int
+    private let browser: Int32
+    private let deadline: TimeInterval
+    private var valid = true
+    private var inBrowser = false
 
-        var width = rawWidth
-        var height = rawWidth / ratio
-        if height < DockConstants.minPipHeight {
-            height = DockConstants.minPipHeight
-            width = min(paneLayout.paneWidth - 8.0, height * ratio)
-        }
+    public init(claim: Int, tab: Int, browser: Int32, now: TimeInterval) {
+        self.claim = claim
+        self.tab = tab
+        self.browser = browser
+        self.deadline = now + 15
+    }
 
-        var x = agyFrame.x + agyFrame.width - paneLayout.paneWidth + (paneLayout.paneWidth - width) / 2.0
-        var y = agyFrame.y + DockConstants.defaultWindowChromeTop + max(0.0, paneLayout.slotTopOffset)
+    public mutating func activate(pid: Int32) {
+        if inBrowser || pid != browser { valid = false }
+        inBrowser = true
+    }
 
-        if let screen = screenVisible, screen.width > 0, screen.height > 0 {
-            let effectiveWidth = positionOnlyMode ? (currentPipFrame?.width ?? width) : width
-            let effectiveHeight = positionOnlyMode ? (currentPipFrame?.height ?? height) : height
-            let clampedWidth = min(effectiveWidth, screen.width)
-            let clampedHeight = min(effectiveHeight, screen.height)
-            if !positionOnlyMode {
-                width = clampedWidth
-                height = clampedHeight
-            }
-            let minX = screen.x
-            let maxX = max(minX, screen.x + screen.width - clampedWidth)
-            let minY = screen.y
-            let maxY = max(minY, screen.y + screen.height - clampedHeight)
-            x = min(max(x, minX), maxX)
-            y = min(max(y, minY), maxY)
-        }
-
-        return DockRect(x: x, y: y, width: width, height: height)
+    public mutating func consume(claim: Int, tab: Int, frontmost: Int32, now: TimeInterval) -> Bool {
+        defer { valid = false }
+        return valid && inBrowser && self.claim == claim && self.tab == tab &&
+            frontmost == browser && now < deadline
     }
 }

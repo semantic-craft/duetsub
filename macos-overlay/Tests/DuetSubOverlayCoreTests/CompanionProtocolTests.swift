@@ -21,6 +21,26 @@ func fixtureTick(time: Double = 1500, paused: Bool = false, rate: Double = 1,
 }
 
 final class CompanionProtocolTests: XCTestCase {
+    func testScopedDockProtocol() throws {
+        let marker = "DuetSub-0123456789abcdef0123456789abcdef"
+        for kind in ["request", "capture", "accepted", "commit", "renew", "release", "lost", "rejected", "arm", "restore"] {
+            var message: [String: Any] = ["kind": kind, "marker": marker]
+            if kind != "request" { message["claim"] = 1 }
+            if kind == "capture" { message["host"] = "codex" }
+            if kind == "rejected" || kind == "lost" { message["reason"] = "slot" }
+            if kind == "arm" || kind == "restore" {
+                message["browserPid"] = 12
+                message["tabId"] = 4
+            }
+            let raw: [String: Any] = ["version": 1, "type": "overlay-control", "docking": message]
+            let decoded = try JSONDecoder().decode(CompanionMessage.self, from: JSONSerialization.data(withJSONObject: raw))
+            XCTAssertEqual(try JSONSerialization.jsonObject(with: JSONEncoder().encode(decoded)) as? NSDictionary,
+                           raw as NSDictionary)
+        }
+        let invalid = #"{"version":1,"type":"overlay-control","docking":{"kind":"capture","claim":0,"marker":"forged"}}"#
+        XCTAssertThrowsError(try JSONDecoder().decode(CompanionMessage.self, from: Data(invalid.utf8)))
+    }
+
     func testTypeScriptSnapshotFixture() throws {
         let json = """
         {"version":1,"type":"session-snapshot","tabId":12,"siteId":"youtube","title":"Show 12",

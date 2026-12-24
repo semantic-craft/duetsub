@@ -2,358 +2,89 @@ import XCTest
 @testable import DuetSubOverlayCore
 
 final class DockLayoutEngineTests: XCTestCase {
-    private let defaultAgy = DockRect(x: 100, y: 50, width: 1200, height: 800)
-    private let defaultScreen = DockScreenBounds(x: 0, y: 25, width: 1512, height: 900)
-    private let defaultPane = PaneLayout(
-        dockSlotVisible: true,
-        dockEnabled: true,
-        paneWidth: 360,
-        slotTopOffset: 48,
-        slotInsetX: 12
-    )
+    private let screen = DockScreenBounds(x: 0, y: 25, width: 1512, height: 900)
+    private let window = DockRect(x: 100, y: 50, width: 1200, height: 800)
+    private let slot = DockRect(x: 160, y: 150, width: 336, height: 189)
+    private var region: DockRegion { DockRegion(window: window, slot: slot, screen: screen)! }
 
-    func testComputesTargetRectAnchoredToRightSidePane() {
-        var engine = DockLayoutEngine()
-        let action = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            agyVisible: true,
-            spaceTransitioning: false,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: nil
-        ))
-
-        guard case .moveAndResize(let rect) = action else {
-            return XCTFail("Expected moveAndResize, got \(action)")
-        }
-        // rawWidth = 360 - 2*12 = 336, height = 336 / (16/9) = 189 >= 160
-        XCTAssertEqual(rect.width, 336, accuracy: 0.01)
-        XCTAssertEqual(rect.height, 189, accuracy: 0.01)
-        // x = 100 + 1200 - 360 + (360 - 336)/2 = 952
-        XCTAssertEqual(rect.x, 952, accuracy: 0.01)
-        // y = 50 + 38 + 48 = 136
-        XCTAssertEqual(rect.y, 136, accuracy: 0.01)
-        XCTAssertEqual(engine.status, .docked)
+    func testFitsActualSlotWithoutRightEdgeOrScaleAssumptions() throws {
+        XCTAssertEqual(region.target(nil), slot)
+        let secondary = DockScreenBounds(x: -1280, y: -245, width: 1280, height: 720)
+        let left = DockRect(x: -1320, y: -260, width: 800, height: 700)
+        let leftSlot = DockRect(x: -1310, y: -255, width: 350, height: 190)
+        let moved = try XCTUnwrap(DockRegion(window: left, slot: leftSlot, screen: secondary))
+        XCTAssertEqual(moved.target(nil), DockRect(x: -1280, y: -245, width: 320, height: 180))
+        XCTAssertNil(DockRegion(window: window, slot: leftSlot, screen: screen))
+        XCTAssertNil(DockRegion(window: window, slot: DockRect(x: 110, y: 720, width: 350, height: 180), screen: screen))
+        XCTAssertNil(DockRegion(window: window, slot: DockRect(x: 100, y: 80, width: 263, height: 189), screen: screen))
+        XCTAssertEqual(region.target(2.39)?.height, 160)
+        XCTAssertNil(region.target(.nan))
     }
 
-    func testEnforcesChromeMinPipHeight160() {
+    func testMissingWindowPermissionsAndHiddenView() {
         var engine = DockLayoutEngine()
-        let narrowPane = PaneLayout(
-            dockSlotVisible: true,
-            dockEnabled: true,
-            paneWidth: 280,
-            slotTopOffset: 20,
-            slotInsetX: 12
-        )
-        let action = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: narrowPane,
-            screenVisible: defaultScreen
-        ))
-
-        guard case .moveAndResize(let rect) = action else {
-            return XCTFail("Expected moveAndResize, got \(action)")
-        }
-        // rawWidth = 256 -> rawHeight = 144 < 160 -> clamped height = 160, width = min(272, 284.44) = 272
-        XCTAssertEqual(rect.height, 160, accuracy: 0.01)
-        XCTAssertEqual(rect.width, 272, accuracy: 0.01)
-        XCTAssertEqual(rect.x, 100 + 1200 - 280 + 4, accuracy: 0.01)
-        XCTAssertEqual(engine.status, .docked)
-
-        // Ultra-wide aspect ratio also respects paneWidth - 8 ceiling
-        var wideEngine = DockLayoutEngine()
-        let wideAction = wideEngine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 2.39,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen
-        ))
-        guard case .moveAndResize(let wideRect) = wideAction else {
-            return XCTFail("Expected moveAndResize, got \(wideAction)")
-        }
-        XCTAssertEqual(wideRect.height, 160, accuracy: 0.01)
-        XCTAssertEqual(wideRect.width, 352, accuracy: 0.01)
-    }
-
-    func testSuspendsWhenPaneNarrowerThan280() {
-        var engine = DockLayoutEngine()
-        let tooNarrow = PaneLayout(
-            dockSlotVisible: true,
-            dockEnabled: true,
-            paneWidth: 279,
-            slotTopOffset: 40,
-            slotInsetX: 8
-        )
-        let action = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            agyFrame: defaultAgy,
-            paneLayout: tooNarrow,
-            screenVisible: defaultScreen
-        ))
-        XCTAssertEqual(action, .none)
-        XCTAssertEqual(engine.status, .suspended)
-    }
-
-    func testSuspendsWhenAgyHiddenMissingSlotHiddenOrSpaceTransitioning() {
-        var engine = DockLayoutEngine()
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: defaultAgy, agyVisible: false, paneLayout: defaultPane
-        )), .none)
-        XCTAssertEqual(engine.status, .suspended)
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: nil, agyVisible: true, paneLayout: defaultPane
-        )), .none)
-        XCTAssertEqual(engine.status, .suspended)
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: defaultAgy, agyVisible: true, spaceTransitioning: true, paneLayout: defaultPane
-        )), .none)
-        XCTAssertEqual(engine.status, .suspended)
-
-        let hiddenSlot = PaneLayout(dockSlotVisible: false, dockEnabled: true, paneWidth: 360, slotTopOffset: 40, slotInsetX: 12)
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: defaultAgy, agyVisible: true, paneLayout: hiddenSlot
-        )), .none)
-        XCTAssertEqual(engine.status, .suspended)
-    }
-
-    func testDisabledUnavailableAndWaitingForPipStates() {
-        var engine = DockLayoutEngine()
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: false, accessibilityTrusted: true, pipActive: true,
-            agyFrame: defaultAgy, paneLayout: defaultPane
-        )), .none)
-        XCTAssertEqual(engine.status, .disabled)
-
-        let paneDisabled = PaneLayout(dockSlotVisible: true, dockEnabled: false, paneWidth: 360, slotTopOffset: 40, slotInsetX: 12)
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: defaultAgy, paneLayout: paneDisabled
-        )), .none)
-        XCTAssertEqual(engine.status, .disabled)
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: false, pipActive: true,
-            agyFrame: defaultAgy, paneLayout: defaultPane
-        )), .none)
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: false, pipActive: true, region: region,
+                                       current: slot, aspectRatio: nil), .none)
         XCTAssertEqual(engine.status, .unavailable)
-
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: false,
-            agyFrame: defaultAgy, paneLayout: defaultPane
-        )), .none)
-        XCTAssertEqual(engine.status, .waitingForPip)
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: nil,
+                                       current: slot, aspectRatio: nil), .none)
+        XCTAssertEqual(engine.status, .suspended)
+        XCTAssertEqual(engine.evaluate(enabled: false, trusted: true, pipActive: true, region: region,
+                                       current: slot, aspectRatio: nil), .none)
+        XCTAssertEqual(engine.status, .disabled)
     }
 
-    func testDeadbandSuppressesRedundantWritesWithin4Pt() {
+    func testManualDragSurvivesResizeUntilExplicitRedockOrExit() {
         var engine = DockLayoutEngine()
-        let nearTarget = DockRect(x: 955, y: 139, width: 334, height: 187)
-        let suppressed = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: nearTarget
-        ))
-        XCTAssertEqual(suppressed, .none)
-        XCTAssertEqual(engine.status, .docked)
-
-        let outsideDeadband = DockRect(x: 957, y: 136, width: 336, height: 189)
-        let moved = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: outsideDeadband
-        ))
-        if case .moveAndResize = moved {
-            XCTAssertEqual(engine.status, .docked)
-        } else {
-            XCTFail("Expected moveAndResize outside 4pt deadband, got \(moved)")
-        }
-    }
-
-    func testManualDragOver24PtAutoUndocksAndRedockRecovers() {
-        var engine = DockLayoutEngine()
-        let first = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen
-        ))
-        guard case .moveAndResize(let dockedRect) = first else {
-            return XCTFail("Expected initial dock")
-        }
-        engine.recordAppliedFrame(dockedRect)
-
-        // User drags PiP 30pt left while AGY frame is unchanged
-        let dragged = DockRect(x: dockedRect.x - 30, y: dockedRect.y, width: dockedRect.width, height: dockedRect.height)
-        let afterDrag = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: dragged
-        ))
-        XCTAssertEqual(afterDrag, .none)
+        var current = slot
+        current.x += 3
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: region,
+                                       current: current, aspectRatio: nil), .none)
+        current.x += 30
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: region,
+                                       current: current, aspectRatio: nil), .none)
         XCTAssertEqual(engine.status, .undocked)
-        XCTAssertTrue(engine.undockedByUser)
-
-        // Moving AGY while undocked must not fight the user
-        let movedAgy = DockRect(x: 180, y: 50, width: 1200, height: 800)
-        XCTAssertEqual(engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: movedAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: dragged
-        )), .none)
-        XCTAssertEqual(engine.status, .undocked)
-
-        // Explicit redock recovers docking
+        var shifted = slot
+        shifted.x += 50
+        let moved = DockRegion(window: window, slot: shifted, screen: screen)
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: moved,
+                                       current: current, aspectRatio: nil), .none)
         engine.resetSession()
-        XCTAssertFalse(engine.undockedByUser)
-        let redocked = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: movedAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: dragged
-        ))
-        if case .moveAndResize(let rect) = redocked {
-            XCTAssertEqual(rect.x, 1032, accuracy: 0.01)
-            XCTAssertEqual(engine.status, .docked)
-        } else {
-            XCTFail("Expected redock moveAndResize, got \(redocked)")
-        }
-
-        // Exiting PiP also resets undocked state for next session
-        let draggedAgain = DockRect(x: 200, y: 200, width: 336, height: 189)
-        _ = engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: true,
-            agyFrame: movedAgy, paneLayout: defaultPane, screenVisible: defaultScreen,
-            currentPipFrame: draggedAgain
-        ))
-        XCTAssertEqual(engine.status, .undocked)
-
-        _ = engine.evaluate(DockInput(
-            dockEnabled: true, accessibilityTrusted: true, pipActive: false,
-            agyFrame: movedAgy, paneLayout: defaultPane, screenVisible: defaultScreen
-        ))
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: moved,
+                                       current: current, aspectRatio: nil), .moveAndResize(shifted))
+        _ = engine.evaluate(enabled: true, trusted: true, pipActive: false, region: moved,
+                            current: nil, aspectRatio: nil)
         XCTAssertEqual(engine.status, .waitingForPip)
-        XCTAssertFalse(engine.undockedByUser)
+        XCTAssertNil(engine.lastWrittenFrame)
     }
 
-    func testSizeSnapBackOver8PtSwitchesToPositionOnlyWithoutOscillation() {
+    func testSizeSnapAvoidsOscillationAndRejectsOversizedFrame() {
         var engine = DockLayoutEngine()
-        let first = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen
-        ))
-        guard case .moveAndResize(let target) = first else {
-            return XCTFail("Expected moveAndResize")
-        }
-
-        // Chrome snaps PiP larger by 24pt in width
-        let snapped = DockRect(x: target.x, y: target.y, width: target.width + 24, height: target.height + 13.5)
+        _ = engine.evaluate(enabled: true, trusted: true, pipActive: true, region: region,
+                            current: window, aspectRatio: nil)
+        let snapped = DockRect(x: slot.x, y: slot.y, width: 310, height: 175)
         engine.recordAppliedFrame(snapped)
-        XCTAssertTrue(engine.positionOnlyMode)
-
-        // Next evaluation at same AGY frame must NOT oscillate
-        let settled = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: defaultAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: snapped
-        ))
-        XCTAssertEqual(settled, .none)
-        XCTAssertEqual(engine.status, .docked)
-
-        // When AGY moves, engine emits moveOnly (never moveAndResize)
-        let shiftedAgy = DockRect(x: 150, y: 70, width: 1200, height: 800)
-        let follow = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: shiftedAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen,
-            currentPipFrame: snapped
-        ))
-        guard case .moveOnly(let x, let y) = follow else {
-            return XCTFail("Expected moveOnly after snap-back, got \(follow)")
-        }
-        XCTAssertEqual(x, target.x + 50, accuracy: 0.01)
-        XCTAssertEqual(y, target.y + 20, accuracy: 0.01)
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: region,
+                                       current: snapped, aspectRatio: nil), .moveOnly(x: slot.x + 13, y: slot.y))
+        engine.recordAppliedFrame(window)
+        XCTAssertEqual(engine.evaluate(enabled: true, trusted: true, pipActive: true, region: region,
+                                       current: window, aspectRatio: nil), .none)
+        XCTAssertEqual(engine.status, .suspended)
     }
 
-    func testClampsTargetRectInsideScreenVisibleBounds() {
-        var engine = DockLayoutEngine()
-        let offscreenAgy = DockRect(x: 600, y: 820, width: 1200, height: 800)
-        let action = engine.evaluate(DockInput(
-            dockEnabled: true,
-            accessibilityTrusted: true,
-            pipActive: true,
-            aspectRatio: 16.0 / 9.0,
-            agyFrame: offscreenAgy,
-            paneLayout: defaultPane,
-            screenVisible: defaultScreen
-        ))
-
-        guard case .moveAndResize(let rect) = action else {
-            return XCTFail("Expected moveAndResize")
+    func testFocusRequiresMatchingSwitchAndOnlyReturnsOnce() {
+        for (claim, tab, pid, time, allowed) in [(1, 2, 3, 11, true), (2, 2, 3, 11, false),
+                                                (1, 8, 3, 11, false), (1, 2, 4, 11, false),
+                                                (1, 2, 3, 25, false)] {
+            var focus = DockFocus(claim: 1, tab: 2, browser: 3, now: 10)
+            focus.activate(pid: 3)
+            XCTAssertEqual(focus.consume(claim: claim, tab: tab, frontmost: Int32(pid), now: Double(time)), allowed)
+            XCTAssertFalse(focus.consume(claim: 1, tab: 2, frontmost: 3, now: 12))
         }
-        XCTAssertLessThanOrEqual(rect.x + rect.width, defaultScreen.x + defaultScreen.width + 0.01)
-        XCTAssertGreaterThanOrEqual(rect.x, defaultScreen.x - 0.01)
-        XCTAssertLessThanOrEqual(rect.y + rect.height, defaultScreen.y + defaultScreen.height + 0.01)
-        XCTAssertGreaterThanOrEqual(rect.y, defaultScreen.y - 0.01)
+        var focus = DockFocus(claim: 1, tab: 2, browser: 3, now: 10)
+        focus.activate(pid: 3)
+        focus.activate(pid: 4)
+        focus.activate(pid: 3)
+        XCTAssertFalse(focus.consume(claim: 1, tab: 2, frontmost: 3, now: 12))
     }
 }
