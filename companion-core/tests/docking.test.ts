@@ -110,7 +110,8 @@ describe('desktop ownership', () => {
     const retry = ui.request();
     ui.receive({ ...frame, docking: { kind: 'rejected', marker: sent.at(-1)!.marker, claim: 2, reason: 'permission' } });
     expect(await retry).toBe(false);
-    expect(changed).toHaveBeenLastCalledWith('unavailable', expect.stringContaining('辅助功能'));
+    expect(changed).toHaveBeenLastCalledWith('unavailable', expect.stringContaining('DS → 打开吸附权限设置'));
+    expect(changed).toHaveBeenLastCalledWith('unavailable', expect.stringContaining('Chrome 和当前客户端'));
     ui.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });

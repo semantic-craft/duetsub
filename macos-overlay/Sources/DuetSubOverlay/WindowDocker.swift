@@ -12,6 +12,7 @@ final class WindowDocker {
     private var dockEnabled = true
     private var pipState: PipState?
     var onDockMessage: ((DockMessage, DockStatus?) -> Void)?
+    private var access = DockingAccess()
     private var candidate: WindowBinding?
     private var owner: WindowBinding?
     private var focus: DockFocus?
@@ -156,15 +157,21 @@ final class WindowDocker {
         detachAXObserver()
     }
 
+    private func mayCapture(_ host: DockMessage.Host) -> Bool {
+        if fixturePID != nil { return AXIsProcessTrusted() }
+        return access.capture(for: host, foreground: NSWorkspace.shared.frontmostApplication?.bundleIdentifier)
+    }
+
     func receive(_ message: DockMessage) {
         guard let claim = message.claim, message.valid else { return }
         switch message.kind {
         case .capture:
+            guard let host = message.host else { return }
             candidate = nil
             var reason = "slot"
             if !dockEnabled {
                 reason = "disabled"
-            } else if !AXIsProcessTrusted() {
+            } else if !mayCapture(host) {
                 reason = "permission"
             } else if let target = WindowBinding.capture(message, fixturePID: fixturePID),
                       verifiedRegion(target, currentOnScreenWindows())?.target(pipState?.aspectRatio) != nil {
@@ -272,8 +279,9 @@ final class WindowDocker {
 
     private func evaluateNow() {
         guard started else { return }
-        let trusted = AXIsProcessTrusted()
         let pipActive = pipState?.active == true
+        let trusted = (owner != nil || pipActive) &&
+            (fixturePID != nil ? AXIsProcessTrusted() : access.allowed(for: owner?.host))
         let windows = (pipActive || owner != nil) ? currentOnScreenWindows() : []
         let browser = resolveBrowserPid()
         var region: DockRegion?
@@ -482,7 +490,7 @@ final class WindowDocker {
         guard let browserPid, let pid = Int32(exactly: browserPid), pid > 0,
               let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return nil }
 
-        return app.bundleIdentifier == "com.google.Chrome" ? pid : nil
+        return app.bundleIdentifier == DockingAccess.chrome ? pid : nil
     }
 
     private func currentOnScreenWindows() -> [[String: Any]] {

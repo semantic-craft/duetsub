@@ -3,7 +3,7 @@ import {
 } from '../../src/companion/protocol';
 
 const messages: Record<string, string> = {
-  permission: '请在系统设置的辅助功能中允许 DuetSubOverlay，然后重试。也可手动移动画中画。',
+  permission: '请允许 DuetSubOverlay 控制 Chrome 和当前客户端，再点吸附。未弹出辅助功能请求时，点菜单栏 DS → 打开吸附权限设置。',
   host: '此连接不支持窗口吸附，请从桌面插件重新打开。画中画仍可手动移动。',
   helper: '未连接到新版 DuetSubOverlay，请检查安装后重试。画中画仍可手动移动。',
   slot: '未找到当前窗口的完整吸附区，请拉宽面板并在前台重试。画中画仍可手动移动。',
