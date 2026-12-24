@@ -8,33 +8,37 @@ DuetSub – Bilingual Subtitles
 
 ### Summary
 
-Read English first, then glance down for meaning. Dual subtitles for Netflix, Prime Video, Max, Disney+, and YouTube.
+Watch with two subtitle tracks. Follow the original, glance at the translation, or keep a show beside your coding agent.
 
 ### Detailed description
 
-Why put English on top?
+Watch a scene with two subtitle tracks, right in Chrome. Read the line you heard, glance down for the meaning and stay with the story.
 
-When you’re learning English, read the top line as you listen. If you miss something, glance down at a language you know well. Take “I’ll call you tomorrow.” In Japanese, “明日、電話するね” starts with “tomorrow.” With both lines in view, you can check the meaning of the whole sentence without matching words one by one or covering up the English.
+Waiting for your coding agent? Keep watching.
 
-DuetSub is a free, open-source Chrome extension. It shows two subtitle tracks in sync on Netflix, Prime Video, Max (play.hbomax.com and www.hbomax.com), Disney+, and YouTube (creator-provided captions).
+While Codex runs tests or Antigravity works through a change, keep a video beside your work. With the optional desktop plugin and macOS helper, Chrome’s Picture-in-Picture window can dock alongside the panel with bilingual captions. When you’re ready to get back to the code, pause from the panel. You can use DuetSub in Chrome on its own, too.
 
-Choose the order that fits the show
+Why English on top?
 
-- On a fresh install, English starts on top. The bottom language is Japanese for the Japanese interface, Korean for Korean, and Traditional Chinese for English and both Chinese interfaces. Your saved choices take priority.
-- English isn’t always the original language. For a Korean drama, for example, put Korean on top and your native language below. Choose any two official tracks available to your account for that title, swap them, or reload them in the player. The menu lists only verified tracks.
-- Subtitles follow playback as you seek or change episodes. Turn DuetSub off to restore the player’s own captions.
+“I’ll call you tomorrow.” In Japanese, “明日、電話するね” puts tomorrow first. Keep the English in sight as you listen, then check the whole sentence below. You don’t have to line up the words or hide the language you’re learning.
 
-Watch in Chrome or add a desktop companion
+Start with the tracks the show provides
 
-The Chrome extension works on its own. You can also connect the Codex and Antigravity plugins independently or use both on the same computer. Select a line to replay it. The optional macOS overlay brings bilingual subtitles into Picture-in-Picture.
+• On Netflix, Prime Video, Max, Disney+ and YouTube, choose two available official tracks in the player. YouTube support covers creator-provided captions.
+• English starts on top. The Japanese and Korean interfaces put Japanese and Korean below respectively. Other interfaces start with Traditional Chinese. Learning Korean from a drama? Put Korean first. Your saved choice wins.
+• Seek or change episodes and the subtitles follow. Turn DuetSub off to restore the player’s own captions.
 
-Translation and privacy
+Remember the line, find the scene
 
-Official subtitles stay on your device by default. AI translation requires a service you configure and authorize. For the English and Traditional Chinese pair, it can fill a missing track. You can also ask it to translate the top line into English, Simplified Chinese, Traditional Chinese, Japanese, or Korean for the bottom line. Reload the official tracks to switch back.
+With a desktop plugin, save selected lines locally and search them later. In Codex, attach just the lines you choose to a draft. In Antigravity, open a separate discussion without losing your current draft. Reopen the matching episode and subtitles to replay a saved line.
 
-Translation requests go directly to your chosen service. DuetSub runs no translation cloud, collects no analytics, and does not download video or bypass DRM. It is independent of the streaming services listed above.
+Free and open source. No DuetSub account, analytics or video downloads.
 
-Source code and support
+Two available official tracks need no translation service. If you configure and authorize one, it can fill a missing English or Traditional Chinese track in that pair. You can also ask it to translate the top line into English, Simplified Chinese, Traditional Chinese, Japanese or Korean. Translation requests go directly to your chosen provider. Lines shared with an agent are subject to that service’s policies.
+
+Track availability depends on the title and your account. DuetSub is independent of the streaming services and does not bypass DRM.
+
+Source, desktop plugins and setup
 https://github.com/semantic-craft/duetsub
 
 ## 简体中文
@@ -45,33 +49,37 @@ DuetSub · 双语同幕
 
 ### 简短说明
 
-上面读英文，下面看中文，跟不上时扫一眼就能核对。双语字幕同步显示，支持 Netflix、Prime Video、Max、Disney+ 和 YouTube。
+上面跟读原文，下面一眼看懂。双语字幕同步播放，还能搭配桌面插件，等 Agent 跑测试时在侧边看剧。
 
 ### 详细说明
 
-为什么把英文放在上面？
+一句没听清，往下看一眼，剧情还跟得上。DuetSub 把两条字幕放进同一个播放器，上面跟读，下面核对，不用来回切换语言。
 
-练英语时，边听边读上面的英文，没跟上的地方再往下扫一眼，用熟悉的语言核对。比如 “I’ll call you tomorrow.”，英文最后才说 tomorrow，中文却常说“明天我给你打电话”。两行都看得见，就能按整句理解，不必逐词对齐，也不用为了看译文遮住正在学的英文。
+等 Agent 跑测试，你接着看剧
 
-DuetSub 是一款免费、开源的 Chrome 扩展，可在 Netflix、Prime Video、Max（play.hbomax.com 和 www.hbomax.com）、Disney+ 和 YouTube 上同步显示两种字幕。YouTube 支持创作者提供的字幕。
+让 Codex 跑测试，或让 Antigravity 继续改代码。装好对应的桌面插件和 macOS 字幕助手，Chrome 画中画就能停靠在工作区旁边，小窗里也能看双语字幕。准备回去看结果了，在侧栏点一下暂停。平时只想在浏览器里看剧，单装 Chrome 扩展就够了。
 
-按节目和母语调整顺序
+为什么默认英文在上，熟悉的语言在下？
 
-- 首次安装时，默认英文在上。下方字幕随界面语言而定。日语界面默认日语，韩语界面默认韩语，其余界面默认繁体中文。已保存的选择会保留。
-- 节目的原声不一定是英语。看韩剧时，可以把韩语放在上面，母语放在下面。菜单只列出当前账号在这部作品中确实可用的官方字幕。你可以在播放器里任选两种、交换上下位置，或重新加载官方字幕。
-- 拖动进度、切换剧集时，字幕跟着播放进度走。关闭 DuetSub 即可恢复播放器原生字幕。
+“I’ll call you tomorrow.” 英文最后才说 tomorrow，中文却常说“明天我给你打电话”。先看上面的英文，听到哪里跟到哪里。没跟上时，扫一眼下面的整句，语序不同也能明白，不用逐词对照。
 
-只装 Chrome 扩展就能看
+先用节目已有的字幕
 
-想点一句台词回看，可以在同一台电脑上连接 Codex 或 Antigravity 插件。两款插件各自独立，也能同时使用。另装 macOS 浮窗，还能在画中画里看双语字幕。
+• 支持 Netflix、Prime Video、Max、Disney+ 和 YouTube。播放器只列出当前账号和节目可用的官方字幕，YouTube 支持创作者提供的字幕。
+• 日语界面默认上英下日，韩语界面默认上英下韩，其他界面默认上英下繁中。看韩剧想学韩语？把韩语换到上面就行。保存过的选择优先。
+• 拖动进度、切换剧集，字幕跟着播放走。关闭 DuetSub，恢复播放器原有字幕。
 
-按需翻译与隐私
+记住一句台词，也能找回那一幕
 
-默认情况下，官方字幕只在本机处理。只有自行配置并授权翻译服务后，才能使用 AI。英文与繁体中文这组字幕缺一条时，AI 可补上缺失的一条。你也可以主动让 AI 根据上方字幕重译下方字幕，目标语言可选英文、简体中文、繁体中文、日语或韩语。重新加载官方字幕即可切回。
+用桌面插件把喜欢的几句存到本机，以后按关键词找回来。Codex 可以只把选中的台词附到草稿，Antigravity 可以另开讨论，保留手头的草稿。重新打开对应剧集和字幕，还能跳回那句话。
 
-翻译请求直接发往你选择的服务。DuetSub 没有自营翻译云，不收集行为分析数据，不下载视频，也不绕过 DRM。项目独立运营，与上述流媒体平台无隶属关系。
+免费开源，无需注册 DuetSub 账号，不采集行为数据，不下载视频。
 
-查看源码与反馈问题
+两条官方字幕齐全时，无需翻译服务。自行配置并授权后，英繁组合可在缺轨时补译。也可以主动把下方字幕重译为英文、简中、繁中、日语或韩语。翻译请求直接发给你选择的服务商，分享给 Agent 的内容按对应服务的政策处理。
+
+DuetSub 与各视频平台无隶属关系，不绕过 DRM。
+
+源码、桌面插件与安装说明
 https://github.com/semantic-craft/duetsub
 
 ## 繁體中文
@@ -82,33 +90,37 @@ DuetSub · 雙語同幕
 
 ### 簡短說明
 
-先讀上方的英文，需要時再瞄一眼下方的中文。雙語字幕同步顯示，支援 Netflix、Prime Video、Max、Disney+ 和 YouTube。
+上方跟讀原文，下方一眼確認意思。同步顯示雙語字幕，搭配桌面外掛，等 Agent 跑測試時也能在旁邊追劇。
 
 ### 詳細說明
 
-為什麼把英文放在上方？
+沒聽清楚一句話？往下瞄一眼，就能跟上劇情。DuetSub 在同一個播放器裡同步顯示兩種字幕，跟讀原文和確認意思都不用切換語言。
 
-練習英文時，先邊聽邊讀上方的英文，有聽不懂的地方，再往下瞄一眼，用熟悉的語言確認意思。像是「I’ll call you tomorrow.」，英文把 tomorrow 放在句尾，中文卻常說「明天我打給你」。兩行字幕都看得見，就能掌握整句的意思，不必逐字比對，也不用為了看譯文而遮住正在學的英文。
+等 Agent 跑測試，你繼續追劇
 
-DuetSub 是免費、開放原始碼的 Chrome 擴充功能，可在 Netflix、Prime Video、Max（play.hbomax.com 和 www.hbomax.com）、Disney+ 和 YouTube 同步顯示兩種字幕。YouTube 支援創作者提供的字幕。
+讓 Codex 跑測試，或讓 Antigravity 繼續修改程式碼。裝好對應的桌面外掛和 macOS 字幕輔助程式，就能將 Chrome 子母畫面停靠在工作區旁，小視窗裡也有雙語字幕。要回頭看結果時，在側欄按一下暫停。平常在瀏覽器看影片，只要裝 Chrome 擴充功能就夠了。
 
-依節目和母語調整順序
+為什麼預設英文在上，熟悉的語言在下？
 
-- 初次安裝時，預設上方為英文。日文介面的下方字幕為日文，韓文介面為韓文，英文、簡體中文和繁體中文介面則為繁體中文。已儲存的選擇會保留。
-- 節目的原音不一定是英文。看韓劇時，可以把韓文放在上方，母語放在下方。選單只列出這部作品中目前帳號確實可用的官方字幕。你可以直接在播放器中任選兩種語言、對調上下位置，或重新載入官方字幕。
-- 拖曳進度列或換集時，字幕會跟著播放進度走。關閉 DuetSub 即可恢復播放器原有的字幕。
+“I’ll call you tomorrow.” 英文最後才說 tomorrow，中文卻常說「明天我打給你」。先跟著上方的英文聽，漏聽時再看下方的整句。即使語序不同，也能掌握意思，不必逐字比對。
 
-只裝 Chrome 擴充功能就能看
+優先使用節目提供的字幕
 
-想點選一句台詞重播，可以在同一台電腦上連接 Codex 或 Antigravity 外掛。兩款外掛可分別使用，也能同時使用。另裝 macOS 浮動視窗，還能在子母畫面裡看雙語字幕。
+• 支援 Netflix、Prime Video、Max、Disney+ 和 YouTube。選單只列出帳號可用的當集官方字幕，YouTube 支援創作者提供的字幕。
+• 日文介面預設上英下日，韓文介面預設上英下韓，其他介面預設上英下繁中。想看韓劇學韓文？把韓文換到上面就好。已儲存的設定優先。
+• 拖曳進度或換集時，字幕會跟著播放。關閉 DuetSub 即可恢復播放器原本的字幕。
 
-選用 AI 翻譯與隱私
+記住一句台詞，也能找回那一幕
 
-預設只在本機處理官方字幕。使用 AI 前，須自行設定並授權翻譯服務。英文與繁體中文這組字幕缺少其中一種時，AI 可以補譯。你也可以主動請 AI 根據上方字幕重譯下方字幕，譯成英文、簡體中文、繁體中文、日文或韓文。重新載入即可切回官方字幕。
+用桌面外掛把喜歡的幾句存到本機，日後用關鍵字搜尋。在 Codex 只將選取的台詞附到草稿，在 Antigravity 另開討論，保留手邊的草稿。重新開啟對應的集數和字幕，就能跳回那句台詞。
 
-翻譯請求會直接送到你選擇的服務。DuetSub 不經營翻譯雲端服務，不蒐集行為分析資料、不下載影片，也不繞過 DRM。本專案獨立運作，與上述串流平台沒有隸屬關係。
+免費開源，免註冊 DuetSub 帳號，不蒐集行為資料，不下載影片。
 
-查看原始碼與回報問題
+兩條官方字幕齊全時，無須使用翻譯服務。自行設定並授權後，英繁組合缺少一條字幕時可自動補譯。也可以主動將下方字幕重譯為英文、簡中、繁中、日文或韓文。翻譯請求直接傳給你選擇的服務商，分享給 Agent 的內容依該服務的政策處理。
+
+DuetSub 與各影音平台無隸屬關係，不繞過 DRM。
+
+原始碼、桌面外掛與安裝說明
 https://github.com/semantic-craft/duetsub
 
 ## 日本語
@@ -119,33 +131,37 @@ DuetSub – 2言語同時字幕
 
 ### 概要
 
-上の英語を先に読んで、迷ったら下の日本語で意味を確認。Netflix、Prime Video、Max、Disney+、YouTube で2言語の字幕を同時に表示できます。
+英語を追いながら、聞き取れないところだけ日本語で確認。2言語の字幕を同時に表示。デスクトッププラグインを使えば、AI エージェントの作業中も動画を楽しめます。
 
 ### 詳細説明
 
-英語の字幕が上にあるのはなぜ？
+聞き取れなかったら、少し下に目を移すだけ。DuetSub は Chrome のプレーヤーに英語と日本語の字幕を同時に表示します。字幕を切り替えずに、セリフを追いかけられます。
 
-英語を勉強しているときは、セリフを聞きながら、まず上の英語を読んでみてください。わからないところだけ、下の日本語に目を移して確認できます。たとえば “I’ll call you tomorrow.” の tomorrow は文末にありますが、日本語では「明日、電話するね」と「明日」が先に来ます。両方の字幕が見えていれば、英語が隠れることもなく、語順が違っても一語ずつ照らし合わせずに文全体の意味をつかめます。
+AI エージェントを待つ間も、ドラマの続きを
 
-DuetSub は、2言語の字幕を映像に合わせて同時に表示する無料のオープンソース Chrome 拡張機能です。Netflix、Prime Video、Max（play.hbomax.com と www.hbomax.com）、Disney+、YouTube（クリエイターが提供する字幕）に対応しています。
+Codex がテストを実行している間や、Antigravity がコードを修正している間に、作業画面の横で動画を楽しめます。対応するデスクトッププラグインと macOS 用ヘルパーを追加すると、Chrome のピクチャー イン ピクチャーをパネルの横に固定し、小さな画面にも2言語の字幕を表示できます。作業に戻るときはサイドバーから一時停止。ブラウザだけで見るなら、Chrome 拡張機能だけで使えます。
 
-作品や母語に合わせて順番を変更
+英語が上、日本語が下なのはなぜ？
 
-- 初期設定では上段が英語です。下段は表示言語に応じて、日本語なら日本語、韓国語なら韓国語、それ以外なら中国語（繁体字）に設定されます。保存済みの設定はそのまま使えます。
-- 原語が英語とは限りません。韓国ドラマなら上段を韓国語、下段を母語にすることもできます。メニューには、お使いのアカウントでその作品を観るときに利用できる公式字幕だけが表示されます。プレーヤー内で2言語を選び、上下を入れ替えたり、公式字幕を再読み込みしたりできます。
-- 再生位置を変えても次のエピソードに移っても、字幕は映像に合わせて表示されます。DuetSub をオフにすると、プレーヤー本来の字幕に戻ります。
+“I’ll call you tomorrow.” の tomorrow は文末ですが、「明日、電話するね」では「明日」が先に来ます。まず上の英語を耳で追い、迷ったときだけ下の日本語で文全体の意味を確認できます。単語を一つずつ対応させる必要はありません。
 
-Chrome 拡張機能だけで視聴できます
+作品に用意された字幕を優先
 
-同じパソコンで Codex や Antigravity のプラグインを接続すると、セリフを選んでその場面をもう一度再生できます。どちらか一方でも、両方同時でも使えます。macOS 用のオーバーレイを追加すれば、ピクチャー イン ピクチャーでも2言語の字幕を表示できます。
+• Netflix、Prime Video、Max、Disney+、YouTube に対応。アカウントで視聴できる作品の公式字幕から2言語を選べます。YouTube は投稿者が用意した字幕に対応しています。
+• 初期設定の上段は英語です。下段は日本語の画面では日本語、韓国語の画面では韓国語、それ以外では中国語（繁体字）です。韓国ドラマで韓国語を学ぶなら、韓国語を上段に。保存した設定が優先されます。
+• 再生位置やエピソードを変えても字幕が追従します。オフにすると元の字幕に戻ります。
 
-AI 翻訳とプライバシー
+気になったセリフから、あの場面へ
 
-公式字幕は標準で端末内だけで処理されます。AI 翻訳には、ご自身で翻訳サービスを設定し、アクセスを許可する必要があります。英語と中国語（繁体字）の組み合わせでは、片方の字幕がない場合に AI で補えます。また、手動で上段の字幕をもとに下段を再翻訳できます。翻訳先は英語、中国語（簡体字・繁体字）、日本語、韓国語です。公式字幕を再読み込みすると元に戻ります。
+デスクトッププラグインでは、選んだセリフを端末に保存して検索できます。Codex では必要な行だけを下書きに添付。Antigravity では元の下書きを残して別のチャットを開始できます。同じエピソードと字幕を開けば、保存した場面を再生できます。
 
-翻訳リクエストは選択したサービスに直接送信されます。DuetSub は独自の翻訳クラウドを運営していません。利用状況の収集、動画のダウンロード、DRM の回避は行いません。各配信サービスから独立したプロジェクトです。
+無料のオープンソース。DuetSub のアカウントは不要です。行動分析や動画のダウンロードは行いません。
 
-ソースコードとお問い合わせ
+公式字幕が2言語そろえば翻訳サービスは不要です。サービスを設定して許可すると、英語と中国語（繁体字）の組み合わせで欠けている字幕を補えます。手動で下段を日本語、韓国語、英語、中国語（簡体字・繁体字）に再翻訳することもできます。翻訳リクエストは選択したサービスに直接送信されます。エージェントと共有する内容には各サービスのポリシーが適用されます。
+
+DuetSub は各配信サービスから独立したプロジェクトです。DRM を回避しません。
+
+ソースコード、プラグイン、導入手順
 https://github.com/semantic-craft/duetsub
 
 ## 한국어
@@ -156,33 +172,37 @@ DuetSub – 이중 자막
 
 ### 요약
 
-위쪽 영어 자막을 먼저 읽고, 헷갈릴 때만 아래쪽 한국어 자막으로 뜻을 확인하세요. Netflix, Prime Video, Max, Disney+, YouTube에서 두 언어의 자막을 함께 볼 수 있습니다.
+영어 자막을 따라가다 놓친 부분만 아래 한국어 자막으로 확인하세요. 두 언어를 한 화면에 띄우고, 데스크톱 플러그인으로 AI 에이전트가 작업하는 동안에도 옆에서 영상을 볼 수 있어요.
 
 ### 상세 설명
 
-왜 영어 자막이 위에 있을까요?
+한마디를 놓쳐도 잠깐 아래를 보면 돼요. DuetSub은 Chrome 플레이어에 영어와 한국어 자막을 함께 보여 줍니다. 자막 언어를 바꾸느라 장면을 놓칠 필요가 없어요.
 
-영어를 공부할 때는 대사를 들으면서 위쪽 영어 자막을 먼저 읽어 보세요. 놓친 부분이 있으면 아래쪽 한국어 자막을 잠깐 보고 뜻을 확인할 수 있습니다. “I’ll call you tomorrow.”에서 tomorrow는 맨 끝에 오지만, 한국어로는 “내일 전화할게”처럼 ‘내일’이 앞에 옵니다. 두 자막이 함께 보이니 영어가 가려지지 않고, 어순이 달라도 단어를 하나씩 대조할 필요 없이 문장 전체의 뜻을 파악할 수 있습니다.
+AI 에이전트가 일하는 동안 보던 드라마를 이어 보세요
 
-DuetSub은 영상에 맞춰 두 언어의 자막을 동시에 보여 주는 무료 오픈 소스 Chrome 확장 프로그램입니다. Netflix, Prime Video, Max(play.hbomax.com 및 www.hbomax.com), Disney+, YouTube(크리에이터가 제공한 자막)를 지원합니다.
+Codex가 테스트를 돌리거나 Antigravity가 코드를 수정하는 동안 작업 화면 옆에서 영상을 볼 수 있어요. 원하는 데스크톱 플러그인과 macOS 도우미를 설치하면 Chrome PIP 창을 패널 옆에 고정하고 작은 화면에서도 두 언어의 자막을 볼 수 있습니다. 작업으로 돌아갈 때는 사이드바에서 잠시 멈추세요. 브라우저에서만 시청한다면 Chrome 확장 프로그램만 설치하면 됩니다.
 
-작품과 모국어에 맞게 순서를 바꾸세요
+왜 위에는 영어, 아래에는 한국어를 놓을까요?
 
-- 처음 설치하면 위쪽 자막 언어는 영어로 설정됩니다. 아래쪽은 화면 표시 언어가 한국어면 한국어, 일본어면 일본어, 영어 또는 중국어(간체·번체)면 중국어 번체로 설정됩니다. 저장해 둔 언어 설정은 그대로 유지됩니다.
-- 모든 작품의 원어가 영어인 것은 아닙니다. 일본 드라마를 볼 때는 위에 일본어, 아래에 모국어를 놓을 수 있습니다. 메뉴에는 해당 작품에서 현재 계정으로 이용할 수 있는 공식 자막만 표시됩니다. 플레이어에서 두 언어를 선택하고 위아래를 바꾸거나 공식 자막을 다시 불러올 수 있습니다.
-- 재생 위치를 옮기거나 다음 회차로 넘어가도 영상에 맞춰 자막이 표시됩니다. DuetSub을 끄면 플레이어의 기본 자막으로 돌아갑니다.
+“I’ll call you tomorrow.”에서 tomorrow는 맨 끝에 나오지만, “내일 전화할게”에서는 ‘내일’이 맨 앞에 옵니다. 위쪽 영어 자막을 따라가다가 헷갈릴 때만 아래쪽 한국어로 문장 전체의 뜻을 확인하세요. 단어를 하나씩 짝지을 필요가 없어요.
 
-Chrome 확장 프로그램만으로 시청할 수 있습니다
+작품에 제공되는 공식 자막을 먼저 사용합니다
 
-같은 컴퓨터에서 Codex 또는 Antigravity 플러그인을 연결하면 대사를 선택해 해당 장면을 다시 볼 수 있습니다. 두 플러그인은 각각 따로 쓰거나 함께 쓸 수 있습니다. macOS용 오버레이를 추가하면 PIP 모드에서도 두 언어의 자막을 볼 수 있습니다.
+• Netflix, Prime Video, Max, Disney+, YouTube를 지원합니다. 현재 계정으로 해당 작품에서 볼 수 있는 공식 자막 중 두 언어를 고르세요. YouTube에서는 크리에이터가 제공하는 자막을 지원합니다.
+• 처음에는 위쪽에 영어가 표시됩니다. 아래쪽은 한국어 화면에서는 한국어, 일본어 화면에서는 일본어, 그 외에는 중국어 번체입니다. 일본 드라마로 일본어를 공부한다면 일본어를 위에 놓아 보세요. 저장한 설정이 우선합니다.
+• 재생 위치를 옮기거나 다음 화로 넘어가면 자막도 따라갑니다. DuetSub을 끄면 플레이어의 원래 자막으로 돌아갑니다.
 
-AI 번역과 개인정보 보호
+기억에 남는 대사로 그 장면을 다시 찾으세요
 
-기본적으로 공식 자막은 기기 안에서만 처리됩니다. AI 번역을 사용하려면 번역 서비스를 직접 설정하고 접근을 허용해야 합니다. 영어와 중국어 번체 조합에서는 한쪽 자막이 없을 때 AI로 보완할 수 있습니다. 직접 재번역을 요청하면 위쪽 자막을 바탕으로 아래쪽 자막을 영어, 중국어 간체, 중국어 번체, 일본어 또는 한국어로 번역합니다. 공식 자막을 다시 불러오면 원래대로 돌아갑니다.
+데스크톱 플러그인에서 고른 대사를 기기에 저장하고 나중에 검색할 수 있습니다. Codex에서는 필요한 대사만 초안에 첨부하고, Antigravity에서는 기존 초안을 유지한 채 새 대화를 열 수 있어요. 같은 회차와 자막을 다시 열면 저장한 대사부터 재생할 수 있습니다.
 
-번역 요청은 선택한 서비스로 직접 전송됩니다. DuetSub은 자체 번역 클라우드를 운영하지 않으며, 사용 통계를 수집하거나 영상을 다운로드하거나 DRM을 우회하지 않습니다. 위 스트리밍 서비스와는 독립된 프로젝트입니다.
+무료 오픈 소스이며 DuetSub 계정이 필요 없습니다. 이용 행태를 분석하거나 영상을 다운로드하지 않습니다.
 
-소스 코드 및 문의
+공식 자막 두 개가 있으면 번역 서비스가 필요 없습니다. 직접 서비스를 설정하고 권한을 허용하면 영어와 중국어 번체 조합에서 빠진 자막을 채울 수 있습니다. 직접 요청하면 아래쪽 자막을 한국어, 일본어, 영어, 중국어 간체 또는 번체로 다시 번역합니다. 번역 요청은 선택한 서비스로 직접 전송됩니다. 에이전트와 공유한 내용에는 해당 서비스의 정책이 적용됩니다.
+
+DuetSub은 각 스트리밍 서비스와 독립된 프로젝트이며 DRM을 우회하지 않습니다.
+
+소스 코드, 플러그인 및 설치 방법
 https://github.com/semantic-craft/duetsub
 
 ## Version 0.4.1 update notes / 版本 0.4.1 更新说明
