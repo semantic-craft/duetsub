@@ -1,6 +1,6 @@
 # DuetSub
 
-English | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md) | [日本語（インストール・更新）](docs/releases/v0.6.1.md#日本語) | [한국어(설치 및 업데이트)](docs/releases/v0.6.1.md#한국어)
 
 ## Let your agent work. Keep watching.
 
