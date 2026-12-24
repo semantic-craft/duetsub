@@ -806,6 +806,7 @@ function languageFromMenuDataUia(dataUia: string): string | undefined {
 
 const NETFLIX_MENU_LANGUAGE_LABELS = new Map<string, string>([
   ['english', 'en'],
+  ['영어', 'en'],
   ['英語', 'en'],
   ['英语', 'en'],
   ['chinese [traditional]', 'zh-Hant'],
@@ -820,6 +821,8 @@ const NETFLIX_MENU_LANGUAGE_LABELS = new Map<string, string>([
   ['日本語', 'ja'],
   ['日語', 'ja'],
   ['日语', 'ja'],
+  ['일본어', 'ja'],
+  ['韓国語', 'ko'],
   ['korean', 'ko'],
   ['한국어', 'ko'],
   ['韓語', 'ko'],

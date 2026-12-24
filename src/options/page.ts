@@ -14,6 +14,7 @@ import {
 } from './settings';
 import {
   loadLanguagePairPreference,
+  localizedPair,
   resetLanguagePairPreference,
   saveLanguagePairPreference,
   type LoadedLanguagePairPreference,
@@ -109,6 +110,7 @@ const COMMON_LANGUAGE_TAGS = [
 ] as const;
 
 let uiLanguage = resolveUiLanguage(undefined, browserLanguages());
+let pairDraft = false;
 let loadedLanguagePair: LoadedLanguagePairPreference | undefined;
 let renderStatusMessage = (language: UiLanguage) =>
   translate(language, 'options.notTested');
@@ -121,6 +123,9 @@ void initialize();
 uiLanguageSelect.addEventListener('change', () => {
   if (!isUiLanguage(uiLanguageSelect.value)) return;
   uiLanguage = uiLanguageSelect.value;
+  if (loadedLanguagePair) {
+    loadedLanguagePair = localizedPair(loadedLanguagePair, uiLanguage);
+  }
   applyUiLanguage();
   void saveUiLanguage(chrome.storage.local, uiLanguage).then(() => {
     showMessage(true, 'options.languageSaved');
@@ -134,15 +139,19 @@ languagePairForm.addEventListener('submit', (event) => {
   void saveCurrentLanguagePair();
 });
 topLanguage.addEventListener('change', () => {
+  pairDraft = true;
   updateCustomLanguageField(topLanguage, topLanguageCustom);
 });
 bottomLanguage.addEventListener('change', () => {
+  pairDraft = true;
   updateCustomLanguageField(bottomLanguage, bottomLanguageCustom);
 });
 resetLanguagePair.addEventListener('click', () => {
   void (async () => {
     await resetLanguagePairPreference(chrome.storage.local);
-    loadedLanguagePair = await loadLanguagePairPreference(chrome.storage.local);
+    loadedLanguagePair = localizedPair(
+      await loadLanguagePairPreference(chrome.storage.local), uiLanguage,
+    );
     renderLanguagePair();
     showMessage(true, 'options.resetSuccess');
   })();
@@ -179,11 +188,10 @@ async function initialize(): Promise<void> {
     loadUiLanguage(chrome.storage.local, browserLanguages()),
   ]);
   uiLanguage = language;
-  loadedLanguagePair = pair;
+  loadedLanguagePair = localizedPair(pair, language);
   uiLanguageSelect.value = language;
   applyUiLanguage();
   renderConfig(config);
-  renderLanguagePair();
 }
 
 async function saveCurrent(): Promise<void> {
@@ -255,19 +263,14 @@ function renderConfig(config: TranslationConfig): void {
   webSearch.checked = qwen && config.webSearchEnabled;
 }
 
-function renderLanguagePair(): void {
+function renderLanguagePair(keepDraft = false): void {
   if (loadedLanguagePair === undefined) return;
   const { preference } = loadedLanguagePair;
-  renderLanguageSelect(
-    topLanguage,
-    topLanguageCustom,
-    preference.top,
-  );
-  renderLanguageSelect(
-    bottomLanguage,
-    bottomLanguageCustom,
-    preference.bottom,
-  );
+  if (!keepDraft) {
+    pairDraft = false;
+    renderLanguageSelect(topLanguage, topLanguageCustom, preference.top);
+    renderLanguageSelect(bottomLanguage, bottomLanguageCustom, preference.bottom);
+  }
   languagePair.value = translate(uiLanguage, 'options.pair', {
     topName: languageDisplayName(uiLanguage, preference.top),
     topCode: preference.top,
@@ -346,7 +349,7 @@ function applyUiLanguage(): void {
   }
   updateLanguageSelectLabels(topLanguage);
   updateLanguageSelectLabels(bottomLanguage);
-  renderLanguagePair();
+  renderLanguagePair(pairDraft);
   renderStatus();
 }
 

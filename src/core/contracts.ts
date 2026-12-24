@@ -8,7 +8,7 @@ export interface Cue {
   position?: 'top' | 'bottom';
 }
 
-export type TranslationTargetLanguage = 'en' | 'zh-Hans' | 'zh-Hant';
+export type TranslationTargetLanguage = 'en' | 'ja' | 'ko' | 'zh-Hans' | 'zh-Hant';
 
 export type OfficialTrackKind = 'subtitles' | 'closed-captions';
 

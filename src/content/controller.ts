@@ -33,6 +33,7 @@ import {
 import { createOverlayModel } from '../core/overlay-model';
 import {
   loadLanguagePairPreference,
+  localizedPair,
   saveLanguagePairPreference,
 } from '../core/official-pair-preference';
 import {
@@ -377,10 +378,10 @@ class PlaybackController {
     ]);
     if (this.#destroyed || revision !== this.#interactionRevision) return;
 
-    this.#languagePairPreference = languagePair.preference;
+    this.#languagePairPreference = localizedPair(languagePair, uiLanguage).preference;
     this.#hasSavedLanguagePairPreference = languagePair.stored;
-    this.#topLanguage = languagePair.preference.top;
-    this.#bottomLanguage = languagePair.preference.bottom;
+    this.#topLanguage = this.#languagePairPreference.top;
+    this.#bottomLanguage = this.#languagePairPreference.bottom;
     this.#uiLanguage = uiLanguage;
     this.#state = reducePlaybackLifecycle(this.#state, {
       type: 'hydrate',
@@ -691,7 +692,9 @@ class PlaybackController {
       }).kind !== 'ready';
     if (
       !youtubeFallback &&
-      (this.#hasSavedLanguagePairPreference || this.#siteId === 'max')
+      (this.#hasSavedLanguagePairPreference ||
+        !isDefaultLanguagePair(this.#languagePairPreference) ||
+        this.#siteId === 'max')
     ) {
       void this.#acquireSelectedOfficialTracks(
         bindPlaybackGeneration(this.#state, tracks),
@@ -1705,9 +1708,9 @@ function catalogStatus(tracks: readonly TrackInfo[]): LocalizedText {
     ? uiMessage('status.noOfficialCaptions')
     : (language) =>
       translate(language, 'status.available', {
-        labels: catalog.map(({ label }) => label).join(
-          language === 'en' ? ', ' : '、',
-        ),
+        labels: catalog.map(({ language: code }) =>
+          languageDisplayName(language, code)
+        ).join(language === 'en' || language === 'ko' ? ', ' : '、'),
       });
 }
 

@@ -24,7 +24,7 @@ function joinExistingLines(
   lines: readonly string[],
   targetLanguage: TranslationTargetLanguage,
 ): string {
-  if (targetLanguage === 'en') {
+  if (targetLanguage === 'en' || targetLanguage === 'ko') {
     return lines.join(' ').replace(/\s+/gu, ' ').trim();
   }
   return lines.reduce((joined, line) => {
@@ -105,7 +105,9 @@ function boundaryStrength(
     if (/[，；：、,;:—–…]/u.test(previousNonSpace)) return 115;
     return 100;
   }
-  if (targetLanguage === 'en') return -1;
+  if (targetLanguage === 'en' || targetLanguage === 'ko') return -1;
+  if (/[\uD800-\uDBFF]/u.test(before)) return -1;
+  if (targetLanguage === 'ja' && /[ぁぃぅぇぉっゃゅょァィゥェォッャュョー]/u.test(after)) return -1;
   if (/[。！？!?]/u.test(before)) return 150;
   if (/[，；：、,;:—–…]/u.test(before)) return 135;
   if (/[（〔【《〈「『‘“([{]/u.test(before)) return -1;
@@ -122,6 +124,7 @@ function boundaryStrength(
   ) {
     return 90;
   }
+  if (targetLanguage === 'ja' && /[はがをにでとへも、]/u.test(before)) return 80;
   if (/[但而然所其別再]/u.test(after)) return 75;
   return 20;
 }
