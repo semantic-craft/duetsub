@@ -58,5 +58,5 @@ See [the 44-scenario evidence ledger](../../../docs/VERIFICATION.md). The functi
 
 - 1.1 and 7.2 remain open for a full clean workspace comparison and production rollback. Runtime bytes, signature, discovery, isolated upgrade and refusal to replace unmanaged files were checked.
 - 1.2 and 7.4 use a separate 2,000-cue Chrome fixture in `scripts/verify-pane-performance.mjs` and the existing local PiP video. Repeated media seek timing and actual two-host dock and focus handoff remain open. macOS denied the installed helper Accessibility access in both clients.
-- 7.3 covers native drafts, independent discussion, saved queries and card navigation in the ledger. Chrome was left running without a playback source. Native per-line mention results and language text entry remain unverified.
+- 7.3 covers native drafts, independent discussion, saved queries and card navigation in the ledger. Chrome was left running without a playback source. Native bilingual search selected the second of three results. Language order and fallback were verified in reopened tabs.
 - 7.5 remains open. No supported playback tabs were available. No advertising, clean-profile or Web Store gate was waived.

@@ -17,7 +17,7 @@ Baseline `7373775`. Local build 0.5.0 on Karios, macOS 27.3, Chrome 159.0.8154.5
 
 - Installed Antigravity Companion, standalone CLI, Codex local marketplace plugin and signed helper in the user account. Compared installed payloads with the files below and ran strict signature verification. Reconnected only DuetSub in Codex. The local app permission allows the DuetSub view to connect to loopback. To reverse, revoke that grant in the host. In the target workspace only, removed `duetsub-companion` from the ignored `.agents/plugins.json` exclusion list. To restore, add that item after `amark`. Clean workspace before/after and production rollback were not exercised.
 - Actual Antigravity full page and conversation side panel rendered. In a started QA conversation, picked 00:03 and 00:06, reviewed the separate question, confirmed a new discussion and checked the original draft. No submission from an unstarted conversation. The empty view requests Google Chrome.
-- Actual Codex global view and conversation panel rendered. In the initial installed pass, the QA composer kept 3 of 4 lines, the sent message and inline card contained 00:03, 00:09 and 00:12, and one explicit replay generated one 3000 ms seek. The initial panel count and link handling needed fixes. After the fixes, removing 00:06 changed both panel and composer to three lines. The agent confirmed the three timestamps. Opening the native card link and reopening its route displayed only those three lines. Codex encoded commas as %2C. Navigation alone generated no command and a replay generated one seek. The settings checkbox persisted off then on across reconnect. The language fields rendered, but typing a language via accessibility did not establish persistence. The composer offered @DuetSub. Per-line suggestions for @wind were not observed.
+- Actual Codex global view and conversation panel rendered. In the initial installed pass, the QA composer kept 3 of 4 lines, the sent message and inline card contained 00:03, 00:09 and 00:12, and one explicit replay generated one 3000 ms seek. The initial panel count and link handling needed fixes. After the fixes, removing 00:06 changed both panel and composer to three lines. The agent confirmed the three timestamps. Opening the native card link and reopening its route displayed only those three lines. Codex encoded commas as %2C. Navigation alone generated no command and a replay generated one seek. The settings checkbox persisted off then on across reconnect. Setting the first language to zh and reopening the tab displayed Chinese first, while Antigravity retained English first. An already mounted view kept its prior order. Requesting fr reported the two available tracks. Restored defaults. In a fresh composer, @DuetSub followed by Tab twice opened native search. Both Wind and 风向变了 returned 00:03, 00:15 and 00:27. Picking the second attached only 00:15. No command or message was sent. Removed the QA draft and synthetic local records.
 - Both real agents used saved-search and saved-get to retrieve a synthetic bilingual lighthouse line with no playback source. Chrome remained running. Both real panels controlled a synthetic 12-line playback peer. The installed Chrome harness used simulated hosts, isolated HOME and a simulated player in each startup order. It verified four saved lines, three cited, one seek, one separate discussion and two offline reads.
 - Local fixtures only. Live streaming, advertising, fresh-profile playback and Web Store acceptance are NOT RUN. No deep watch page reload. The signed helper test used a labelled host window with real Chrome PiP, checked drag, redock, view close, owner exit and live session integrity. Real two-host window handoff, focus and permission recovery remain unverified.
 - Vitest 574 passed, the opt-in Qwen live test skipped. Swift 34 passed. Type checks, build, release and store package verification, agent E2E and installed desktop harness passed. Two short hidden CPU windows reported 0.4% and failed. macOS ps increments by 10 ms, which alone accounts for 0.4% over 2.5 s. Using 20 s at the unchanged 0.1% limit measured 0.10% hidden, 1.00% active, 0% hub, and 61.5 / 61.4 / 61.8 MiB respectively. PiP initial and redock error and oscillation were 0 pt. Both actual hosts reported missing Accessibility permission for the installed helper. A subsequent Antigravity seek succeeded. The synthetic peer does not implement PiP. No supported site was open in the existing five Chrome tabs.
@@ -49,8 +49,8 @@ Host observations above include iterations during development. Automated checks 
 | antigravity-viewing | Rejected submission | UI harness |
 | codex-viewing | Two conversations | 33 transports + two simulated views, native composer |
 | codex-viewing | Global viewing | Native, connected |
-| codex-viewing | Persist choices | Native checkbox + SDK round trip |
-| codex-viewing | Unavailable language | Tests |
+| codex-viewing | Persist choices | Native checkbox + language order after reopen |
+| codex-viewing | Unavailable language | Native unavailable notice for fr |
 | companion-playback | Joining mid-scene | Hub + UI fixture |
 | companion-playback | Browsing the transcript | Chrome fixture |
 | companion-playback | No usable source | Native, empty player |
@@ -73,8 +73,8 @@ Host observations above include iterations during development. Automated checks 
 | desktop-docking | Chrome opens the video window | Real Chrome PiP on local fixture |
 | desktop-docking | User switches away | Guard tests |
 | desktop-docking | Native integration unavailable | Both real hosts denied AX + fallback tests |
-| subtitle-references | Repeated line | Mention handler tests |
-| subtitle-references | Nothing available | Empty state + tests |
+| subtitle-references | Repeated line | Native bilingual picker, three matches, second attached |
+| subtitle-references | Nothing available | Native no results + tests |
 | subtitle-references | Select, revise and remove | Native composer + host fixture |
 | subtitle-references | Ask about dialogue | Native separate thread |
 | subtitle-references | Cancel | UI harness |

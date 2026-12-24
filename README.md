@@ -54,7 +54,7 @@ Chrome owns playback, track selection and translation. The extension works indep
 | Client | Where to open | What to try |
 | --- | --- | --- |
 | Antigravity App | Plugins → DuetSub in the conversation side panel, or DuetSub · 观影 in the sidebar | In an existing project conversation, select lines, preview a question and confirm a separate discussion. Sending leaves the original draft intact and saves no excerpt by itself. |
-| Codex desktop | More tools in a new tab → DuetSub, or Open plugin in the plugin details | Search active dialogue with @, or select lines and attach them to the draft. Confirmation saves the original locally. Remove individual lines before sending and ask for a replay card for the remaining selection. |
+| Codex desktop | More tools in a new tab → DuetSub, or Open plugin in the plugin details | Type `@DuetSub`, press Tab to select the plugin and Tab again to search in either language. Pick a timestamp or select lines in the panel and attach them to the draft. Confirmation saves the original locally. Remove individual lines before sending and ask for a replay card for the remaining selection. |
 
 Run `npm ci` in the checkout. Choose the installers you need. Use Node.js 22 or later, the corresponding client CLI, macOS command line developer tools and Python 3 for atomic upgrades.
 
@@ -66,7 +66,7 @@ npm run overlay:install
 
 Codex uses the dedicated `duetsub-local` marketplace. If the current desktop window has stale server discovery after CLI installation, disconnect and reconnect DuetSub from plugin details. Allow the local device connection. In Antigravity, restart the plugin's duetsub server from the MCP tab after upgrades. A project exclusion overrides global enablement.
 
-Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. If macOS Accessibility is unavailable, position the window manually or grant access to the signed helper and retry. Guarded commands require a compatible extension.
+Close and reopen the DuetSub tab to apply new preferences. Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. If macOS Accessibility is unavailable, position the window manually or grant access to the signed helper and retry. Guarded commands require a compatible extension.
 
 Use the excerpt drawer to search offline, delete or confirm clearing the collection. Both agents can read saved excerpts on request. Each selection is limited to 50 cues, 64 KiB and less than an entire episode. Opening a link reads the selected lines. Replay requires an explicit click and verified matching episode, languages and timing. See [privacy and deletion](PRIVACY.md).
 
