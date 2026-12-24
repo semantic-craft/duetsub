@@ -1,0 +1,10 @@
+{
+  "name": "duetsub-local",
+  "interface": {"displayName": "DuetSub"},
+  "plugins": [{
+    "name": "duetsub",
+    "source": {"source": "local", "path": "./codex-plugin"},
+    "policy": {"installation": "AVAILABLE", "authentication": "ON_INSTALL"},
+    "category": "Productivity"
+  }]
+}

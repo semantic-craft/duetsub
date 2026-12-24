@@ -1,0 +1,19 @@
+.ds-tools,.ds-note,.ds-drawer {padding:4px 16px;flex:none;font-size:12px;line-height:1.5}
+.ds-tools{display:flex;align-items:center;gap:5px;flex-wrap:wrap}
+.ds-tools span{margin-inline-start:auto;opacity:.75}
+.ds-note:empty,[hidden]{display:none!important}
+.ds-note{color:var(--ds-text-secondary)}
+.ds-drawer{max-height:48vh;overflow:auto;padding-bottom:12px;border-bottom:1px solid #8884}
+:is(.ds-tools,.ds-drawer,.ds-card) :is(button,textarea,input,a){font:inherit;color:inherit;background:#8882;border:1px solid #8883;border-radius:8px;padding:5px 9px;cursor:pointer}
+:is(.ds-tools,.ds-drawer,.ds-card) button:enabled:hover{background:#8884}
+.ds-drawer :is(textarea,input){cursor:text}
+.ds-drawer textarea{display:block;width:100%;min-height:76px}
+.ds-drawer button,.ds-card button{margin:3px}
+.ds-drawer .ds-result{display:block;text-align:left;width:98%;white-space:pre-wrap;overflow-wrap:anywhere}
+.ds-drawer pre,.ds-card pre{font:inherit;font-size:14px;white-space:pre-wrap;overflow-wrap:anywhere}
+.lyric-line.ds-selected{opacity:1;background:#40ab9322;box-shadow:-3px 0 #40ab93}
+.ds-reverse .lyric-bottom{order:1}
+.ds-reverse .lyric-top{order:2}
+.ds-reverse .mode-top-only .lyric-bottom,.ds-reverse .mode-bottom-only .lyric-top{display:block}
+.ds-reverse .mode-top-only .lyric-top,.ds-reverse .mode-bottom-only .lyric-bottom{display:none}
+@media(min-width:850px){[data-surface=global] .lyric-line{display:grid;grid-template-columns:90px 1fr 1fr;align-items:start;gap:24px;padding:14px 0}}

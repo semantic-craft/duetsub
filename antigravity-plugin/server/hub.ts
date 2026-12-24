@@ -744,6 +744,9 @@ export class CompanionHub {
     }
     const rawTabId = message.tabId;
     let routedTabId = extension.routedTabs.get(rawTabId);
+    // An in-flight pre-release snapshot on an existing route is never a
+    // fresh pin request. Only reconcile Chrome's intent on first ownership.
+    const firstSnapshot = routedTabId === undefined;
     if (routedTabId === undefined) {
       if (message.type !== 'session-snapshot') {
         this.counters.droppedStaleMessages += 1;
@@ -752,7 +755,7 @@ export class CompanionHub {
       routedTabId = this.allocateTabId(extension, rawTabId);
     }
     const routed = { ...message, tabId: routedTabId };
-    const restorePin = message.type === 'session-snapshot' &&
+    const restorePin = firstSnapshot && message.type === 'session-snapshot' &&
       message.browserSessionId !== undefined && message.browserPinned === true &&
       this.arbitratorState.pinnedTabId === null;
     if (routed.type === 'session-snapshot') {

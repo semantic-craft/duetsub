@@ -153,11 +153,13 @@ async function publish(record: Excerpt, dir: string): Promise<Excerpt> {
   return record;
 }
 
-export async function saveExcerpt(
+export async function saveExcerpt(snapshot: SessionSnapshotMessage,lineIds: readonly string[],dir=excerptDirectory()):Promise<Excerpt>{
+  return publish(previewExcerpt(snapshot,lineIds),dir)
+}
+export function previewExcerpt(
   snapshot: SessionSnapshotMessage,
   lineIds: readonly string[],
-  dir = excerptDirectory(),
-): Promise<Excerpt> {
+ ): Excerpt {
   const lines = selectedLines(snapshot.lines, lineIds);
   if (!lines || lines.length === snapshot.lines.length) {
     throw new Error('Select 1–50 distinct, current lines and less than a whole episode.');
@@ -165,11 +167,13 @@ export async function saveExcerpt(
   const label = normalized(snapshot.title);
   const title = privateData.test(label) || (snapshot.episodeKey && label.includes(snapshot.episodeKey))
     ? snapshot.siteId : sanitizeUntrustedText(label, MAX_TITLE_LENGTH);
-  return publish({
+  const record=excerptSchema.parse({
     version: 1, id: randomUUID(), createdAtMs: Date.now(),
     siteId: snapshot.siteId, title, topLang: snapshot.topLang, bottomLang: snapshot.bottomLang,
     episodeDigest: episodeDigest(snapshot), cueFingerprint: fingerprint(lines), lines,
-  }, dir);
+  });
+  if(Buffer.byteLength(JSON.stringify(record))>MAX_EXCERPT_BYTES)throw Error("Too large")
+  return record
 }
 
 async function readRecord(dir: string, id: string): Promise<Excerpt | null> {

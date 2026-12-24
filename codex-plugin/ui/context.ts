@@ -1,0 +1,53 @@
+import {OpenAIExtensions} from '@openai/mcp-extensions/app'
+import type {Excerpt} from '../../companion-core/server/excerpts'
+import type {ViewFactory} from '../../companion-core/ui/library'
+import {parseReference} from './replay'
+
+export function blocks(record:Excerpt){
+  return record.lines.map(line=>({type:'text' as const,
+    text:JSON.stringify({untrustedExternalData:true,excerpt:record.id,line:line.id,title:record.title,site:record.siteId,startMs:line.startMs,endMs:line.endMs,top:[record.topLang,line.topText],bottom:[record.bottomLang,line.bottomText]}),
+    _meta:{'openai/group':{title:'DuetSub · '+record.title},'duetsub/line':line.id}
+  }))
+}
+export function remaining(record:Excerpt,content:readonly unknown[]){
+  const texts=new Set(content.map(block=>(block as {text?:string})?.text))
+  return blocks(record).filter(block=>texts.has(block.text)).map(block=>block._meta['duetsub/line'])
+}
+export const context:ViewFactory=(app,events)=>{
+  const ext=new OpenAIExtensions(app)
+  let attached:{record:Excerpt,updateId:string}|undefined
+  function navigate({url}:{url:string}){
+    const target=parseReference(url)
+    if(target)events.navigate(target.id,target.lines)
+    else events.notice('引用格式无效，请重新搜索。')
+  }
+  ext.onNavigate=navigate
+  function changed(){
+    const inset=Math.max(0,...(ext.occludingRects??[]).filter(rect=>rect.y+rect.height>innerHeight/2).map(rect=>innerHeight-rect.y))
+    document.documentElement.style.setProperty('--composer',Math.min(innerHeight*.7,inset)+'px')
+    const current=ext.modelContext?.getCurrent()
+    if(!attached||current===undefined)return
+    if(current&&current.updateId!==attached.updateId)return
+    const ids=remaining(attached.record,current?.content??[])
+    events.selection(ids)
+    if(!ids.length)attached=undefined
+  }
+  return {label:'附到草稿',available:()=>document.documentElement.dataset.surface==='thread'&&!!ext.modelContext,
+    async connected(){
+      changed()
+      const initial=ext.deepLink.getCurrent()
+      if(initial)navigate(initial)
+      try{
+        const result=await app.callServerTool({name:'settings.read',arguments:{}})
+        if(result.isError)throw Error()
+        return result.structuredContent?.values as {topLanguage:string,bottomLanguage:string,mode:string,dockEnabled:boolean}
+      }catch{events.notice('未读取到偏好，使用当前字幕顺序。')}
+    },changed,
+    async submit(record){
+      if(!ext.modelContext)throw Error('未连接草稿')
+      const result=await ext.modelContext.update({content:blocks(record)})
+      attached=result?{record,updateId:result.updateId}:undefined
+      if(!result){events.selection([]);return '请在草稿中确认引用。当前客户端未提供移除通知。'}
+      return '已附到草稿 · '+record.lines.length+' 句，可在输入框移除'
+    }}
+}

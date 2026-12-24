@@ -1,8 +1,6 @@
-import {
-  RESOURCE_MIME_TYPE,
-  registerAppResource,
-  registerAppTool,
-} from '@modelcontextprotocol/ext-apps/server';
+import {mountDesktop, type HostIntegration} from '../../companion-core/server/surfaces'
+import {querySaved} from '../../companion-core/server/excerpts'
+import {antigravity} from './host'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -36,7 +34,7 @@ import type {
   PaneBootstrapPayload,
 } from './hub';
 
-export const PANE_RESOURCE_URI = 'ui://duetsub-companion/pane.html';
+export { PANE_RESOURCE_URI } from '../../companion-core/server/surfaces';
 export const MCP_SERVER_VERSION = pluginPackage.version;
 export const MODEL_VISIBLE_MCP_TOOLS = [
   'open_duetsub_pane',
@@ -56,7 +54,8 @@ export interface AgentBackend {
 
 export interface CreateCompanionMcpServerOptions {
   readonly hub: CompanionHub;
-  readonly loadPaneHtml: () => Promise<string>;
+  readonly adapter?: HostIntegration;
+  readonly loadPaneHtml: (file?: string) => Promise<string>;
   readonly getBootstrapPayload?: () =>
     | Promise<PaneBootstrapPayload>
     | PaneBootstrapPayload;
@@ -76,10 +75,11 @@ const duetsubSnapshotInputSchema = z.object({}).strict();
 const duetsubQueryInputSchema = z
   .object({
     mode: z
-      .enum(['window', 'search', 'range'])
+      .enum(['window', 'search', 'range', 'saved-search', 'saved-get'])
       .describe(
         'Query mode: window around playhead/timestamp, substring search, or time range.',
       ),
+    id: z.string().uuid().optional(),
     aroundMs: z
       .number()
       .finite()
@@ -202,47 +202,6 @@ const duetsubActInputSchema = z
   })
   .strict();
 
-function buildResourceUiMeta(port: number) {
-  return {
-    prefersBorder: false,
-    csp: {
-      connectDomains: [
-        `ws://127.0.0.1:${port}`,
-        `http://127.0.0.1:${port}`,
-      ],
-    },
-  };
-}
-
-function formatBootstrapStatusText(payload: PaneBootstrapPayload): string {
-  const tabCount = payload.tabList.tabs.length;
-  if (payload.activeSnapshot !== null) {
-    const sanitizedTitle = sanitizeUntrustedText(
-      payload.activeSnapshot.title,
-      MAX_TITLE_LENGTH,
-    );
-    const titlePart =
-      sanitizedTitle.length > 0
-        ? `untrusted title: ${JSON.stringify(sanitizedTitle)}, `
-        : '';
-    return `DuetSub Companion ready on 127.0.0.1:${payload.port}. Active tab (${payload.activeSnapshot.siteId}, ${titlePart}${payload.activeSnapshot.lines.length} subtitle lines, ${tabCount} tab(s) tracked).`;
-  }
-  return `DuetSub Companion ready on 127.0.0.1:${payload.port}. Waiting for an active DuetSub streaming tab (${tabCount} tab(s) tracked).`;
-}
-
-function toStructuredBootstrap(
-  payload: PaneBootstrapPayload,
-): Record<string, unknown> {
-  return {
-    wsUrl: payload.wsUrl,
-    sessionToken: payload.sessionToken,
-    port: payload.port,
-    tabList: payload.tabList,
-    activeSnapshot: payload.activeSnapshot,
-    activeTick: payload.activeTick,
-  };
-}
-
 function buildAgentToolResult<T>(envelope: AgentToolEnvelope<T>) {
   const structured: Record<string, unknown> = {
     ok: envelope.ok,
@@ -301,97 +260,7 @@ export function createCompanionMcpServer(
     version: MCP_SERVER_VERSION,
   });
 
-  registerAppResource(
-    server,
-    'DuetSub Companion Pane',
-    PANE_RESOURCE_URI,
-    {
-      description: 'Live bilingual subtitle side pane for DuetSub.',
-      mimeType: RESOURCE_MIME_TYPE,
-      _meta: {
-        ui: buildResourceUiMeta(hub.getBootstrapPayload().port),
-      },
-    },
-    async () => {
-      const html = await loadPaneHtml();
-      const { port } = await getBootstrapPayload();
-      return {
-        contents: [
-          {
-            uri: PANE_RESOURCE_URI,
-            mimeType: RESOURCE_MIME_TYPE,
-            text: html,
-            _meta: {
-              ui: buildResourceUiMeta(port),
-            },
-          },
-        ],
-      };
-    },
-  );
-
-  registerAppTool(
-    server,
-    'open_duetsub_pane',
-    {
-      title: 'DuetSub',
-      description:
-        'Open the DuetSub Companion side pane to follow live bilingual subtitles and control playback.',
-      inputSchema: {},
-      _meta: {
-        ui: {
-          resourceUri: PANE_RESOURCE_URI,
-        },
-        'com.google.antigravity/ui': {
-          entrypoints: [{ type: 'aux_pane', title: 'DuetSub' }],
-        },
-      },
-    },
-    async () => {
-      const payload = await getBootstrapPayload();
-      return {
-        content: [
-          {
-            type: 'text',
-            text: formatBootstrapStatusText(payload),
-          },
-        ],
-        structuredContent: {
-          port: payload.port,
-          tabCount: payload.tabList.tabs.length,
-          activeTabId: payload.tabList.activeTabId,
-        },
-      };
-    },
-  );
-
-  registerAppTool(
-    server,
-    'duetsub_bootstrap',
-    {
-      title: 'DuetSub Companion Bootstrap',
-      description:
-        'App-only tool returning fresh WebSocket connection parameters and current subtitle state.',
-      inputSchema: {},
-      _meta: {
-        ui: {
-          visibility: ['app'],
-        },
-      },
-    },
-    async () => {
-      const payload = await getBootstrapPayload();
-      return {
-        content: [
-          {
-            type: 'text',
-            text: formatBootstrapStatusText(payload),
-          },
-        ],
-        structuredContent: toStructuredBootstrap(payload),
-      };
-    },
-  );
+  mountDesktop(server, options.adapter ?? antigravity, agentBackend, loadPaneHtml, getBootstrapPayload, hub.getBootstrapPayload().port);
 
   server.registerTool(
     'duetsub_snapshot',
@@ -428,7 +297,7 @@ export function createCompanionMcpServer(
     {
       title: 'DuetSub Subtitle Query',
       description:
-        'Query sanitized bilingual subtitles for the active tab by playhead window, case-insensitive substring search, or millisecond range (hard cap 50 cues per page).',
+        'Search saved excerpts offline via saved-search (text), saved-get (id), or query live bilingual lines by playhead window, case-insensitive substring search, or millisecond range (hard cap 50 cues per page).',
       inputSchema: duetsubQueryInputSchema,
       annotations: {
         readOnlyHint: true,
@@ -438,6 +307,14 @@ export function createCompanionMcpServer(
       },
     },
     async (args) => {
+      if(args.mode==='saved-search'||args.mode==='saved-get'){
+        if(args.mode==='saved-get'&&!args.id)return buildAgentToolResult({ok:false,code:'INVALID_ARGS',data:null,error:'id required'})
+        const page={offset:args.offset,limit:args.limit}
+        const result=await querySaved(args.mode==='saved-get'
+          ?{mode:'saved-get',id:args.id!,...page}
+          :{mode:'saved-search',text:args.text,...page})
+        return {content:[{type:'text' as const,text:JSON.stringify(result)}],isError:!result.ok}
+      }
       let query: SubtitleQuery;
       if (args.mode === 'window') {
         query = {

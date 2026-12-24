@@ -1,0 +1,2 @@
+.pane-shell{height:calc(100dvh - var(--composer,0px))}
+.ds-card{font:13px/1.5 system-ui;padding:10px;max-height:65vh;overflow:auto;color:var(--color-text-primary,inherit);color-scheme:light dark}

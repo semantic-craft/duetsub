@@ -44,6 +44,8 @@ export interface CompanionClientOptions {
   readonly env?: NodeJS.ProcessEnv;
   readonly timeoutMs?: number;
   readonly role?: AgentHubRole;
+  /** A follower can reacquire the owner for a fresh read after a lost reply. */
+  readonly refreshState?: () => Promise<AgentRuntimeState>;
 }
 
 export type CompanionCommandInput = CompanionCommandAction &
@@ -162,7 +164,7 @@ export async function dispatchCompanionCommand(
     cmdId,
   };
 
-  return runLoopbackSession<CommandAckMessage>(
+  const pending = runLoopbackSession<CommandAckMessage>(
     socketUrl,
     timeoutMs,
     'COMMAND_TIMEOUT',
@@ -177,6 +179,7 @@ export async function dispatchCompanionCommand(
       },
     }),
   );
+  return confirmMutation(options, pending);
 }
 
 export async function dispatchCompanionOverlayControl(
@@ -192,7 +195,7 @@ export async function dispatchCompanionOverlayControl(
   const barrierId = Math.max(1, Date.now());
   const wireMessage = createOverlayControlWireMessage(control);
 
-  await runLoopbackSession<void>(
+  const pending = runLoopbackSession<void>(
     socketUrl,
     timeoutMs,
     'COMMAND_TIMEOUT',
@@ -214,6 +217,29 @@ export async function dispatchCompanionOverlayControl(
       },
     }),
   );
+  return confirmMutation(options, pending);
+}
+
+// A socket close can race with a successful seek. Refresh over a read-only
+// connection without ever handing the original message to recovery logic.
+async function confirmMutation<T extends CommandAckMessage | void>(
+  options: CompanionClientOptions,
+  pending: Promise<T>,
+): Promise<T> {
+  let uncertain = false;
+  try {
+    const ack = await pending;
+    uncertain = ack?.error === 'command-timeout' || ack?.error === 'extension-disconnected';
+    return ack;
+  } catch (error) {
+    uncertain = error instanceof CompanionClientError && error.code === 'COMMAND_TIMEOUT';
+    throw error;
+  } finally {
+    if (uncertain) {
+      const refresh = options.refreshState ?? (() => fetchCompanionRuntimeState(options));
+      await refresh().catch(() => undefined);
+    }
+  }
 }
 
 interface SessionCallbacks {
@@ -230,18 +256,21 @@ interface SessionContext<T> {
 async function runLoopbackSession<T>(
   socketUrl: string,
   timeoutMs: number,
-  postOpenTimeoutCode: AgentErrorCode,
+  postOpenFailureCode: 'HUB_UNREACHABLE' | 'COMMAND_TIMEOUT',
   setup: (context: SessionContext<T>) => SessionCallbacks,
 ): Promise<T> {
   const socket = new WebSocket(socketUrl);
+  // Once onOpen begins the first send may already have been applied.
+  // Reads remain safe to retry regardless of when the connection failed.
   let opened = false;
+  const failureCode = (): AgentErrorCode => opened ? postOpenFailureCode : 'HUB_UNREACHABLE';
   let settled = false;
   let cleanClose = false;
 
   try {
     return await new Promise<T>((resolvePromise, rejectPromise) => {
       const timer = setTimeout(() => {
-        const code = opened ? postOpenTimeoutCode : 'HUB_UNREACHABLE';
+        const code = failureCode();
         const message = opened
           ? `Companion Hub operation timed out after ${timeoutMs}ms.`
           : `Companion Hub connection timed out after ${timeoutMs}ms.`;
@@ -276,12 +305,7 @@ async function runLoopbackSession<T>(
         try {
           callbacks.onOpen();
         } catch {
-          finishError(
-            new CompanionClientError(
-              'HUB_UNREACHABLE',
-              'Failed to send request to Companion Hub.',
-            ),
-          );
+          finishError(new CompanionClientError(failureCode(), 'Companion request could not be confirmed.'));
         }
       });
 
@@ -302,23 +326,14 @@ async function runLoopbackSession<T>(
         );
       });
 
-      socket.once('error', () => {
-        finishError(
-          new CompanionClientError(
-            'HUB_UNREACHABLE',
-            'Unable to reach Companion Hub on loopback.',
-          ),
-        );
-      });
-
-      socket.once('close', () => {
-        finishError(
-          new CompanionClientError(
-            'HUB_UNREACHABLE',
-            'Companion Hub closed connection before completing the request.',
-          ),
-        );
-      });
+      const disconnected = (): void => {
+        const code = failureCode();
+        finishError(new CompanionClientError(code, code === 'COMMAND_TIMEOUT'
+          ? 'Connection lost after dispatch. Check playback before trying again.'
+          : 'Unable to reach Companion Hub on loopback.'));
+      };
+      socket.once('error', disconnected);
+      socket.once('close', disconnected);
     });
   } finally {
     socket.removeAllListeners('message');

@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { WebSocket, type ClientOptions } from 'ws';
+import { WebSocket, WebSocketServer, type ClientOptions } from 'ws';
 
 import {
   COMPANION_PROTOCOL_VERSION,
@@ -9,6 +9,11 @@ import {
   type SessionSnapshotMessage,
   type PlaybackTickMessage,
 } from '../../src/companion/protocol';
+import {
+  dispatchCompanionCommand,
+  dispatchCompanionOverlayControl,
+  fetchCompanionRuntimeState,
+} from '../server/companion-client';
 import { CompanionHub, type CompanionHubOptions } from '../server/hub';
 
 const VERSION = COMPANION_PROTOCOL_VERSION;
@@ -175,6 +180,55 @@ describe('CompanionHub resilience', () => {
     }
   });
 
+  it('refreshes after a lost rewind or overlay reply, without sending the mutation twice', async () => {
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 });
+    await new Promise<void>((resolve) => server.once('listening', resolve));
+    const address = server.address();
+    if (typeof address !== 'object' || !address) throw new Error('Expected loopback address');
+    const { port } = address;
+    const credentials = { port, wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`, sessionToken: 'test' };
+    let position = 25_000;
+    let overlayToggles = 0;
+    const reads: number[] = [];
+    server.on('connection', (ws) => {
+      ws.on('message', (data) => {
+        const request = parseCompanionWireMessage(JSON.parse(data.toString()));
+        if (request?.type === 'companion-command' && request.action === 'seek-relative') {
+          position += request.deltaMs;
+          ws.terminate();
+        } else if (request?.type === 'overlay-control') {
+          overlayToggles++;
+          ws.terminate();
+        } else if (request?.type === 'ping' && ws.readyState === WebSocket.OPEN) {
+          reads.push(position);
+          ws.send(JSON.stringify({ version: VERSION, type: 'tab-list', tabs: [],
+            activeTabId: null, pinnedTabId: null }));
+          ws.send(JSON.stringify({ ...request, type: 'pong' }));
+        }
+      });
+    });
+    const options = { credentials, timeoutMs: 500 };
+    try {
+      await expect(dispatchCompanionCommand(options, {
+        action: 'seek-relative', deltaMs: -5_000, targetTabId: 101,
+        expectedEpisodeKey: 'Browser', expectedContentGeneration: 1, expectedSelectionGeneration: 0,
+      })).rejects.toMatchObject({ code: 'COMMAND_TIMEOUT' });
+      expect(position).toBe(20_000);
+      expect(reads).toEqual([20_000]);
+      await expect(dispatchCompanionOverlayControl(options, { toggleVisible: true }))
+        .rejects.toMatchObject({ code: 'COMMAND_TIMEOUT' });
+      expect(overlayToggles).toBe(1);
+      expect(reads).toEqual([20_000, 20_000]);
+    } finally {
+      for (const ws of server.clients) ws.terminate();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+    const refreshState = vi.fn(() => fetchCompanionRuntimeState(options));
+    await expect(dispatchCompanionCommand({ ...options, refreshState }, { action: 'toggle-play' }))
+      .rejects.toMatchObject({ code: 'HUB_UNREACHABLE' });
+    expect(refreshState).not.toHaveBeenCalled();
+  });
+
   it('isolates equal raw tab IDs, routes explicit and active commands, and expires only the disconnected owner', async () => {
     const hub = await start({ extensionDisconnectGraceMs: 50 });
     const chrome = await extension(hub);
@@ -266,6 +320,38 @@ describe('CompanionHub resilience', () => {
     expect(await side.next('command-ack')).toMatchObject({ ok: false, error: 'stale-episode' });
     await ext.barrier();
     expect(ext.messages.filter((msg) => msg.type === 'companion-command')).toEqual([]);
+  });
+
+  it('ignores an in-flight pinned snapshot after an explicit release', async () => {
+    const hub = await start();
+    const ext = await extension(hub);
+    const saved = { ...snapshot('Show'), browserSessionId: 'session A', browserPinned: true };
+    ext.send(saved);
+    await ext.barrier();
+    expect(hub.getAgentHubState().tabList.pinnedTabId).toBe(101);
+    await hub.dispatchLocalCommand({ action: 'pin-tab', tabId: null });
+    expect(await ext.next('companion-command')).toMatchObject({ action: 'pin-tab', tabId: null });
+    ext.send(saved);
+    await ext.barrier();
+    expect(hub.getAgentHubState().tabList.pinnedTabId).toBeNull();
+  });
+
+  it('never reassigns a pinned route to an unrelated Chrome session', async () => {
+    const hub = await start({ extensionDisconnectGraceMs: 200 });
+    const old = await extension(hub);
+    old.send({ ...snapshot('Old'), browserSessionId: 'session A', browserPinned: true });
+    await old.barrier();
+    old.ws.close();
+    await old.closed;
+    const replacement = await extension(hub);
+    replacement.send({ ...snapshot('New'), browserSessionId: 'session B', browserPinned: false });
+    await replacement.barrier();
+    const nextRoute = hub.getAgentHubState().tabList.tabs.find((tab) => tab.title === 'New')?.tabId;
+    expect(nextRoute).toBeDefined();
+    expect(nextRoute).not.toBe(101);
+    await vi.waitFor(() => expect(hub.getAgentHubState().tabList).toMatchObject({
+      activeTabId: nextRoute, pinnedTabId: null,
+    }));
   });
 
   it('only expires tabs the replacement did not replay during grace', async () => {

@@ -829,34 +829,8 @@ export function evaluateActionPolicy(
       );
 
     case 'overlay-dock':
-      if (typeof action.dockEnabled !== 'boolean') {
-        return deny('INVALID_ARGS', 'dockEnabled must be a boolean.');
-      }
-      return validateOptionalEpisodeExpectation(
-        action,
-        state,
-        action.targetTabId ?? state.tabList.activeTabId,
-      );
-
-    case 'overlay-redock': {
-      const expectationDecision = validateOptionalEpisodeExpectation(
-        action,
-        state,
-        action.targetTabId ?? state.tabList.activeTabId,
-      );
-      if (!expectationDecision.allowed) return expectationDecision;
-      const activePip =
-        state.tabList.activeTabId !== null &&
-        state.activeTick?.tabId === state.tabList.activeTabId &&
-        state.activeTick.pip?.active === true;
-      if (!activePip) {
-        return deny(
-          'ACTION_NOT_ALLOWED',
-          'overlay-redock requires Picture-in-Picture to be active.',
-        );
-      }
-      return { allowed: true };
-    }
+    case 'overlay-redock':
+      return deny('ACTION_NOT_ALLOWED', 'Use the dock button in the target desktop view.');
 
     case 'overlay-mode':
       if (!isSubtitleDisplayMode(action.displayMode)) {

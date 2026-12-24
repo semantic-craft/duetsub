@@ -1,3 +1,5 @@
+import {mountLibrary,type ViewFactory} from '../../companion-core/ui/library'
+import {version} from '../package.json'
 import {
   App,
   applyDocumentTheme,
@@ -193,7 +195,7 @@ export class DuetSubPaneController {
     if (typeof window !== 'undefined') {
       window.__DUETSUB_PANE_AGENT__ = this.agentHandle;
     }
-    this.app = new App({ name: 'DuetSub Companion', version: '0.4.0' }, {});
+    this.app = new App({ name: 'DuetSub Companion', version }, {});
     this.wsClient = new CompanionPaneWsClient({
       ...(options.createWebSocket === undefined
         ? {}
@@ -226,7 +228,8 @@ export class DuetSubPaneController {
     this.renderEmptyState();
   }
 
-  async start(): Promise<void> {
+  private library?:ReturnType<typeof mountLibrary>
+  async start(factory?:ViewFactory): Promise<void> {
     const standalone = parsePaneBootstrapPayload(
       globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__,
     );
@@ -237,6 +240,12 @@ export class DuetSubPaneController {
       return;
     }
 
+    if(factory)this.library=mountLibrary(this.app,factory,this.root,async()=>{
+      const payload=await this.requestServerBootstrap()
+      if(!payload)return false
+      this.applyBootstrap(payload,true)
+      return true
+    })
     this.app.ontoolinput = () => {
       if (!this.receivedBootstrap) {
         this.handleConnectionStatus('connecting');
@@ -244,7 +253,7 @@ export class DuetSubPaneController {
     };
 
     this.app.ontoolresult = (result) => {
-      const payload = parsePaneBootstrapPayload(result.structuredContent);
+      const payload = parsePaneBootstrapPayload(result._meta?.duetsub);
       if (payload !== undefined) {
         this.applyBootstrap(payload, true);
       }
@@ -252,10 +261,16 @@ export class DuetSubPaneController {
 
     this.app.onhostcontextchanged = (ctx) => {
       applyHostTheme(ctx);
+      this.library?.host.changed?.()
     };
 
     try {
       await this.app.connect();
+      const preferences=await this.library?.connected()
+      if(preferences){
+        this.setDisplayMode(preferences.mode)
+        this.dockEnabled=preferences.dockEnabled
+      }
       applyHostTheme(this.app.getHostContext());
     } catch {
       applyFallbackDocumentTheme();
@@ -268,7 +283,7 @@ export class DuetSubPaneController {
       const payload = await this.requestServerBootstrap();
       if (payload !== undefined) {
         this.applyBootstrap(payload, true);
-      }
+      }else this.library?.disconnected()
     }
   }
 
@@ -314,10 +329,10 @@ export class DuetSubPaneController {
     try {
       const result = await this.app.callServerTool({
         name: 'duetsub_bootstrap',
-        arguments: {},
+        arguments: {view:document.documentElement.dataset.view},
       });
       if (result.isError) return undefined;
-      return parsePaneBootstrapPayload(result.structuredContent);
+      return parsePaneBootstrapPayload(result._meta?.duetsub);
     } catch {
       return undefined;
     }
@@ -587,6 +602,7 @@ export class DuetSubPaneController {
 
     if (!sameSnapshot) {
       this.rebuildLyricsDom(message.lines);
+      this.library?.update(message)
       this.lastCursor = EMPTY_CURSOR;
       this.lastCenteredIndex = -1;
     }
@@ -664,6 +680,7 @@ export class DuetSubPaneController {
 
   private clearDisplayedSession(): void {
     this.snapshot = null;
+    this.library?.update(null)
     this.clock = undefined;
     this.pipState = undefined;
     this.lyricRows = [];
@@ -826,7 +843,7 @@ export class DuetSubPaneController {
   }
 
   private shouldRunAnimationLoop(): boolean {
-    return this.matchingClock?.paused === false && this.lyricRows.length > 0;
+    return document.visibilityState!=='hidden' && this.matchingClock?.paused === false && this.lyricRows.length > 0;
   }
 
   private syncAnimationLoop(): void {
@@ -902,8 +919,11 @@ export class DuetSubPaneController {
   }
 
   private applyLineClasses(cursor: LyricsCursor): void {
-    const count = this.lyricRows.length;
-    for (let i = 0; i < count; i += 1) {
+    // Only rows crossed by the cursor can change their past/future class.
+    const points=[this.lastCursor,cursor].flatMap(c=>[c.activeIndex,c.nextIndex,c.anchorIndex].filter(n=>n>=0))
+    const first=this.lastCursor===EMPTY_CURSOR||cursor===EMPTY_CURSOR||!points.length?0:Math.max(0,Math.min(...points)-1)
+    const count=first===0?this.lyricRows.length:Math.min(this.lyricRows.length,Math.max(...points)+2)
+    for (let i = first; i < count; i += 1) {
       const { button: btn } = this.lyricRows[i];
       const isActive = i === cursor.activeIndex;
       const isNext = !isActive && i === cursor.nextIndex;
@@ -1043,6 +1063,7 @@ export class DuetSubPaneController {
   }
 
   private readonly handleVisibilityChange = (): void => {
+    this.syncAnimationLoop()
     this.measurePaneGeometry();
     this.renderWatchMode();
     this.reportPaneLayoutIfChanged();
@@ -1915,11 +1936,12 @@ function isButtonTarget(target: EventTarget | null): boolean {
   return target instanceof Element && target.closest('button') !== null;
 }
 
+export function startPane(factory:ViewFactory){
 function bootstrapPane(): void {
   const root = document.getElementById('app');
   if (root === null) return;
   const controller = new DuetSubPaneController(root);
-  void controller.start();
+  void controller.start(factory);
 }
 
 if (typeof document !== 'undefined') {
@@ -1930,4 +1952,6 @@ if (typeof document !== 'undefined') {
   } else {
     bootstrapPane();
   }
+}
+
 }
