@@ -483,7 +483,7 @@ const JA_MESSAGES: Record<UiMessageKey, string> = {
   'options.model': 'モデル',
   'options.modelOptional': 'モデル（選択または直接入力）',
   'options.fallbackTarget':
-    '自動翻訳の対象言語は中国語（繁体字）と英語です。手動で選択した公式字幕の言語とは別の設定です。',
+    '英語と中国語（繁体字）の組み合わせでは、不足した字幕を自動で補えます。日本語や韓国語などへの翻訳は、プレーヤーで「AI で下段の字幕を再翻訳」を選んだときだけ実行されます。',
   'options.save': '保存',
   'options.test': '接続テスト',
   'options.notTested': '未テスト',
@@ -621,7 +621,7 @@ const KO_MESSAGES: Record<UiMessageKey, string> = {
   'options.model': '모델',
   'options.modelOptional': '모델 (선택 또는 직접 입력)',
   'options.fallbackTarget':
-    '자동 번역 대상 언어는 중국어(번체)와 영어입니다. 직접 선택한 공식 자막 언어와는 별도로 적용됩니다.',
+    '영어와 중국어 번체 조합에서는 없는 자막을 자동으로 채울 수 있습니다. 한국어나 일본어로 번역하려면 플레이어에서 ‘AI로 아래쪽 자막 다시 번역’을 선택하세요.',
   'options.save': '저장',
   'options.test': '연결 테스트',
   'options.notTested': '테스트 전',

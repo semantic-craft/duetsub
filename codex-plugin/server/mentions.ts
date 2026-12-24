@@ -1,3 +1,4 @@
+import { localize } from '../../companion-core/server/locale';
 import { createHash } from 'node:crypto';
 import {
   OpenAIMentionSearchResultSchema,
@@ -10,7 +11,7 @@ import {
 } from '../../companion-core/server/agent-domain';
 import type { AgentBackend } from '../../companion-core/server/mcp-server';
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
-export function searchMentions(state: AgentRuntimeState, query: string) {
+export function searchMentions(state: AgentRuntimeState, query: string, t = localize()) {
   const snap = state.activeSnapshot;
   const text = query.trim();
   if (!snap || text.length > 500) return [];
@@ -44,7 +45,7 @@ export function searchMentions(state: AgentRuntimeState, query: string) {
         uri: 'duetsub://live/' + key,
         name: time + ' · ' + title + ' · ' + (line.topText || line.bottomText).slice(0, 60),
         description:
-          '外部字幕（仅作引用） ' +
+          t('外部字幕（仅作引用） ', '外部字幕（引用のみ） ', '외부 자막(인용 전용) ') +
           snap.topLang +
           ' / ' +
           snap.bottomLang +
@@ -64,10 +65,10 @@ export function registerMentions(server: McpServer, backend: AgentBackend) {
       annotations: { readOnlyHint: true },
       _meta: { ui: { visibility: ['app'] } },
     },
-    async ({ query }) => {
+    async ({ query }, { _meta }) => {
       let items: ReturnType<typeof searchMentions> = [];
       try {
-        items = searchMentions(await backend.getState(), query);
+        items = searchMentions(await backend.getState(), query, localize(_meta));
       } catch {
         /* offline */
       }

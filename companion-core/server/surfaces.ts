@@ -1,3 +1,5 @@
+import { errors } from '../library-errors';
+import { label, localize } from './locale';
 import { randomUUID } from 'node:crypto';
 import {
   registerAppResource,
@@ -66,8 +68,12 @@ export function supportsView(server: McpServer) {
   const key = 'io.modelcontextprotocol/ui';
   return Boolean(caps?.extensions?.[key] || caps?.experimental?.[key]);
 }
-function fail(text: string) {
-  return { isError: true, content: [{ type: 'text' as const, text }] };
+function failureFor(t: ReturnType<typeof localize>) {
+  return (message: keyof typeof errors) => ({
+    isError: true,
+    content: [{ type: 'text' as const, text: t(message, errors[message][0], errors[message][1]) }],
+    _meta: { duetsubError: message },
+  });
 }
 function privateResult(value: unknown) {
   return { content: [{ type: 'text' as const, text: 'DuetSub' }], _meta: { duetsub: value } };
@@ -119,7 +125,7 @@ export function mountDesktop(
   }
   for (const kind of ['thread', 'global'] as const) {
     const name = kind === 'thread' ? 'open_duetsub_pane' : 'duetsub_workspace';
-    const title = kind === 'thread' ? 'DuetSub' : 'DuetSub · 观影';
+    const title = kind === 'thread' ? 'DuetSub' : label('DuetSub · 观影', 'DuetSub · 視聴', 'DuetSub · 시청');
     const resourceUri = resource('pane.html', title, kind);
     registerAppTool(
       server,
@@ -134,11 +140,12 @@ export function mountDesktop(
           ...adapter.entry(kind),
         },
       },
-      async () => {
+      async (_, { _meta }) => {
+        const t = localize(_meta);
         try {
           const { tabList } = await bootstrap();
           return {
-            content: [{ type: 'text', text: 'DuetSub · ' + tabList.tabs.length + ' 个播放标签页' }],
+            content: [{ type: 'text', text: 'DuetSub · ' + tabList.tabs.length + t(' 个播放标签页', ' 件の再生タブ', '개 재생 탭') }],
             structuredContent: {
               port,
               tabCount: tabList.tabs.length,
@@ -146,7 +153,7 @@ export function mountDesktop(
             },
           };
         } catch {
-          return { content: [{ type: 'text', text: '实时连接不可用，仍可查阅本机摘录。' }] };
+          return { content: [{ type: 'text', text: t('实时连接不可用，仍可查阅本机摘录。', '接続できません。この端末の抜粋は引き続き読めます。', '실시간 연결을 사용할 수 없습니다. 이 기기에 저장한 발췌문은 볼 수 있습니다.') }] };
         }
       },
     );
@@ -159,7 +166,9 @@ export function mountDesktop(
       inputSchema: { view: z.string().optional() },
       _meta: { ui: { visibility: [...visibility] } },
     },
-    async ({ view }) => {
+    async ({ view }, { _meta }) => {
+      const t = localize(_meta);
+      const fail = failureFor(t);
       if (!supportsView(server) || !view || !keys.has(view) || keys.get(view) === 'card')
         return fail('Desktop view required');
       try {
@@ -175,11 +184,13 @@ export function mountDesktop(
     server,
     'duetsub_library',
     {
-      title: 'DuetSub 本机摘录',
+      title: label('DuetSub 本机摘录', 'DuetSub この端末の抜粋', 'DuetSub 이 기기의 발췌문'),
       inputSchema: { view: z.string(), request: action },
       _meta: { ui: { visibility: [...visibility] } },
     },
-    async ({ view, request: r }) => {
+    async ({ view, request: r }, { _meta }) => {
+      const t = localize(_meta);
+      const fail = failureFor(t);
       if (
         !supportsView(server) ||
         !keys.has(view) ||
@@ -246,24 +257,26 @@ export function mountDesktop(
     },
   );
   if (adapter.host === 'codex') {
-    const uri = resource('card.html', 'DuetSub · 回看', 'card');
+    const uri = resource('card.html', label('DuetSub · 回看', 'DuetSub · 再生', 'DuetSub · 다시 보기'), 'card');
     registerAppTool(
       server,
       'duetsub_card',
       {
-        title: '回看台词',
+        title: label('回看台词', 'セリフを再生', '대사 다시 보기'),
         description:
           'Show an inline replay card for a saved ID. Use the ordered opaque line values present in this message only.',
         inputSchema: { id: recordId, lines: ids },
         annotations: { readOnlyHint: true },
         _meta: { ui: { resourceUri: uri } },
       },
-      async ({ id, lines }) => {
+      async ({ id, lines }, { _meta }) => {
+        const t = localize(_meta);
+        const fail = failureFor(t);
         try {
           const item = await readCitation(id, lines);
           if (!item) return fail('找不到引用的本机摘录');
           return {
-            content: [{ type: 'text', text: 'DuetSub · ' + item.lines.length + ' 句' }],
+            content: [{ type: 'text', text: 'DuetSub · ' + item.lines.length + t(' 句', ' 行', '줄') }],
             _meta: { duetsub: item },
           };
         } catch {

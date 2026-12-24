@@ -9,6 +9,6 @@
     "category":"Productivity",
     "brandColor":"#198774",
     "logo":"./assets/logo.svg",
-    "defaultPrompt":["打开 DuetSub 观影面板","搜索我保存的双语台词"]
+    "defaultPrompt":["打开 DuetSub 观影面板","保存したセリフを検索して","저장한 대사를 찾아 줘"]
   }}}
 }
