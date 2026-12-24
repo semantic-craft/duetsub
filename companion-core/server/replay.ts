@@ -1,17 +1,19 @@
 import type { SessionSnapshotMessage } from '../../src/companion/protocol';
-import { episodeDigest, fingerprint, readExcerpt, selectedLines } from './excerpts';
+import { episodeDigest, fingerprint, readCitation, readExcerpt, selectedLines } from './excerpts';
 
 // Read at gesture time. The caller must pass only the active snapshot and dispatch
 // once through the hub, which rechecks these live guards at the browser boundary.
 export async function resolveReplay(
   id: string,
   active: SessionSnapshotMessage | null,
-  lineIds?: readonly string[],
+  refs?: readonly string[],
   dir?: string,
 ) {
+  const cited = refs ? await readCitation(id, refs, dir) : undefined;
+  if (cited === null) return 'invalid-citation' as const;
   if (!active?.selectionGuard || !active.episodeVerified ||
       !active.topLang || !active.bottomLang) return null;
-  const record = await readExcerpt(id, lineIds, dir);
+  const record = cited ?? await readExcerpt(id, undefined, dir);
   if (!record || record.siteId !== active.siteId || !record.episodeDigest ||
       record.episodeDigest !== episodeDigest(active) ||
       record.topLang !== active.topLang || record.bottomLang !== active.bottomLang) return null;

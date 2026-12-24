@@ -1,25 +1,25 @@
 import { describe, expect, it } from 'vitest';
 import { evaluateActionPolicy, type AgentRuntimeState } from '../server/agent-domain';
-import { deleteExcerpt, saveExcerpt } from '../server/excerpts';
+import { cite, deleteExcerpt, saveExcerpt } from '../server/excerpts';
 import { resolveReplay } from '../server/replay';
 import { episode, temporaryLibrary } from './excerpt-fixture';
 
 describe('saved replay', () => {
   it('resolves the selected repeated phrase with current guards after a restart', async () => {
     const dir = await temporaryLibrary();
-    const { id } = await saveExcerpt(episode, ['cue-0', 'cue-2'], dir);
+    const { id, refs } = cite(await saveExcerpt(episode, ['cue-0', 'cue-2'], dir));
     const current = {
       ...episode, tabId: 107,
       generation: { contentGeneration: 17, selectionGeneration: 29, clockGeneration: 3 },
       lines: episode.lines.map((cue) => ({ ...cue, topText: cue.topText.replace(/\r/g, '').normalize() })),
     };
-    expect(await resolveReplay(id, current, ['cue-2'], dir)).toEqual({
+    expect(await resolveReplay(id, current, [refs[1]], dir)).toEqual({
       action: 'seek-to', timeMs: 2000, targetTabId: 107, expectedEpisodeKey: episode.episodeKey,
       expectedContentGeneration: 17, expectedSelectionGeneration: 29,
     });
     expect(await resolveReplay(id, current, undefined, dir)).toMatchObject({ timeMs: 0 });
-    expect(await resolveReplay(id, current, ['cue-0', 'cue-1'], dir)).toBeNull();
-    expect(await resolveReplay(id, current, [], dir)).toBeNull();
+    expect(await resolveReplay(id, current, [refs[0], 'cue-1'], dir)).toBe('invalid-citation');
+    expect(await resolveReplay(id, current, [], dir)).toBe('invalid-citation');
     await deleteExcerpt(id, dir);
     expect(await resolveReplay(id, current, undefined, dir)).toBeNull();
   });
@@ -48,7 +48,7 @@ describe('saved replay', () => {
     const dir = await temporaryLibrary();
     const { id } = await saveExcerpt(episode, ['cue-2'], dir);
     const command = await resolveReplay(id, episode, undefined, dir);
-    if (!command) throw new Error('Missing replay command');
+    if (!command || command === 'invalid-citation') throw new Error('Missing replay command');
     for (const active of [
       episode, { ...episode, tabId: 99 }, { ...episode, episodeKey: 'another' },
       { ...episode, generation: { ...episode.generation, contentGeneration: 4 } },

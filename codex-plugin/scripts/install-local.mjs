@@ -63,7 +63,7 @@ try {
     'skills/duetsub/SKILL.md',
     'assets/logo.svg',
   ]) {
-    const source = resolve(root, path.startsWith('assets/') ? '../antigravity-plugin' : '.', path);
+    const source = resolve(root, path.startsWith('assets/') ? '../companion-core' : '.', path);
     const out = resolve(dest, path);
     mkdirSync(dirname(out), { recursive: true });
     copyFileSync(source, out);

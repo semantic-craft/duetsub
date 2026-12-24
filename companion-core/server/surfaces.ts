@@ -35,15 +35,18 @@ export interface AgentBackend {
 import type { PaneBootstrapPayload } from './hub';
 
 export type DesktopHost = 'codex' | 'antigravity';
+type SurfaceKind = 'thread' | 'global' | 'card';
+export type RegisterResource = (file: string, label: string, kind: SurfaceKind) => string;
 export interface HostIntegration {
   host: DesktopHost;
   entry: (surface: 'thread' | 'global') => Record<string, unknown>;
   resource?: (card: boolean) => Record<string, unknown>;
-  register?: (server: McpServer, backend: AgentBackend) => void;
+  register?: (server: McpServer, backend: AgentBackend, resource: RegisterResource) => void;
 }
 export const PANE_RESOURCE_URI = 'ui://duetsub-companion/pane.html';
 const ids = z.array(z.string().min(1).max(1024)).min(1).max(50);
 const recordId = z.string().uuid();
+export const citationInput = { id: recordId, lines: ids };
 const action = z.discriminatedUnion('op', [
   z.object({
     op: z.literal('list'),
@@ -68,7 +71,7 @@ export function supportsView(server: McpServer) {
   const key = 'io.modelcontextprotocol/ui';
   return Boolean(caps?.extensions?.[key] || caps?.experimental?.[key]);
 }
-function failureFor(t: ReturnType<typeof localize>) {
+export function failureFor(t: ReturnType<typeof localize>) {
   return (message: keyof typeof errors) => ({
     isError: true,
     content: [{ type: 'text' as const, text: t(message, errors[message][0], errors[message][1]) }],
@@ -88,14 +91,14 @@ export function mountDesktop(
   port: number,
 ) {
   // One private channel per surface and plugin process. A replay card cannot edit the library.
-  const keys = new Map<string, string>();
+  const keys = new Map<string, SurfaceKind>();
   const domain = 'ws://127.0.0.1:' + port;
   const visibility = ['app'] as const;
   const ui = {
     prefersBorder: false,
     csp: { connectDomains: [domain, 'http://127.0.0.1:' + port] },
   };
-  function resource(file: string, label: string, kind: 'thread' | 'global' | 'card') {
+  const resource: RegisterResource = (file, label, kind) => {
     const uri = kind === 'thread' ? PANE_RESOURCE_URI : 'ui://duetsub-companion/' + kind + '.html';
     const meta = {
       ui: kind === 'card' ? { prefersBorder: true } : ui,
@@ -122,7 +125,7 @@ export function mountDesktop(
       },
     );
     return uri;
-  }
+  };
   for (const kind of ['thread', 'global'] as const) {
     const name = kind === 'thread' ? 'open_duetsub_pane' : 'duetsub_workspace';
     const title = kind === 'thread' ? 'DuetSub' : label('DuetSub · 观影', 'DuetSub · 視聴', 'DuetSub · 시청');
@@ -236,13 +239,8 @@ export function mountDesktop(
           case 'replay': {
             const snap = (await backend.getState()).activeSnapshot;
             if (keys.get(view) === 'card' && !r.lines) return fail('引用不完整');
-            const cited = r.lines ? await readCitation(r.id, r.lines) : undefined;
-            if (cited === null) return fail('引用已失效');
-            const command = await resolveReplay(
-              r.id,
-              snap,
-              cited?.lines.map((line) => line.id),
-            );
+            const command = await resolveReplay(r.id, snap, r.lines);
+            if (command === 'invalid-citation') return fail('引用已失效');
             if (!command) return fail('请先打开原剧集并切回相同字幕。无法确认时不会跳播。');
             const { action, timeMs, ...guard } = command;
             const ack = await backend.dispatchCommand({ action, timeMs }, guard);
@@ -256,34 +254,5 @@ export function mountDesktop(
       }
     },
   );
-  if (adapter.host === 'codex') {
-    const uri = resource('card.html', label('DuetSub · 回看', 'DuetSub · 再生', 'DuetSub · 다시 보기'), 'card');
-    registerAppTool(
-      server,
-      'duetsub_card',
-      {
-        title: label('回看台词', 'セリフを再生', '대사 다시 보기'),
-        description:
-          'Show an inline replay card for a saved ID. Use the ordered opaque line values present in this message only.',
-        inputSchema: { id: recordId, lines: ids },
-        annotations: { readOnlyHint: true },
-        _meta: { ui: { resourceUri: uri } },
-      },
-      async ({ id, lines }, { _meta }) => {
-        const t = localize(_meta);
-        const fail = failureFor(t);
-        try {
-          const item = await readCitation(id, lines);
-          if (!item) return fail('找不到引用的本机摘录');
-          return {
-            content: [{ type: 'text', text: 'DuetSub · ' + item.lines.length + t(' 句', ' 行', '줄') }],
-            _meta: { duetsub: item },
-          };
-        } catch {
-          return fail('摘录不可用');
-        }
-      },
-    );
-  }
-  adapter.register?.(server, backend);
+  adapter.register?.(server, backend, resource);
 }

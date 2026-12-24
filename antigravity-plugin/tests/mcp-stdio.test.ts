@@ -191,7 +191,11 @@ it('exposes deep domain MCP tools across primary, follower, and primary-exit fai
       version: MCP_SERVER_VERSION,
     });
 
+    expect((await readFile(bundle, 'utf8')).includes('duetsub_card')).toBe(false);
     const listed = await primary.listTools();
+    expect(listed.tools.map((tool) => tool.name)).not.toContain('duetsub_card');
+    const { resources } = await primary.listResources();
+    expect(resources.map((resource) => resource.uri)).not.toContain('ui://duetsub-companion/card.html');
     const modelVisibleNames = listed.tools
       .filter((tool) => {
         const uiMeta = (tool._meta as { ui?: { visibility?: unknown } } | undefined)?.ui;

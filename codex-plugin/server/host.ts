@@ -6,6 +6,7 @@ import {
   OpenAIMentionsCapabilitySchema,
 } from '@openai/mcp-extensions';
 import type { HostIntegration } from '../../companion-core/server/surfaces';
+import { registerCard } from './card';
 import { registerSettings } from './settings';
 import { registerMentions } from './mentions';
 export const codex: HostIntegration = {
@@ -21,7 +22,7 @@ export const codex: HostIntegration = {
       }),
     };
   },
-  register(server, backend) {
+  register(server, backend, resource) {
     const caps = {
       'openai/mentions': OpenAIMentionsCapabilitySchema.parse({
         searchTool: 'search_mentions',
@@ -33,6 +34,7 @@ export const codex: HostIntegration = {
       }),
     };
     server.server.registerCapabilities({ extensions: caps, experimental: caps });
+    registerCard(server, resource);
     registerSettings(server);
     registerMentions(server, backend);
   },

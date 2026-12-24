@@ -3,6 +3,12 @@
   "version": "0.6.0",
   "private": true,
   "type": "module",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "tsc --noEmit",
+    "install:local": "node scripts/install-local.mjs",
+    "package": "npm run build && node ../scripts/package-plugins.mjs codex"
+  },
   "dependencies": {
     "@openai/mcp-extensions": "0.3.0",
     "@modelcontextprotocol/ext-apps": "^1.7.5",

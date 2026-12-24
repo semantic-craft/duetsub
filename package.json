@@ -29,7 +29,10 @@
   },
   "devDependencies": {
     "@types/chrome": "^0.2.2",
+    "@types/node": "26.1.1",
+    "@types/ws": "^8.18.2",
     "@xmldom/xmldom": "^0.9.10",
+    "esbuild": "^0.27.7",
     "fake-indexeddb": "^6.2.5",
     "playwright-core": "1.66.1",
     "typescript": "^7.0.2",

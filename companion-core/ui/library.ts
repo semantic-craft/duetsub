@@ -14,7 +14,13 @@ export interface HostView {
   >;
   changed?: () => void;
   reset?: () => void;
-  submit: (record: Excerpt, question: string) => Promise<UiText>;
+  confirm: MessageKey;
+  prepareSubmission: (preview: {
+    item: Excerpt;
+    refresh: () => Promise<Excerpt>;
+    save: () => Promise<Excerpt>;
+    active: () => boolean;
+  }) => (question: string) => Promise<UiText | undefined>;
 }
 export interface ViewEvents {
   locale: UiLocale;
@@ -241,30 +247,27 @@ export function mountLibrary(
       return;
     }
     const ticket = ++revision;
-    const item = await library<Excerpt>(app, request('preview'));
+    const refresh = () => library<Excerpt>(app, request('preview'));
+    const item = await refresh();
     if (ticket !== revision) return;
     const input = node('textarea');
     input.value = question;
     input.oninput = () => {
       question = input.value;
     };
-    const confirm = action(host.question ? 'confirmDiscussion' : 'confirmDraft', () =>
+    const active = () => ticket === revision;
+    const submit = host.prepareSubmission({ item, refresh, save: persist, active });
+    const confirm = action(host.confirm, () =>
       run(async () => {
-        if (ticket !== revision) return;
-        if (host.question && !question.trim()) throw new UiError('enterQuestion');
-        const record = host.question ? item : await persist();
-        if (ticket !== revision) return;
+        if (!active()) return;
         try {
-          const status = await host.submit(record, question);
-          if (ticket !== revision) {
-            host.reset?.();
-            return;
-          }
+          const status = await submit(question);
+          if (!active() || !status) return;
           notice(status);
           question = '';
-          if (ticket === revision) close();
-        } catch {
-          notice(host.question ? 'discussionFailed' : 'draftFailed');
+          close();
+        } catch (error) {
+          if (active()) notice(failureKey(error));
         }
       }),
     );
