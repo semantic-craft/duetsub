@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 // Exercise both built MCP servers in Google Chrome with a synthetic host and player.
 import { chromium } from 'playwright-core';
 import { createRequire } from 'node:module';
@@ -34,6 +35,7 @@ try {
             : '.gemini/config/plugins/duetsub-companion/dist/server.cjs',
         )
       : resolve(codex ? 'codex-plugin/dist/server.cjs' : 'antigravity-plugin/dist/server.cjs');
+    const relay = codex && process.platform === 'darwin';
     let cl = new Client(
       { name: 'fixture', version: '1' },
       { capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } },
@@ -41,8 +43,10 @@ try {
     clients.push(cl);
     await cl.connect(
       new StdioClientTransport({
-        command: process.execPath,
-        args: [bundle],
+        command: relay ? join(bundle, '../duetsub-stdio') : process.execPath,
+        args: relay
+          ? [process.execPath, bundle, createHash('sha256').update(root).digest('hex').slice(0, 24)]
+          : [bundle],
         env: {
           HOME: root,
           DUETSUB_SESSION_FILE: join(root, 'session.json'),

@@ -53,7 +53,13 @@ function toEndpointCredentials(payload: PaneBootstrapPayload): CompanionEndpoint
   };
 }
 
-export async function runCompanion(adapter: import('./surfaces').HostIntegration): Promise<void> {
+export async function runCompanion(
+  adapter: import('./surfaces').HostIntegration,
+  share?: (
+    factory: () => ReturnType<typeof createCompanionMcpServer>,
+    stop: () => Promise<void>,
+  ) => void,
+): Promise<void> {
   const sessionFilePath = resolveDefaultSessionFilePath();
   const hub = new CompanionHub({
     sessionFilePath,
@@ -165,21 +171,22 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
       ),
   };
 
-  const mcpServer = createCompanionMcpServer({
-    hub,
-    adapter,
-    loadPaneHtml,
-    getBootstrapPayload,
-    agentBackend,
-  });
-  const transport = new StdioServerTransport();
+  const createSession = () =>
+    createCompanionMcpServer({
+      hub,
+      adapter,
+      loadPaneHtml,
+      getBootstrapPayload,
+      agentBackend,
+    });
+  let mcpServer: ReturnType<typeof createSession> | undefined;
 
   let shuttingDown = false;
   const shutdown = async (exitCode = 0): Promise<void> => {
     if (shuttingDown) return;
     shuttingDown = true;
     try {
-      await mcpServer.close();
+      await mcpServer?.close();
     } catch {
       void 0;
     }
@@ -192,6 +199,18 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
     process.exit(exitCode);
   };
 
+  process.on('SIGINT', () => {
+    void shutdown(0);
+  });
+  process.on('SIGTERM', () => {
+    void shutdown(0);
+  });
+  if (share) {
+    share(createSession, () => shutdown(0));
+    return;
+  }
+  mcpServer = createSession();
+  const transport = new StdioServerTransport();
   transport.onclose = () => {
     void shutdown(0);
   };
@@ -201,12 +220,5 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
   process.stdin.once('close', () => {
     void shutdown(0);
   });
-  process.on('SIGINT', () => {
-    void shutdown(0);
-  });
-  process.on('SIGTERM', () => {
-    void shutdown(0);
-  });
-
   await mcpServer.connect(transport);
 }

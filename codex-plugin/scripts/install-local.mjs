@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import {
   mkdirSync,
@@ -28,10 +29,17 @@ const manifest = json(resolve(root, 'plugin.json'));
 const mcp = json(resolve(root, 'mcp.json'));
 const folder = 'plugins/duetsub';
 marketplace.plugins[0].source.path = './' + folder;
-mcp.mcpServers.duetsub = {
-  command: process.execPath,
-  args: [resolve(target, folder, 'dist/server.cjs')],
-};
+const relay = process.platform === 'darwin';
+const bundle = resolve(target, folder, 'dist/server.cjs');
+const buildId = createHash('sha256').update(target);
+for (const file of ['server.cjs', 'pane.html', 'card.html'])
+  buildId.update(readFileSync(resolve(root, 'dist', file)));
+mcp.mcpServers.duetsub = relay
+  ? {
+      command: resolve(target, folder, 'dist/duetsub-stdio'),
+      args: [process.execPath, bundle, buildId.digest('hex').slice(0, 24)],
+    }
+  : { command: process.execPath, args: [bundle] };
 mkdirSync(dirname(target), { recursive: true });
 const temp = mkdtempSync(resolve(dirname(target), '.duetsub-stage-'));
 try {
@@ -51,6 +59,7 @@ try {
     'dist/server.cjs',
     'dist/pane.html',
     'dist/card.html',
+    ...(relay ? ['dist/duetsub-stdio'] : []),
     'skills/duetsub/SKILL.md',
     'assets/logo.svg',
   ]) {
@@ -73,7 +82,8 @@ try {
         .sort();
     if (
       !current.isDirectory() ||
-      JSON.stringify(files(temp)) !== JSON.stringify(files(target)) ||
+      JSON.stringify(files(temp).filter((p) => p !== 'fplugins/duetsub/dist/duetsub-stdio')) !==
+        JSON.stringify(files(target).filter((p) => p !== 'fplugins/duetsub/dist/duetsub-stdio')) ||
       json(resolve(target, '.agents/plugins/marketplace.json')).name !== marketplace.name
     )
       throw Error('Unmanaged marketplace, refusing replacement');

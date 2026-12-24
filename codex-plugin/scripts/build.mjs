@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { build } from 'esbuild';
 import { readFile, writeFile, mkdir } from 'node:fs/promises';
 import { resolve } from 'node:path';
@@ -34,4 +35,23 @@ for (const file of ['main', 'card']) {
     .replace('/*__INLINE_CSS__*/', () => css.join('\n'))
     .replace('/*__INLINE_JS__*/', () => outputFiles[0].text.replace(/<\/script/gi, '<\\/script'));
   await writeFile(resolve(dist, file === 'main' ? 'pane.html' : 'card.html'), html);
+}
+
+if (process.platform === 'darwin') {
+  const output = resolve(dist, 'duetsub-stdio');
+  // Keep the same executable usable when the install is moved between Macs.
+  execFileSync('cc', [
+    '-arch',
+    'arm64',
+    '-arch',
+    'x86_64',
+    '-Os',
+    '-Wall',
+    '-Wextra',
+    '-Werror',
+    resolve(root, 'server/stdio.c'),
+    '-o',
+    output,
+  ]);
+  execFileSync('codesign', ['--force', '--sign', '-', output], { stdio: 'pipe' });
 }
