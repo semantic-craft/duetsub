@@ -11,6 +11,13 @@ import { strict as assert } from 'node:assert';
 import net from 'node:net';
 import http from 'node:http';
 const servers = [];
+const locale = process.argv.includes('--ja') ? 'ja' : process.argv.includes('--ko') ? 'ko' : 'zh-CN';
+const text = (zh, ja, ko) => locale === 'ja' ? ja : locale === 'ko' ? ko : zh;
+const subtitles = text(
+  ['整片海岸只有我们。', '后来，风向变了。', '还记得那天清晨的光吗？', '天色已经暗了下来。'],
+  ['海岸には私たちしかいなかった。', 'やがて風向きが変わった。', 'あの朝の光を覚えてる？', 'もう暗くなり始めていた。'],
+  ['해안에는 우리뿐이었어.', '그러다 바람의 방향이 바뀌었지.', '그날 아침 햇살 기억나?', '벌써 날이 어두워지고 있었어.'],
+);
 const require = createRequire(join(process.cwd(), 'package.json'));
 const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
 const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
@@ -89,24 +96,19 @@ try {
       'Do you remember the light that morning?',
       'It was already getting dark.',
     ][i % 4],
-    bottomText: [
-      '整片海岸只有我们。',
-      '后来，风向变了。',
-      '还记得那天清晨的光吗？',
-      '天色已经暗了下来。',
-    ][i % 4],
+    bottomText: subtitles[i % 4],
     machineTranslated: false,
   }));
   send({
     ...base,
     type: 'session-snapshot',
     siteId: 'youtube',
-    title: '沿着海岸线 · Along the Coast',
+    title: text('沿着海岸线', '海岸沿いに', '해안을 따라') + ' · Along the Coast',
     episodeKey: 'sample',
     episodeVerified: true,
     selectionGuard: true,
     topLang: 'en',
-    bottomLang: 'zh-Hans',
+    bottomLang: locale === 'zh-CN' ? 'zh-Hans' : locale,
     lines,
   });
   send({
@@ -124,7 +126,7 @@ try {
     link,
     card;
   async function view(cl, kind, width = 410) {
-    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    const page = await browser.newPage({ locale, viewport: { width, height: 800 } });
     page.setDefaultTimeout(4500);
     const {
       contents: [doc],
@@ -141,7 +143,7 @@ try {
             updateModelContext: { text: {} },
             experimental: { 'openai/modelContext': {} },
           },
-          hostContext: { theme: 'light', displayMode: kind === 'card' ? 'inline' : 'fullscreen' },
+          hostContext: { locale, theme: 'light', displayMode: kind === 'card' ? 'inline' : 'fullscreen' },
         };
       if (m.method === 'tools/call') {
         const r = await call(cl, m.params.name, m.params.arguments);
@@ -180,6 +182,7 @@ try {
       console.log((await f.locator('body').innerText()).slice(0, 230));
       throw e;
     }
+    assert.equal(await f.locator('html').getAttribute('lang'), locale);
     return {
       f,
       page,
@@ -200,35 +203,41 @@ try {
     };
   }
   const cx = await view(codex, 'pane');
-  await cx.click('摘录');
-  await cx.f.getByText('本机摘录 · 0').waitFor();
-  await cx.click('关闭');
-  await cx.click('选句');
+  await cx.click(text('摘录', '抜粋', '발췌문'));
+  await cx.f.getByText(text('本机摘录 · 0', 'この端末の抜粋 · 0件', '이 기기의 발췌문 · 0개')).waitFor();
+  await cx.click(text('关闭', '閉じる', '닫기'));
+  await cx.click(text('选句', '字幕を選択', '자막 선택'));
   for (const i of [1, 2, 3, 4]) await cx.f.locator('[data-line-id="l' + i + '"]').click();
   await cx.shot('codex-pick');
-  await cx.click('附到草稿');
-  await cx.click('保存并附到草稿');
-  await cx.f.getByText(/已附到草稿/).waitFor();
+  if (locale !== 'zh-CN') {
+    await cx.page.setViewportSize({ width: 280, height: 740 });
+    await cx.shot('narrow');
+    assert(await cx.f.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await cx.page.setViewportSize({ width: 410, height: 800 });
+  }
+  await cx.click(text('附到草稿', '下書きに添付', '초안에 첨부'));
+  await cx.click(text('保存并附到草稿', '保存して下書きに添付', '저장하고 초안에 첨부'));
+  await cx.f.getByText(text('已附到草稿', '下書きに4行添付しました', '초안에 4줄을 첨부했습니다')).waitFor();
   assert.equal(draft.length, 4);
   draft.splice(1, 1);
   await cx.notify('ui/notifications/host-context-changed', {
     'openai/modelContext': { updateId: 'edited', content: draft },
   });
-  await cx.f.getByText('取消 · 3').waitFor();
-  await cx.f.getByText('草稿保留 3 句').waitFor();
+  await cx.f.getByText(text('取消 · 3', '解除 · 3', '취소 · 3')).waitFor();
+  await cx.f.getByText(text('草稿保留 3 句', '下書きに3行残っています', '초안에 3줄이 남아 있습니다')).waitFor();
   const args = { id: saved.id, lines: draft.map((d) => JSON.parse(d.text).line) };
   card = await call(codex, 'duetsub_card', args);
   assert.equal(card._meta.duetsub.lines.length, 3);
   assert.equal((await call(codex, 'duetsub_card', { id: saved.id })).isError, true);
   assert.equal(
-    (await call(codex, 'search_mentions', { query: '后来' })).structuredContent.items.length,
+    (await call(codex, 'search_mentions', { query: text('后来', '風向き', '바람') })).structuredContent.items.length,
     12,
   );
   await cx.f.locator('[data-line-id="l5"]').click();
   await cx.notify('ui/notifications/host-context-changed', {
     'openai/occludingRects': [{ x: 0, y: 720, width: 410, height: 80 }],
   });
-  await cx.f.getByText('取消 · 4').waitFor();
+  await cx.f.getByText(text('取消 · 4', '解除 · 4', '취소 · 4')).waitFor();
   const secondView = await view(codex, 'pane');
   assert.equal(await secondView.f.locator('.ds-selected').count(), 0);
   await secondView.page.close();
@@ -243,23 +252,23 @@ try {
       url: new URL(link).searchParams.get('path'),
     });
   await global.f.locator('pre').waitFor();
-  assert(!(await global.f.locator('pre').innerText()).includes('那天清晨'));
+  assert(!(await global.f.locator('pre').innerText()).includes(subtitles[2]));
   assert.equal(commands, 0);
-  await inline.click('回放');
-  await inline.f.getByText('已跳至引用位置').waitFor();
+  await inline.click(text('回放', '再生', '다시 재생'));
+  await inline.f.getByText(text('已跳至引用位置', '引用位置に移動しました', '인용 위치로 이동했습니다')).waitFor();
   assert.equal(commands, 1);
   const agGlobal = await view(agy, 'global', 1040);
   await agGlobal.shot('agy-wide');
   await agGlobal.page.close();
   const ag = await view(agy, 'pane');
-  await ag.click('选句');
+  await ag.click(text('选句', '字幕を選択', '자막 선택'));
   for (const i of [1, 2]) await ag.f.locator('[data-line-id="l' + i + '"]').click();
-  await ag.click('另开讨论');
-  await ag.f.locator('textarea').fill('风向变了是什么意思？');
+  await ag.click(text('另开讨论', '別のチャット', '새 대화'));
+  await ag.f.locator('textarea').fill(text('风向变了是什么意思？', '風向きが変わったとは？', '바람의 방향이 바뀌었다는 게 무슨 뜻인가요?'));
   await ag.shot('agy-question');
   assert.equal(messages.length, 0);
-  await ag.click('确认并新建对话');
-  await ag.f.getByText('已发起独立讨论').waitFor();
+  await ag.click(text('确认并新建对话', '確認して新規チャットを開始', '확인 후 새 대화 시작'));
+  await ag.f.getByText(text('已发起独立讨论', '別のチャットを開始しました', '새 대화를 시작했습니다')).waitFor();
   assert.equal(messages[0]._meta['com.google.antigravity/message'].target, 'new');
   assert.equal(messages.length, 1);
   socket.close();
@@ -275,7 +284,7 @@ try {
     assert.equal(full.data.items.length, 4);
   }
   console.log(
-    'PASS',
+    'PASS', locale,
     isInstalled ? 'installed' : 'build',
     reverse ? 'Codex first' : 'AGY first',
     '4 saved, 3 cited, 1 seek, 1 separate discussion, 2 offline reads',

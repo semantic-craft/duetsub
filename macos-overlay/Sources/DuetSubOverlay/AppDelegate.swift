@@ -2,6 +2,8 @@ import AppKit
 import Darwin
 import DuetSubOverlayCore
 
+private let strings = OverlayStrings.current
+
 struct OverlayOptions {
     var sessionFile = SessionDiscovery.defaultPath()
     var diagnosticsFile: String?
@@ -46,10 +48,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var timer: Timer?
     private var statusItem: NSStatusItem?
     private let summaryItem = NSMenuItem(title: "", action: nil, keyEquivalent: "")
-    private let lockItem = NSMenuItem(title: "点穿锁定 (⌃⌥L)", action: nil, keyEquivalent: "")
-    private let dockItem = NSMenuItem(title: "允许吸附到当前面板", action: nil, keyEquivalent: "")
-    private let pipCaptionsItem = NSMenuItem(title: "画中画内字幕", action: nil, keyEquivalent: "")
-    private let visibilityItem = NSMenuItem(title: "隐藏字幕条 (⌃⌥D)", action: nil, keyEquivalent: "")
+    private let lockItem = NSMenuItem(title: strings.lockMenu, action: nil, keyEquivalent: "")
+    private let dockItem = NSMenuItem(title: strings.allowDock, action: nil, keyEquivalent: "")
+    private let pipCaptionsItem = NSMenuItem(title: strings.pipCaptions, action: nil, keyEquivalent: "")
+    private let visibilityItem = NSMenuItem(title: strings.hideMenu, action: nil, keyEquivalent: "")
     private var modeItems: [NSMenuItem] = []
     private var signals: [DispatchSourceSignal] = []
     private var lastWritten: DiagnosticsSnapshot?
@@ -170,7 +172,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         menu.addItem(summaryItem)
         menu.addItem(.separator())
 
-        let modeMenu = NSMenu(title: "显示模式")
+        let modeMenu = NSMenu(title: strings.displayMode)
         for (index, mode) in DisplayMode.allCases.enumerated() {
             let modeItem = NSMenuItem(title: mode.label, action: #selector(selectMode(_:)), keyEquivalent: "")
             modeItem.target = self
@@ -178,7 +180,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             modeMenu.addItem(modeItem)
             modeItems.append(modeItem)
         }
-        let parent = NSMenuItem(title: "显示模式", action: nil, keyEquivalent: "")
+        let parent = NSMenuItem(title: strings.displayMode, action: nil, keyEquivalent: "")
         menu.addItem(parent)
         menu.setSubmenu(modeMenu, for: parent)
 
@@ -189,20 +191,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockItem.action = #selector(toggleDock)
         dockItem.target = self
         menu.addItem(dockItem)
-        addMenuItem("打开吸附权限设置…", action: #selector(openDockSettings), to: menu)
+        addMenuItem(strings.dockSettings, action: #selector(openDockSettings), to: menu)
 
         pipCaptionsItem.action = #selector(togglePipCaptions)
         pipCaptionsItem.target = self
         menu.addItem(pipCaptionsItem)
 
-        addMenuItem("重置位置", action: #selector(resetPosition), to: menu)
+        addMenuItem(strings.resetPosition, action: #selector(resetPosition), to: menu)
 
         visibilityItem.action = #selector(toggleVisibility)
         visibilityItem.target = self
         menu.addItem(visibilityItem)
 
         menu.addItem(.separator())
-        addMenuItem("退出", action: #selector(quit), to: menu)
+        addMenuItem(strings.quit, action: #selector(quit), to: menu)
         item.menu = menu
         statusItem = item
         updateStatusItemAccessibility(
@@ -363,7 +365,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if dockItem.state != dockState { dockItem.state = dockState }
         let pipCaptionsState: NSControl.StateValue = pipCaptionsEnabled ? .on : .off
         if pipCaptionsItem.state != pipCaptionsState { pipCaptionsItem.state = pipCaptionsState }
-        let visibilityTitle = snapshot.isVisible ? "隐藏字幕条 (⌃⌥D)" : "显示字幕条 (⌃⌥D)"
+        let visibilityTitle = snapshot.isVisible ? strings.hideMenu : strings.showMenu
         if visibilityItem.title != visibilityTitle { visibilityItem.title = visibilityTitle }
         for (mode, item) in zip(DisplayMode.allCases, modeItems) {
             let state: NSControl.StateValue = mode == snapshot.displayMode ? .on : .off

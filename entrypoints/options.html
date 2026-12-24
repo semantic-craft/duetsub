@@ -9,8 +9,14 @@
       :root { color-scheme: light dark; font-family: system-ui, sans-serif; }
       body { margin: 0; background: Canvas; color: CanvasText; }
       main { max-width: 42rem; margin: 3rem auto; padding: 0 1.5rem; }
-      form { display: grid; gap: 1rem; }
-      .field { display: grid; gap: .35rem; }
+      form { display: grid; gap: 1rem; grid-template-columns: minmax(0, 1fr); }
+      :lang(ko) { word-break: keep-all; overflow-wrap: anywhere; }
+      select, input { min-width: 0; max-width: 100%; }
+      @media (max-width: 32rem) {
+        main { margin: 1.5rem auto; padding: 0 1rem; }
+        #official-language-pair-form .actions { flex-direction: column; }
+      }
+      .field { display: grid; gap: .35rem; grid-template-columns: minmax(0, 1fr); }
       input, select, button { box-sizing: border-box; min-height: 2.5rem; padding: .55rem .7rem; font: inherit; }
       .field > span { display: flex; align-items: center; gap: .5rem; }
       input[type="checkbox"] { width: 1rem; min-height: 1rem; padding: 0; }
@@ -31,9 +37,11 @@
         <label class="field">
           <span data-i18n="options.interfaceLanguage">介面語言</span>
           <select id="ui-language">
-            <option value="zh-Hans">简体中文</option>
-            <option value="zh-Hant">繁體中文</option>
-            <option value="en">English</option>
+            <option value="zh-Hans" lang="zh-Hans">简体中文</option>
+            <option value="zh-Hant" lang="zh-Hant">繁體中文</option>
+            <option value="en" lang="en">English</option>
+            <option value="ja" lang="ja">日本語</option>
+            <option value="ko" lang="ko">한국어</option>
           </select>
         </label>
       </section>

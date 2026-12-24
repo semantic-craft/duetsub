@@ -3,14 +3,7 @@ import Foundation
 public enum OverlayState: String, Codable, Sendable {
     case waitingForServer, connecting, waitingForTab, active
 
-    public var label: String {
-        switch self {
-        case .waitingForServer: return "等待 DuetSub 伴侣服务"
-        case .connecting: return "正在连接伴侣服务…"
-        case .waitingForTab: return "等待浏览器播放"
-        case .active: return "已连接"
-        }
-    }
+    public var label: String { OverlayStrings.current.label(for: self) }
 }
 
 public struct DiagnosticsSnapshot: Codable, Equatable {

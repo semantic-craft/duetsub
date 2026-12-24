@@ -123,7 +123,7 @@ export const OVERLAY_CSS = `
   }
 
   :lang(ja) {
-    font-family: "Hiragino Sans", "Yu Gothic", "Noto Sans JP", sans-serif;
+    font-family: "Hiragino Sans", "Yu Gothic", "Noto Sans JP", "Noto Sans CJK JP", sans-serif;
   }
 
   :lang(zh-Hans) {
@@ -135,7 +135,7 @@ export const OVERLAY_CSS = `
   }
 
   :lang(ko) {
-    font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", sans-serif;
+    font-family: "Apple SD Gothic Neo", "Malgun Gothic", "Noto Sans KR", "Noto Sans CJK KR", sans-serif;
   }
 
   .top:not([hidden]) + .bottom:not([hidden]) {

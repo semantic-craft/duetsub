@@ -1,6 +1,8 @@
 import AppKit
 import DuetSubOverlayCore
 
+private let strings = OverlayStrings.current
+
 enum OverlayPalette {
     static let amber = NSColor(srgbRed: 245/255, green: 158/255, blue: 11/255, alpha: 1)
     static let emerald = NSColor(srgbRed: 76/255, green: 195/255, blue: 138/255, alpha: 1)
@@ -308,7 +310,7 @@ final class OverlayControlStrip: NSView {
         tally.font = .systemFont(ofSize: 11, weight: .medium)
         tally.textColor = OverlayPalette.mutedText
         tally.setAccessibilityIdentifier(ids.tally.rawValue)
-        tally.setAccessibilityLabel(context == .pip ? "画中画播放状态" : "桌面字幕播放状态")
+        tally.setAccessibilityLabel(context == .pip ? strings.pipStatus : strings.desktopStatus)
         tally.setSemanticAccessibilityValue(OverlayAccessibilityValue.tally(siteLabel: nil, isPlaying: false))
         tallyDot.wantsLayer = true
         tallyDot.layer?.cornerRadius = 2.5
@@ -325,24 +327,24 @@ final class OverlayControlStrip: NSView {
         configureButton(focusButton, id: ids.focusTab, action: #selector(focusTab))
         configureButton(closeButton, id: ids.close, action: #selector(closeAction))
 
-        seekButton.configure("-5s", accessibilityLabel: "回退 5 秒", accessibilityValue: "-5s")
-        playButton.configure("播放", symbol: "play.fill", style: .playback,
-                             accessibilityLabel: "播放/暂停",
+        seekButton.configure("-5s", accessibilityLabel: strings.seekBack, accessibilityValue: "-5s")
+        playButton.configure(strings.play, symbol: "play.fill", style: .playback,
+                             accessibilityLabel: strings.playPause,
                              accessibilityValue: OverlayAccessibilityValue.playPause(isPaused: true))
         modeButton.configure(DisplayMode.bilingual.label,
-                             accessibilityLabel: "切换字幕模式",
+                             accessibilityLabel: strings.switchMode,
                              accessibilityValue: OverlayAccessibilityValue.displayMode(.bilingual))
-        contextToggleButton.setSemanticAccessibilityLabel(context == .pip ? "画中画侧栏吸附" : "点穿锁定")
+        contextToggleButton.setSemanticAccessibilityLabel(context == .pip ? strings.dockPip : strings.lock)
         contextToggleButton.setSemanticAccessibilityValue(
             context == .pip
                 ? OverlayAccessibilityValue.pipDockToggle(dockEnabled: true, dockStatus: .waitingForPip)
                 : OverlayAccessibilityValue.desktopLockToggle(locked: false)
         )
-        focusButton.configure("去浏览器", symbol: "arrow.up.right.square",
-                              accessibilityLabel: "去浏览器",
+        focusButton.configure(strings.focus, symbol: "arrow.up.right.square",
+                              accessibilityLabel: strings.focus,
                               accessibilityValue: "unavailable")
         closeButton.configure("", symbol: "xmark",
-                              accessibilityLabel: context == .pip ? "隐藏画中画字幕" : "隐藏字幕条",
+                              accessibilityLabel: context == .pip ? strings.hidePip : strings.hideDesktop,
                               accessibilityValue: context == .pip ? "hide-pip" : "hide-desktop")
     }
 
@@ -420,12 +422,12 @@ final class OverlayControlStrip: NSView {
             focusButton.configure("", symbol: "arrow.up.right.square", accessibilityValue: focusValue)
         } else {
             playButton.configure(
-                state.playing ? "暂停" : "播放",
+                state.playing ? strings.pause : strings.play,
                 symbol: state.playing ? "pause.fill" : "play.fill",
                 style: .playback,
                 accessibilityValue: playValue
             )
-            focusButton.configure("去浏览器", symbol: "arrow.up.right.square", accessibilityValue: focusValue)
+            focusButton.configure(strings.focus, symbol: "arrow.up.right.square", accessibilityValue: focusValue)
         }
 
         modeButton.configure(
@@ -445,29 +447,29 @@ final class OverlayControlStrip: NSView {
             )
             contextToggleButton.isEnabled = dockAvailable
             if state.dockStatus == .undocked {
-                contextToggleButton.configure("重吸", symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
+                contextToggleButton.configure(strings.redock, symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
             } else if state.dockStatus == .docked {
-                contextToggleButton.configure("已吸附", symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
+                contextToggleButton.configure(strings.docked, symbol: "sidebar.right", style: .accent, accessibilityValue: dockValue)
             } else if state.dockEnabled {
-                contextToggleButton.configure("吸附", symbol: "sidebar.right", style: .plain, accessibilityValue: dockValue)
+                contextToggleButton.configure(strings.dock, symbol: "sidebar.right", style: .plain, accessibilityValue: dockValue)
             } else {
-                contextToggleButton.configure("悬浮", symbol: "pip.swap", style: .plain, accessibilityValue: dockValue)
+                contextToggleButton.configure(strings.floating, symbol: "pip.swap", style: .plain, accessibilityValue: dockValue)
             }
-            closeButton.toolTip = "隐藏画中画字幕 · ⌥+单击彻底退出"
+            closeButton.toolTip = strings.closePipHint
         case .desktop:
             let lockValue = OverlayAccessibilityValue.desktopLockToggle(locked: state.locked)
             contextToggleButton.isEnabled = true
             if state.locked && state.temporaryUnlock {
-                contextToggleButton.configure("松开 ⌥ 恢复点穿 · 点此解锁", symbol: "lock.open.fill", style: .accent, accessibilityValue: lockValue)
+                contextToggleButton.configure(strings.unlockHint, symbol: "lock.open.fill", style: .accent, accessibilityValue: lockValue)
             } else {
                 contextToggleButton.configure(
-                    state.locked ? "已点穿" : "点穿锁定",
+                    state.locked ? strings.locked : strings.lock,
                     symbol: state.locked ? "lock.fill" : "lock",
                     style: state.locked ? .accent : .plain,
                     accessibilityValue: lockValue
                 )
             }
-            closeButton.toolTip = "单击隐藏 · ⌥+单击或右键退出"
+            closeButton.toolTip = strings.closeDesktopHint
         }
 
         let barH = Self.barHeight

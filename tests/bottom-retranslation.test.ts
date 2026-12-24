@@ -68,11 +68,17 @@ describe('createBottomRetranslationPlan', () => {
     });
   });
 
+  it.each(['ja-JP', 'ko-KR'])('targets the selected language for %s', (bottomLanguage) => {
+    expect(createBottomRetranslationPlan({
+      topTrack: track('official-en', 'en'), bottomLanguage, topCues: TOP_CUES,
+    })?.targetLanguage).toBe(bottomLanguage.slice(0, 2));
+  });
+
   it('does not claim support for a bottom language the translator cannot target', () => {
     expect(
       createBottomRetranslationPlan({
         topTrack: track('official-en', 'en'),
-        bottomLanguage: 'ja',
+        bottomLanguage: 'fr',
         topCues: TOP_CUES,
       }),
     ).toBeUndefined();

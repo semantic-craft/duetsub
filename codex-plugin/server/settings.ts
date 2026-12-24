@@ -1,3 +1,4 @@
+import { localize } from '../../companion-core/server/locale';
 import {
   OpenAISettingsReadResultSchema,
   OpenAISettingsUpdateArgumentsSchema,
@@ -18,28 +19,28 @@ const settings = z.strictObject({
   dockEnabled: z.boolean(),
 });
 const defaults = { topLanguage: '', bottomLanguage: '', mode: 'bilingual', dockEnabled: true };
-const schema = {
+const schema = (t: ReturnType<typeof localize>) => ({
   type: 'object',
   additionalProperties: false,
   properties: {
     topLanguage: {
       type: 'string',
-      title: '首行语言',
-      description: '例如 en 或 zh，留空沿用原顺序。只调整已有字幕。',
+      title: t('首行语言', '上段の言語', '위쪽 자막 언어'),
+      description: t('例如 en 或 zh，留空沿用原顺序。只调整已有字幕。', '例 en、ja。空欄で元の順序を維持します。既存の字幕だけを並べ替えます。', '예시 en, ko. 비워 두면 원래 순서를 유지합니다. 기존 자막만 정렬합니다.'),
     },
     bottomLanguage: {
       type: 'string',
-      title: '次行语言',
-      description: '例如 zh-Hans，不会自动翻译。',
+      title: t('次行语言', '下段の言語', '아래쪽 자막 언어'),
+      description: t('例如 zh-Hans，不会自动翻译。', '例 ja。自動翻訳は行いません。', '예시 ko. 자동으로 번역하지 않습니다.'),
     },
-    mode: { type: 'string', title: '显示字幕', enum: ['bilingual', 'top-only', 'bottom-only'] },
+    mode: { type: 'string', title: t('显示字幕', '字幕の表示', '자막 표시'), enum: ['bilingual', 'top-only', 'bottom-only'] },
     dockEnabled: {
       type: 'boolean',
-      title: '允许在面板内停靠视频',
-      description: '打开后仍需手动停靠。',
+      title: t('允许在面板内停靠视频', 'パネルへの動画の固定を許可', '패널에 동영상 고정 허용'),
+      description: t('打开后仍需手动停靠。', '有効にした後、手動で固定してください。', '켠 뒤 직접 고정해 주세요.'),
     },
   },
-};
+});
 export function registerSettings(
   server: McpServer,
   path = join(homedir(), '.duetsub', 'codex-preferences.json'),
@@ -56,9 +57,9 @@ export function registerSettings(
   server.registerTool(
     'settings.read',
     { inputSchema: {}, _meta: meta, annotations: { readOnlyHint: true } },
-    async () => ({
+    async (_, { _meta }) => ({
       content: [],
-      structuredContent: OpenAISettingsReadResultSchema.parse({ schema, values: read() }),
+      structuredContent: OpenAISettingsReadResultSchema.parse({ schema: schema(localize(_meta)), values: read() }),
     }),
   );
   server.registerTool(

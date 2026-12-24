@@ -6,7 +6,7 @@
 
 DuetSub is a free, open-source Chrome extension that places two synchronized subtitle languages together on Netflix, Prime Video, Max, Disney+, and YouTube.
 
-It uses official subtitles by default whenever they are available. Choose any two official languages verified for the current title, keep the original beside the language you understand, and switch without leaving the player. AI translation remains optional. It can fill a missing English or Traditional Chinese line, or retranslate the bottom line into English, Simplified Chinese, or Traditional Chinese from the current top subtitles only when you request it.
+It uses official subtitles by default whenever they are available. Choose any two official languages verified for the current title, keep the original beside the language you understand, and switch without leaving the player. AI translation remains optional. It can fill a missing English or Traditional Chinese line, or retranslate the bottom line into English, Simplified Chinese, Traditional Chinese, Japanese, or Korean from the current top subtitles only when you request it.
 
 [Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [Privacy](PRIVACY.md) · [Verification](docs/VERIFICATION.md)
 
@@ -18,7 +18,7 @@ If DuetSub makes a show easier to understand, [star the project on GitHub](https
 - **Any available official pair.** Put English above Chinese, Japanese above Korean, or any other two official languages the title provides.
 - **Built for real playback.** DuetSub follows the video clock, handles seeking and in-player title changes, and restores the native subtitle layer when disabled.
 - **In-player controls that fit each site.** YouTube and Max use a compact borderless `[=] ▾` split control inside the native bar. Netflix and Disney+ use a translucent right-edge floating dock so native controls never crowd or sink.
-- **Standalone in the browser, expandable with Antigravity.** The Chrome Web Store extension works out of the box with zero background apps. Installing the open-source companion from GitHub unlocks the Antigravity live lyrics side pane, DRM-safe Picture-in-Picture docking, and transparent click-through bilingual captions inside Chrome PiP on macOS without reinstalling the extension.
+- **Use Chrome alone or add Codex and Antigravity.** The Chrome Web Store extension works out of the box with zero background apps. Installing the open-source companion from GitHub unlocks live subtitles in either desktop panel, DRM-safe Picture-in-Picture docking, and transparent click-through bilingual captions inside Chrome PiP on macOS without reinstalling the extension.
 - **Your endpoint, your choice.** Optional fallback supports DeepSeek, Qwen through Alibaba Cloud Model Studio, Doubao through Volcengine Ark, another OpenAI-compatible HTTPS endpoint, or a local Ollama or LM Studio service.
 - **Private by design.** There is no DuetSub cloud service, subscription, analytics tracking, video download, DRM bypass, or remote code execution.
 
@@ -33,6 +33,12 @@ If DuetSub makes a show easier to understand, [star the project on GitHub](https
 | YouTube | Supported for creator-provided official captions |
 
 DuetSub works only with subtitle tracks available to the signed-in viewer. It does not expose region-locked tracks or manufacture subtitles that the platform has not provided.
+
+## Why English on top?
+
+When practicing English, follow the upper line as you listen. Glance down only when you want to check the meaning. “I’ll call you tomorrow” puts the time last. “明日、電話するね” and “내일 전화할게” put it first. Keeping both lines visible lets you compare whole sentences without losing your place.
+
+On a fresh installation or after a reset, the Japanese interface pairs English with Japanese, the Korean interface pairs English with Korean, and other interfaces keep English with Traditional Chinese. A saved pair takes priority. If you’re studying a Korean drama, you can put Korean first. Choose tracks the title provides, save, then reload the player.
 
 ## A language menu inside the player
 
@@ -97,11 +103,11 @@ duetsub act overlay-mode --mode top-only --json
 
 ## Optional AI translation
 
-Two verified official tracks do not contact a translation service by default. DuetSub contacts your configured endpoint only when a fallback is required or you select **Use AI to retranslate bottom subtitles**. The manual action sends the current top subtitle text, translates it into the saved bottom-language preference when that preference is English, Simplified Chinese, or Traditional Chinese, and replaces only the bottom line. **Reload official subtitles** restores the official pair.
+Two verified official tracks do not contact a translation service by default. DuetSub contacts your configured endpoint only when a fallback is required or you select **Use AI to retranslate bottom subtitles**. The manual action sends the current top subtitle text, translates it into the saved bottom-language preference when that preference is English, Simplified Chinese, Traditional Chinese, Japanese, or Korean, and replaces only the bottom line. **Reload official subtitles** restores the official pair.
 
 When the standard English and Traditional Chinese fallback needs translation, DuetSub sends only the required subtitle text to the endpoint you configure and authorize. Qwen uses the Responses API with a Workspace ID supplied by the user. New Qwen configurations default to `qwen3.7-plus`, while existing saved model choices are preserved. Optional Qwen web search is off by default. API keys, preferences, and the local translation cache stay in `chrome.storage.local`.
 
-The settings interface is available in English, Simplified Chinese, and Traditional Chinese.
+The Chrome interface supports English, Simplified Chinese, Traditional Chinese, Japanese and Korean. The Codex and Antigravity panels offer Chinese, Japanese and Korean. Select the panel language independently of the two subtitle tracks. The macOS overlay follows the system language for Japanese and Korean.
 
 ## Verification
 

@@ -153,8 +153,7 @@ select:focus-visible {
 }
 
 .show-title,
-.show-kicker-text,
-.dock-toast {
+.show-kicker-text {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -251,9 +250,9 @@ select:focus-visible {
 }
 
 .video-dock-banner-text {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 
 .video-dock-redock-btn {
@@ -441,6 +440,11 @@ select:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.lyric-top:lang(ko),
+.lyric-bottom:lang(ko) {
+  word-break: keep-all;
+}
+
 .lyric-top {
   color: var(--ds-text-primary);
   font-size: 15px;
@@ -571,7 +575,9 @@ select:focus-visible {
 
 .dock-toast {
   position: absolute;
-  inset: 0 16px auto;
+  inset: auto 16px calc(100% - 15px);
+  overflow-wrap: anywhere;
+  background: var(--ds-bg-primary);
   color: var(--ds-text-secondary);
   font-size: 11px;
   line-height: 14px;
@@ -732,6 +738,12 @@ select:focus-visible {
 .dock-btn-primary .icon {
   width: 16px;
   height: 16px;
+}
+
+@media (max-width: 320px) {
+  .dock-controls { gap: 10px; }
+  .dock-btn:not(.dock-btn-primary) { padding-inline: 8px; }
+  .dock-chip-btn { padding-inline: 6px; }
 }
 
 @media (prefers-contrast: more) {

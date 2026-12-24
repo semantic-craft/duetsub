@@ -61,13 +61,7 @@ public enum DisplayMode: String, Codable, CaseIterable, Sendable {
     case originalOnly = "top-only"
     case translationOnly = "bottom-only"
 
-    public var label: String {
-        switch self {
-        case .bilingual: return "双语"
-        case .originalOnly: return "仅原文"
-        case .translationOnly: return "仅译文"
-        }
-    }
+    public var label: String { OverlayStrings.current.label(for: self) }
 
     public var next: Self {
         switch self {

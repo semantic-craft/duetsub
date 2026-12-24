@@ -31,6 +31,20 @@ describe('release-channel manifest', () => {
     });
   });
 
+  it.each(['en', 'zh_CN', 'zh_TW', 'ja', 'ko'])(
+    'resolves both Chrome manifest messages for %s',
+    (locale) => {
+      const messages = JSON.parse(
+        readFileSync(resolve(ROOT, 'public/_locales', locale, 'messages.json'), 'utf8'),
+      );
+      for (const key of ['extensionName', 'extensionDescription']) {
+        const message = messages[key]?.message;
+        expect(message).toBeTypeOf('string');
+        expect(message.trim().length).toBeGreaterThan(0);
+      }
+    },
+  );
+
   it('grants the narrow network access required for Prime text MP4s', async () => {
     const value = await manifest(env('production'));
 

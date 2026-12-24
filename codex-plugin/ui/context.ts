@@ -1,12 +1,12 @@
 import { OpenAIExtensions } from '@openai/mcp-extensions/app';
 import type { Excerpt as LocalExcerpt } from '../../companion-core/server/excerpts';
 type Excerpt = LocalExcerpt & { refs?: string[] };
-import type { ViewFactory } from '../../companion-core/ui/library';
+import { UiError, type ViewFactory } from '../../companion-core/ui/library';
 import { parseReference } from './replay';
 import { formatTimestampMs } from '../../companion-core/ui/state';
 
 export function blocks(record: Excerpt) {
-  if (record.refs?.length !== record.lines.length) throw Error('引用不完整');
+  if (record.refs?.length !== record.lines.length) throw new UiError('incomplete');
   return record.lines.map((line, index) => ({
     type: 'text' as const,
     text: JSON.stringify({
@@ -42,7 +42,7 @@ export const context: ViewFactory = (app, events) => {
     if (url === '/') return;
     const target = parseReference(url);
     if (target) events.navigate(target.id, target.lines);
-    else events.notice('引用格式无效，请重新搜索。');
+    else events.notice('invalid');
   }
   ext.onNavigate = navigate;
   function changed() {
@@ -73,7 +73,7 @@ export const context: ViewFactory = (app, events) => {
     for (const id of removed) attached.surviving.delete(id);
     events.remove(removed);
     events.notice(
-      ids.length ? '草稿保留 ' + ids.length + ' 句' : '本次引用已离开草稿，本机原件仍保留。',
+      ids.length ? ['remaining', ids.length] : 'removed',
     );
     if (!ids.length) attached = undefined;
   }
@@ -81,7 +81,7 @@ export const context: ViewFactory = (app, events) => {
     reset() {
       attached = undefined;
     },
-    label: '附到草稿',
+    label: 'attach',
     available: () => document.documentElement.dataset.surface === 'thread' && !!ext.modelContext,
     async connected() {
       changed();
@@ -97,12 +97,12 @@ export const context: ViewFactory = (app, events) => {
           dockEnabled: boolean;
         };
       } catch {
-        events.notice('未读取到偏好，使用当前字幕顺序。');
+        events.notice('preferences');
       }
     },
     changed,
     async submit(record) {
-      if (!ext.modelContext) throw Error('未连接草稿');
+      if (!ext.modelContext) throw new UiError('noDraft');
       const result = await ext.modelContext.update({ content: blocks(record) });
       attached = result
         ? {
@@ -113,9 +113,9 @@ export const context: ViewFactory = (app, events) => {
         : undefined;
       if (!result) {
         events.remove(record.lines.map((l) => l.id));
-        return '请在草稿中确认引用。当前客户端未提供移除通知。';
+        return 'checkDraft';
       }
-      return '已附到草稿 · ' + record.lines.length + ' 句，可在输入框移除';
+      return ['attached', record.lines.length] as const;
     },
   };
 };

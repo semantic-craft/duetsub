@@ -4,7 +4,7 @@ import {
   type LanguagePairPreference,
   type OfficialLanguageOption,
 } from '../core/official-pair-selection';
-import { translate, type UiLanguage } from '../i18n';
+import { languageDisplayName, translate, type UiLanguage } from '../i18n';
 
 export interface ToggleViewCallbacks {
   readonly onToggle: () => void;
@@ -358,6 +358,8 @@ export function createToggleView(
       const pipActive = Boolean(document.pictureInPictureElement);
       if (language !== renderedLanguage) {
         renderedLanguage = language;
+        host.lang = language;
+        popoverHost.lang = language;
         button.setAttribute('aria-label', translate(language, 'toggle.aria'));
         languageButton.title = translate(language, 'toggle.languageTitle');
         languageButton.setAttribute(
@@ -521,8 +523,9 @@ function renderLanguageSelect(
   select.append(placeholder);
   for (const option of catalog) {
     const element = document.createElement('option');
+    const label = languageDisplayName(language, option.language, option.label);
     element.value = option.language;
-    element.textContent = `${option.label} · ${option.language}`;
+    element.textContent = `${label} · ${option.language}`;
     select.append(element);
   }
   select.value = catalog.some(({ language }) => language === selected)

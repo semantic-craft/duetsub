@@ -7,6 +7,31 @@ final class DockLayoutEngineTests: XCTestCase {
     private let slot = DockRect(x: 160, y: 150, width: 336, height: 189)
     private var region: DockRegion { DockRegion(window: window, slot: slot, screen: screen)! }
 
+    func testChromeLiveCaptionAndPiPOnDifferentDisplays() {
+        let pip = ChromeFloat(frame: DockRect(x: 1525, y: 155, width: 373, height: 210),
+                              title: "Picture in Picture")
+        let caption = ChromeFloat(frame: DockRect(x: -1065, y: 736, width: 548, height: 252),
+                                  title: "Live Caption")
+        let unknown = ChromeFloat(frame: window, title: nil)
+        XCTAssertEqual(ChromeFloat.video(in: [caption, pip])?.frame, pip.frame)
+        XCTAssertEqual(ChromeFloat.video(in: [pip, caption])?.frame, pip.frame)
+        XCTAssertNil(ChromeFloat.video(in: [caption]))
+        XCTAssertNil(ChromeFloat.video(in: [unknown, unknown]))
+        XCTAssertNil(ChromeFloat.video(in: [pip, pip]))
+        XCTAssertEqual(ChromeFloat.video(in: [unknown, pip])?.frame, pip.frame)
+        XCTAssertEqual(ChromeFloat.video(in: [unknown])?.frame, window)
+    }
+
+    func testLocalizedChromeCaptionCannotBecomeTheVideoTarget() {
+        for (label, video) in [("自動字幕起こし", "ピクチャー イン ピクチャー"), ("실시간 자막", "화면 속 화면")] {
+            let caption = ChromeFloat(frame: window, title: label)
+            let pip = ChromeFloat(frame: slot, title: video)
+            XCTAssertNil(ChromeFloat.video(in: [caption]))
+            XCTAssertEqual(ChromeFloat.video(in: [caption, ChromeFloat(frame: slot, title: nil)])?.frame, slot)
+            XCTAssertEqual(ChromeFloat.video(in: [ChromeFloat(frame: window, title: nil), pip])?.frame, slot)
+        }
+    }
+
     func testFitsActualSlotWithoutRightEdgeOrScaleAssumptions() throws {
         XCTAssertEqual(region.target(nil), slot)
         let secondary = DockScreenBounds(x: -1280, y: -245, width: 1280, height: 720)

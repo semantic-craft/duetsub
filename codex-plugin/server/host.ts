@@ -1,3 +1,4 @@
+import { label } from '../../companion-core/server/locale';
 import {
   OpenAIUiToolMetadataSchema,
   OpenAIUiResourceMetadataSchema,
@@ -24,7 +25,7 @@ export const codex: HostIntegration = {
     const caps = {
       'openai/mentions': OpenAIMentionsCapabilitySchema.parse({
         searchTool: 'search_mentions',
-        searchHint: '搜索当前双语台词',
+        searchHint: label('搜索当前双语台词', '現在の2言語字幕を検索', '현재 이중 언어 자막 검색'),
       }),
       'openai/settings': OpenAISettingsCapabilitySchema.parse({
         readTool: 'settings.read',

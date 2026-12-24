@@ -9,6 +9,21 @@ Gate labels are strict:
 - **NOT RUN**: no evidence; never equivalent to PASS.
 - **FAIL CLOSED**: the extension safely withheld its overlay because ownership or timing could not be verified.
 
+## Japanese and Korean desktop and Chrome candidate, 2026-12-24
+
+Code revision `697aa6a`, still on the 0.5.0 development version. The Chrome archives were built at `b11b338` before removing a fourth suggested prompt from the Antigravity manifest. The Chrome source is identical. Both unpacked directories matched the corresponding 22 archive files. SHA-256 hashes follow.
+
+- Standalone `9549feffe25bdbca455997703fcc4a34c2b5e08bcc3b204e4d3aa9d4aa250633`
+- Web Store `200cc9b61ca3dded5535f4e273f1df9137927e37165850cb59917108af0b5b82`
+
+**PASS** for 604 Vitest tests, type checks, 41 Swift tests, signed helper build, standalone and Web Store packaging, and the local agent harness with `--skip-overlay`. The optional live Qwen test was skipped. Controller fixtures verified English above Japanese or Korean, a saved reversed pair on an early click, and no automatic translation on interface changes.
+
+**PASS** for installed plugin byte comparisons, Antigravity strict validation, CLI and helper checks. Google Chrome exercised installed servers with synthetic hosts, temporary home directories and a 2,000-line fixture. Both orders saved four lines, kept three references, replayed once, opened one separate discussion and read saved excerpts offline from both hosts. Repeat with `npm run verify:desktop -- --installed --ja` and `npm run verify:desktop -- --installed --ko --reverse`. Screenshots checked at 280 and 410 px. The built options page used an isolated storage stub in Chrome to check first use, draft retention, save, reset and 360 px layout.
+
+**Separate earlier live check** on the existing Netflix tab. Chrome switched from 0.4.1 to the pre-localization 0.5.0 standalone build (`a75defa05ee3e0d831d0706575ba7d67dab3feaff8438f5a3aa4f827c1eae224`). One reload, same episode, restored around 05:11. Codex opened Chrome PiP. With the helper at `7a2d831`, the real PiP window docked to 727 × 409 pt and the Live Caption window stayed in place on the other screen.
+
+**NOT RUN** for the new language builds in live DRM playback or new native client windows. The ongoing session was left running. Japanese and Korean native macOS labels were checked in Swift tests. Ad playback, fresh-profile playback, real translation-provider output and Web Store publication remain unverified.
+
 ## Native desktop candidate, 2026-12-24
 
 Baseline `7373775`. Local build 0.5.0 on Karios, macOS 27.3, Chrome 159.0.8154.59, Antigravity App 2.43 (agy 1.6.3), Codex desktop 26.1218.51550 (CLI 0.180.0), Node 24.24.0. This record covers local installs. Older entries below apply only to their own builds.

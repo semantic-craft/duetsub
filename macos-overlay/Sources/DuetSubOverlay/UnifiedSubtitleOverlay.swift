@@ -1,6 +1,8 @@
 import AppKit
 import DuetSubOverlayCore
 
+private let strings = OverlayStrings.current
+
 private struct CaptionLines: Equatable {
     var top = ""
     var bottom = ""
@@ -15,17 +17,17 @@ private struct CaptionLines: Equatable {
                 bottom = line.bottomText.trimmingCharacters(in: .whitespacesAndNewlines)
             }
             if includeStatus && top.isEmpty && bottom.isEmpty {
-                status = "当前字幕轨暂无文本"
+                status = strings.emptyTrack
             }
         } else if includeStatus {
             if snapshot.state != .active {
                 status = snapshot.state.label
             } else if snapshot.timeMs == nil {
-                status = "正在等待播放进度…"
+                status = strings.waitingForTime
             } else if snapshot.nextLine != nil {
-                status = "等待下一句字幕"
+                status = strings.waitingForLine
             } else {
-                status = "当前暂无字幕"
+                status = strings.noCaptions
             }
         }
     }
@@ -195,7 +197,7 @@ final class UnifiedSubtitleOverlay {
             level: pipLevel,
             clickThrough: true,
             id: OverlayAccessibilityID.pipCaptionPanel,
-            label: "DuetSub PiP Captions",
+            label: strings.pipPanel,
             kind: .pipCaption
         )
         let pipCaptionRoot = NSView(frame: NSRect(x: 0, y: 0, width: 320, height: 48))
@@ -210,8 +212,8 @@ final class UnifiedSubtitleOverlay {
         pipBackdrop.layer?.masksToBounds = true
         pipCaptionRoot.addSubview(pipBackdrop)
 
-        Self.configurePipLabel(pipTopLabel, id: OverlayAccessibilityID.pipTopCaption, label: "PiP Top Caption")
-        Self.configurePipLabel(pipBottomLabel, id: OverlayAccessibilityID.pipBottomCaption, label: "PiP Bottom Caption")
+        Self.configurePipLabel(pipTopLabel, id: OverlayAccessibilityID.pipTopCaption, label: strings.pipTop)
+        Self.configurePipLabel(pipBottomLabel, id: OverlayAccessibilityID.pipBottomCaption, label: strings.pipBottom)
         pipBackdrop.addSubview(pipTopLabel)
         pipBackdrop.addSubview(pipBottomLabel)
 
@@ -227,7 +229,7 @@ final class UnifiedSubtitleOverlay {
             level: pipLevel,
             clickThrough: false,
             id: OverlayAccessibilityID.pipControlPanel,
-            label: "DuetSub PiP Controls",
+            label: strings.pipControls,
             kind: .pipControl
         )
         pipControlWindow.acceptsMouseMovedEvents = true
@@ -252,7 +254,7 @@ final class UnifiedSubtitleOverlay {
             level: .floating,
             clickThrough: false,
             id: OverlayAccessibilityID.desktopPanel,
-            label: "DuetSub Desktop Overlay",
+            label: strings.desktopPanel,
             kind: .desktop
         )
         desktopWindow.isMovableByWindowBackground = true
@@ -272,21 +274,21 @@ final class UnifiedSubtitleOverlay {
             font: .systemFont(ofSize: 22, weight: .semibold),
             color: OverlayPalette.primaryText,
             id: OverlayAccessibilityID.desktopTopCaption,
-            label: "Desktop Top Caption"
+            label: strings.desktopTop
         )
         Self.configureDesktopLabel(
             desktopBottomLabel,
             font: .systemFont(ofSize: 17),
             color: OverlayPalette.secondaryText,
             id: OverlayAccessibilityID.desktopBottomCaption,
-            label: "Desktop Bottom Caption"
+            label: strings.desktopBottom
         )
         Self.configureDesktopLabel(
             desktopStatusLabel,
             font: .systemFont(ofSize: 14, weight: .medium),
             color: OverlayPalette.mutedText,
             id: OverlayAccessibilityID.desktopStatus,
-            label: "Desktop Status"
+            label: strings.desktopState
         )
         desktopPlate.inset.addSubview(desktopTopLabel)
         desktopPlate.inset.addSubview(desktopBottomLabel)
@@ -504,7 +506,7 @@ final class UnifiedSubtitleOverlay {
 
         let compact = PipCaptionLayout.isCompactControlStrip(for: pipFrameAX)
         let playing = snapshot.paused == false
-        let tallyLabel = snapshot.paused == true ? "已暂停" : (snapshot.siteLabel ?? snapshot.state.label)
+        let tallyLabel = snapshot.paused == true ? strings.paused : (snapshot.siteLabel ?? snapshot.state.label)
         let stripState = ControlStripState(
             context: .pip,
             compact: compact,
@@ -637,7 +639,7 @@ final class UnifiedSubtitleOverlay {
     private func renderDesktopMode(snapshot: DiagnosticsSnapshot) {
         let lines = CaptionLines(snapshot, includeStatus: true)
         let playing = snapshot.paused == false
-        let tallyLabel = snapshot.paused == true ? "已暂停" : (snapshot.siteLabel ?? snapshot.state.label)
+        let tallyLabel = snapshot.paused == true ? strings.paused : (snapshot.siteLabel ?? snapshot.state.label)
         let stripState = ControlStripState(
             context: .desktop,
             compact: false,
@@ -861,15 +863,15 @@ final class UnifiedSubtitleOverlay {
         guard let view else { return }
         let menu = NSMenu(title: "DuetSubOverlay")
         if pipOverlayActive {
-            addMenuItem("隐藏画中画字幕", action: #selector(menuHidePip), to: menu)
-            addMenuItem("切换吸附 / 自由悬浮", action: #selector(menuToggleDock), to: menu)
+            addMenuItem(strings.hidePip, action: #selector(menuHidePip), to: menu)
+            addMenuItem(strings.toggleDock, action: #selector(menuToggleDock), to: menu)
         } else {
-            addMenuItem("隐藏字幕条 (⌃⌥D)", action: #selector(menuHideDesktop), to: menu)
-            addMenuItem(lastDesktopLocked ? "解除点穿锁定 (⌃⌥L)" : "点穿锁定 (⌃⌥L)", action: #selector(menuToggleLock), to: menu)
-            addMenuItem("重置位置", action: #selector(menuResetPosition), to: menu)
+            addMenuItem(strings.hideMenu, action: #selector(menuHideDesktop), to: menu)
+            addMenuItem(lastDesktopLocked ? strings.unlockMenu : strings.lockMenu, action: #selector(menuToggleLock), to: menu)
+            addMenuItem(strings.resetPosition, action: #selector(menuResetPosition), to: menu)
         }
         menu.addItem(.separator())
-        addMenuItem("彻底退出 DuetSubOverlay", action: #selector(menuQuit), to: menu)
+        addMenuItem(strings.quitOverlay, action: #selector(menuQuit), to: menu)
         NSMenu.popUpContextMenu(menu, with: event, for: view)
     }
 

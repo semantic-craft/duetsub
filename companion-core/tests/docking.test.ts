@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { DockOwnership, bindDesktopTokens, createDesktopTokens, issueDesktopBootstrap } from '../server/docking';
+import { translate } from '../ui/locale';
 import { DockingController } from '../ui/docking';
 import { type DockMessage } from '../../src/companion/protocol';
 
@@ -110,8 +111,12 @@ describe('desktop ownership', () => {
     const retry = ui.request();
     ui.receive({ ...frame, docking: { kind: 'rejected', marker: sent.at(-1)!.marker, claim: 2, reason: 'permission' } });
     expect(await retry).toBe(false);
-    expect(changed).toHaveBeenLastCalledWith('unavailable', expect.stringContaining('DS → 打开吸附权限设置'));
-    expect(changed).toHaveBeenLastCalledWith('unavailable', expect.stringContaining('Chrome 和当前客户端'));
+    expect(changed).toHaveBeenLastCalledWith('unavailable', 'dockPermission');
+    const reason = changed.mock.lastCall![1];
+    expect(translate(reason)).toContain('DS → 打开吸附权限设置');
+    expect(translate(reason)).toContain('Chrome 和当前客户端');
+    expect(translate(reason, 'ja')).toContain('DS → 吸着の権限設定を開く');
+    expect(translate(reason, 'ko')).toContain('DS → 자동 배치 권한 설정 열기');
     ui.dispose();
     expect(vi.getTimerCount()).toBe(0);
   });

@@ -17,6 +17,10 @@ export function subtitleTranslationSystemPrompt(
     ? 'Translate into natural Traditional Chinese (zh-Hant), never Simplified Chinese.'
     : targetLanguage === 'zh-Hans'
     ? 'Translate into natural Simplified Chinese (zh-Hans), never Traditional Chinese.'
+    : targetLanguage === 'ja'
+    ? 'Translate into natural Japanese (ja). Match the relationship and register, including honorifics and sentence endings.'
+    : targetLanguage === 'ko'
+    ? 'Translate into natural Korean (ko). Preserve speech levels, forms of address, and natural Korean word spacing.'
     : 'Translate into natural English.';
   const domain = profile === 'film-tv'
     ? [
@@ -34,7 +38,7 @@ export function subtitleTranslationSystemPrompt(
     : targetLanguage === 'zh-Hans'
     ? 'Before output, replace any Traditional Chinese forms with Simplified forms.'
     : undefined;
-  const terminology = profile !== 'youtube'
+  const terminology = profile !== 'youtube' || targetLanguage === 'ja' || targetLanguage === 'ko'
     ? undefined
     : targetLanguage === 'zh-Hant'
     ? 'For workflow language, translate "authoritative" or "source of truth" naturally as 以鎖定檔為準, 鎖定檔是唯一依據, or an equivalent—not 權威 or merely 準確.'
@@ -61,6 +65,10 @@ export function subtitleTranslationSystemPrompt(
         '"And I-I pass out\\non top of her" means "然后我昏了过去，倒在她身上。" Keep both pass out and on top of her.',
         '"Open your ears.\\nWhy don’t you try\\nto be a man?" means "竖起耳朵听。你为什么不试着像个男人一样？" Translate every line.',
       ]
+    : targetLanguage === 'ja'
+    ? ['"Hold on, I haven’t finished yet." means "待って、まだ話は終わってないよ。"']
+    : targetLanguage === 'ko'
+    ? ['"Hold on, I haven’t finished yet." means "잠깐만, 아직 내 말 안 끝났어."']
     : [
         '"嘿，快看，快看。\\n快点，各位。" means "Hey, look, look. Come on, guys." Translate both commands and the address term.',
         '"蒂芬妮环路455号可能有一辆失窃车辆。" means "Possible stolen vehicle at 455 Tiffany Circle." Do not reduce the report to the address alone.',
@@ -112,12 +120,11 @@ export function subtitleTranslationSystemPrompt(
     'because you don’t know',
     '%%',
     'how not to be one.',
-    'Valid zh-Hans translation:',
-    '你就是个警察，',
-    '%%',
-    '因为你不知道',
-    '%%',
-    '怎么才能不当警察。',
+    ...(targetLanguage === 'ja'
+      ? ['Valid Japanese translation:', '君が警官なのは', '%%', 'ほかの生き方を', '%%', '知らないからだ。']
+      : targetLanguage === 'ko'
+      ? ['Valid Korean translation:', '네가 경찰인 건', '%%', '경찰이 아닌 삶을', '%%', '어떻게 사는지 모르기 때문이야.']
+      : ['Valid zh-Hans translation:', '你就是个警察，', '%%', '因为你不知道', '%%', '怎么才能不当警察。']),
     '',
     'SEMANTIC COMPLETENESS EXAMPLES',
     ...semanticExamples,
@@ -136,6 +143,8 @@ export function subtitleTranslationUserPrompt(
     ? 'Traditional Chinese (zh-Hant)'
     : targetLanguage === 'zh-Hans'
     ? 'Simplified Chinese (zh-Hans)'
+    : targetLanguage === 'ja' ? 'Japanese (ja)'
+    : targetLanguage === 'ko' ? 'Korean (ko)'
     : 'English';
   return [
     `Translate to ${target} (output translation only):`,

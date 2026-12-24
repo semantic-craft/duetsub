@@ -18,6 +18,21 @@ export interface LoadedLanguagePairPreference {
   readonly stored: boolean;
 }
 
+// Use the resolved interface language only until the viewer chooses a pair.
+export function localizedPair(
+  loaded: LoadedLanguagePairPreference,
+  language: string,
+): LoadedLanguagePairPreference {
+  if (loaded.stored) return loaded;
+  const bottom = language.split('-')[0]?.toLowerCase();
+  return {
+    preference: bottom === 'ja' || bottom === 'ko'
+      ? { version: 1, top: 'en', bottom }
+      : DEFAULT_LANGUAGE_PAIR_PREFERENCE,
+    stored: false,
+  };
+}
+
 export async function loadLanguagePairPreference(
   storage: OfficialPairStoragePort,
 ): Promise<LoadedLanguagePairPreference> {

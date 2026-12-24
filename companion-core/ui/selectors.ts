@@ -79,6 +79,7 @@ export interface PaneActionPolicyState {
   readonly pinnedTabId: number | null;
   readonly tabs: readonly Pick<TabSummary, 'tabId'>[];
   readonly hasSnapshot: boolean;
+  readonly needsExtensionUpdate?: boolean;
   readonly autoFollowPaused: boolean;
   readonly pipActive: boolean;
   readonly dockStatus: DockStatus;
@@ -233,10 +234,12 @@ export function evaluatePaneActionPolicy(
         : checkKnownTabId(state, action.tabId);
 
     case 'prompt-pip':
+      if (state.needsExtensionUpdate) return deny('Update the DuetSub extension and reload the video page');
       if (state.activeTabId === null) return NO_ACTIVE_TAB;
       return state.pipActive ? deny('Picture-in-Picture is already active') : ALLOW;
 
     case 'exit-pip':
+      if (state.needsExtensionUpdate) return deny('Update the DuetSub extension and reload the video page');
       if (state.activeTabId === null) return NO_ACTIVE_TAB;
       return state.pipActive ? ALLOW : PIP_INACTIVE;
 

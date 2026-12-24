@@ -96,3 +96,30 @@ it('cannot expand an attached subset using a guessed cue ID, original UUID or re
   for (const refs of [[], [a, 'cue-1', c, d], [a, a], [d, c]])
     expect(await readCitation(original.id, refs, dir)).toBeNull();
 });
+
+it('localizes native settings and view errors per request without changing saved choices', async () => {
+  const server = new McpServer({ name: 'test', version: '1' });
+  registerSettings(server, await temporaryLibrary());
+  const client = await connect(server);
+  const hub = new CompanionHub({ sessionFilePath: null });
+  const panel = await connect(createCompanionMcpServer({
+    hub, adapter: codex, loadPaneHtml: async () => '<html lang="en"></html>',
+  }));
+  for (const [tag, title, message] of [
+    ['ja-JP', '下段の言語', 'デスクトップアプリで開いてください'],
+    ['ko-KR', '아래쪽 자막 언어', '데스크톱 앱에서 열어 주세요'],
+    ['zh-CN', '次行语言', 'Desktop view required'],
+  ]) {
+    const _meta = { 'openai/locale': tag };
+    const settings = await client.callTool({ name: 'settings.read', arguments: {}, _meta });
+    expect(settings.structuredContent).toMatchObject({
+      schema: { properties: { bottomLanguage: { title } } },
+      values: { topLanguage: '', bottomLanguage: '' },
+    });
+    const rejected = await panel.callTool({ name: 'duetsub_bootstrap', arguments: {}, _meta });
+    expect(rejected).toMatchObject({
+      isError: true, content: [{ type: 'text', text: message }],
+      _meta: { duetsubError: 'Desktop view required' },
+    });
+  }
+});
