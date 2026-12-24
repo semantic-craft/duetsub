@@ -145,9 +145,9 @@ export function findSiteUiTarget(siteId: SiteId): SiteUiTarget | undefined {
           ? readMaxContentIdentity(window.location.href)
           : siteId === 'netflix'
             ? readNetflixWatchIdentity(window.location.href)
-          : siteId === 'disneyplus'
-            ? readDisneyContentIdentity(window.location.href)
-          : undefined,
+            : siteId === 'disneyplus'
+              ? readDisneyContentIdentity(window.location.href)
+              : youtubeVideoIdFromUrl(window.location.href),
   };
 }
 

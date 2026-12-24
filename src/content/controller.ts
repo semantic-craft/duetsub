@@ -238,6 +238,12 @@ class PlaybackController {
       getVideo: () => this.video,
       getPlaybackTimeMs: () => this.#playbackTimeMs(),
       getGeneration: () => this.#currentGeneration(),
+      isCurrentSource: (episodeKey) => {
+        const current = findSiteUiTarget(siteId);
+        return current?.video === this.video &&
+          current.contentIdentity === this.#state.contentIdentity &&
+          resolveCompanionEpisodeKey(siteId, current.contentIdentity, window.location.href) === episodeKey;
+      },
       getPaused: () => this.video.paused || this.#state.suspension !== 'none',
       onPromptPip: () => this.#showPipPrompt(),
     });
@@ -591,6 +597,8 @@ class PlaybackController {
       return false;
     }
     this.#cancelTranslations();
+    this.#state = reducePlaybackLifecycle(this.#state, { type: 'selection-replaced' });
+    this.#bindAdapterGeneration();
     this.#topCues = snapshot.topCues;
     this.#bottomCues = snapshot.bottomCues;
     this.#topLanguage = snapshot.topLanguage;
@@ -1379,6 +1387,9 @@ class PlaybackController {
       }
       if (response.status === 'aborted') return;
       if (replaceBottom) {
+        this.#state = reducePlaybackLifecycle(this.#state, { type: 'selection-replaced' });
+        this.#bindAdapterGeneration();
+        generation = this.#currentGeneration();
         this.#bottomCues = [];
         this.#bottomLanguage = plan.targetLanguage;
         this.#bottomMachineTranslated = true;
@@ -1519,6 +1530,8 @@ class PlaybackController {
       enabled: this.#state.enabled,
       siteId: this.#siteId,
       title,
+      // Prime exposes only a display title, which may be identical across episodes.
+      episodeVerified: this.#siteId !== 'primevideo' && this.#state.contentIdentity !== undefined,
       episodeKey: resolveCompanionEpisodeKey(
         this.#siteId,
         this.#state.contentIdentity,

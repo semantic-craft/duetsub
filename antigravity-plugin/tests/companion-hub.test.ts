@@ -192,6 +192,15 @@ function expectUpgradeStatus(
   });
 }
 
+function target(targetTabId: number, rawTabId = targetTabId) {
+  return {
+    targetTabId,
+    expectedEpisodeKey: `ep-${rawTabId}`,
+    expectedContentGeneration: 1,
+    expectedSelectionGeneration: 0,
+  };
+}
+
 function makeSnapshot(
   tabId: number,
   overrides: Partial<SessionSnapshotMessage> = {},
@@ -203,6 +212,7 @@ function makeSnapshot(
     siteId: 'netflix',
     title: `Show ${tabId}`,
     episodeKey: `ep-${tabId}`,
+    selectionGuard: true,
     generation: {
       contentGeneration: 1,
       selectionGeneration: 0,
@@ -625,7 +635,7 @@ describe('CompanionHub and MCP App server', () => {
               };
 
       const start = performance.now();
-      pane.send(command);
+      pane.send({ ...command, ...target(101) });
       const ack = await pane.nextMessage(
         (msg): msg is CommandAckMessage =>
           msg.type === 'command-ack' && msg.cmdId === cmdId,
@@ -689,6 +699,7 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'cmd-timeout',
+      ...target(5),
       action: 'toggle-play',
     });
     const timeoutAck = await pane.nextMessage(
@@ -814,7 +825,7 @@ describe('CompanionHub and MCP App server', () => {
         await pane.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'tab-list' && msg.tabs.length === 1);
       }
       const worker = await connect();
-      worker.send(makeSnapshot(42));
+      worker.send(makeSnapshot(42, { browserSessionId: 'session A' }));
       const list = await pane.nextMessage(
         (msg): msg is TabListMessage => msg.type === 'tab-list' && msg.tabs.length === (collision ? 2 : 1),
       );
@@ -828,7 +839,7 @@ describe('CompanionHub and MCP App server', () => {
       await vi.waitFor(() => expect(hub.getDiagnostics().extensionConnections).toBe(collision ? 1 : 0));
 
       const restarted = await connect();
-      restarted.send(makeSnapshot(42, { topLang: 'ja' }));
+      restarted.send(makeSnapshot(42, { browserSessionId: 'session A', browserPinned: true, topLang: 'ja' }));
       restarted.send({ version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: 1 });
       await restarted.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'pong');
       expect(hub.getBootstrapPayload()).toMatchObject({
@@ -836,7 +847,7 @@ describe('CompanionHub and MCP App server', () => {
         tabList: { activeTabId: route, pinnedTabId: route, tabs: list.tabs },
       });
 
-      pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'companion-command', cmdId: 'resumed', action: 'toggle-play' });
+      pane.send({ version: COMPANION_PROTOCOL_VERSION, type: 'companion-command', cmdId: 'resumed', action: 'toggle-play', ...target(route, 42) });
       const command = await restarted.nextMessage((msg): msg is CompanionWireMessage => msg.type === 'companion-command');
       expect(command).toMatchObject({ cmdId: 'resumed', targetTabId: 42 });
       restarted.send({
@@ -1213,7 +1224,7 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'pip-1',
-      targetTabId: 11,
+      ...target(11),
       action: 'prompt-pip',
     });
     const ack1 = await pane.nextMessage(
@@ -1248,7 +1259,7 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'pip-expired',
-      targetTabId: 11,
+      ...target(11),
       action: 'prompt-pip',
     });
     await pane.nextMessage(
@@ -1267,7 +1278,7 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'pip-throw',
-      targetTabId: 11,
+      ...target(11),
       action: 'prompt-pip',
     });
     await pane.nextMessage(
@@ -1319,7 +1330,7 @@ describe('CompanionHub and MCP App server', () => {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'pip-delay-1',
-      targetTabId: 11,
+      ...target(11),
       action: 'prompt-pip',
     });
     await pane.nextMessage(
@@ -1701,14 +1712,14 @@ describe('CompanionHub and MCP App server', () => {
     expect(focusAck.ok).toBe(true);
     expect(focusSpy).toHaveBeenCalledTimes(1);
 
-    const seekAck = await hub.dispatchLocalCommand({ action: 'seek-to', timeMs: 9_000 });
+    const seekAck = await hub.dispatchLocalCommand({ action: 'seek-to', timeMs: 9_000 }, target(10));
     expect(seekAck).toMatchObject({ ok: true, appliedTimeMs: 9_000 });
 
     respondToCommands = false;
-    const timeoutAck = await hub.dispatchLocalCommand({ action: 'toggle-play' });
+    const timeoutAck = await hub.dispatchLocalCommand({ action: 'toggle-play' }, target(10));
     expect(timeoutAck).toMatchObject({ ok: false, error: 'command-timeout' });
 
-    const pendingBeforeStop = hub.dispatchLocalCommand({ action: 'toggle-play' });
+    const pendingBeforeStop = hub.dispatchLocalCommand({ action: 'toggle-play' }, target(10));
     await hub.stop();
     expect(await pendingBeforeStop).toMatchObject({
       ok: false,
@@ -1764,11 +1775,11 @@ describe('CompanionHub and MCP App server', () => {
       ),
       dispatchCompanionCommand(
         { sessionFilePath },
-        { action: 'seek-to', timeMs: 6_500 },
+        { action: 'seek-to', timeMs: 6_500, ...target(7) },
       ),
       dispatchCompanionCommand(
         { credentials: bootstrap },
-        { action: 'toggle-play' },
+        { action: 'toggle-play', ...target(7) },
       ),
       fetchCompanionRuntimeState({ sessionFilePath }),
     ]);

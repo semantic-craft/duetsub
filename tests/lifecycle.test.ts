@@ -74,6 +74,13 @@ describe('playback lifecycle', () => {
     expect(acceptPlaybackGeneration(changed, oldStatus)).toBeUndefined();
   });
 
+  it('invalidates old selections on an in-place track replacement without resuming an ad', () => {
+    const duringAd = reducePlaybackLifecycle(readyLifecycle(), { type: 'ad-entered' });
+    const next = reducePlaybackLifecycle(duringAd, { type: 'selection-replaced' });
+    expect(next).toEqual({ ...duringAd, selectionGeneration: duringAd.selectionGeneration + 1 });
+    expect(acceptPlaybackGeneration(next, bindPlaybackGeneration(duringAd, 1))).toBeUndefined();
+  });
+
   it('invalidates the current acquisition when official tracks are manually reloaded', () => {
     const ready = readyLifecycle();
     const oldCues = bindPlaybackGeneration(ready, ['cached cue']);

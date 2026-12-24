@@ -20,6 +20,7 @@ import {
   COMPANION_PROTOCOL_VERSION,
   COMPANION_STABLE_EXTENSION_ID,
   COMPANION_STORE_EXTENSION_ID,
+  matchesPlaybackSource,
   parseCompanionWireMessage,
   type CommandAckMessage,
   type CommandEpisodeExpectation,
@@ -121,6 +122,7 @@ interface ExtensionConnection extends Connection {
   readonly routedTabs: Map<number, number>;
   readonly peerPort?: number;
   browserPid?: number;
+  browserSessionId?: string;
 }
 
 interface PaneConnection extends Connection {
@@ -440,6 +442,9 @@ export class CompanionHub {
       ...(target.expectedContentGeneration === undefined
         ? {}
         : { expectedContentGeneration: target.expectedContentGeneration }),
+      ...(target.expectedSelectionGeneration === undefined
+        ? {}
+        : { expectedSelectionGeneration: target.expectedSelectionGeneration }),
     };
     return new Promise<CommandAckMessage>((resolve) => {
       this.dispatchCommand({ kind: 'local', resolve }, command);
@@ -705,7 +710,11 @@ export class CompanionHub {
     let routedTabId = rawTabId;
     const directOwner = this.tabOwners.get(rawTabId);
     const isReclaimable = (owner: TabOwner): boolean =>
-      owner.rawTabId === rawTabId && !this.connections.has(owner.extension.socket);
+      owner.rawTabId === rawTabId &&
+      !this.connections.has(owner.extension.socket) &&
+      owner.extension.browserSessionId === extension.browserSessionId &&
+      (extension.browserSessionId !== undefined ||
+        owner.extension.routedTabs.get(rawTabId) !== this.arbitratorState.pinnedTabId);
     const previous = directOwner !== undefined && isReclaimable(directOwner)
       ? [rawTabId, directOwner] as const
       : [...this.tabOwners].find(([, owner]) => isReclaimable(owner));
@@ -729,6 +738,10 @@ export class CompanionHub {
     extension: ExtensionConnection,
     message: SessionSnapshotMessage | PlaybackTickMessage | TabClosedMessage,
   ): void {
+    if (message.type === 'session-snapshot') {
+      if (extension.routedTabs.size === 0) extension.browserSessionId = message.browserSessionId;
+      if (extension.browserSessionId !== message.browserSessionId) return;
+    }
     const rawTabId = message.tabId;
     let routedTabId = extension.routedTabs.get(rawTabId);
     if (routedTabId === undefined) {
@@ -739,6 +752,14 @@ export class CompanionHub {
       routedTabId = this.allocateTabId(extension, rawTabId);
     }
     const routed = { ...message, tabId: routedTabId };
+    const restorePin = message.type === 'session-snapshot' &&
+      message.browserSessionId !== undefined && message.browserPinned === true &&
+      this.arbitratorState.pinnedTabId === null;
+    if (routed.type === 'session-snapshot') {
+      // Session-scoped routing details never need to reach a pane or agent.
+      delete routed.browserSessionId;
+      delete routed.browserPinned;
+    }
     const previousPipActive =
       routed.type === 'playback-tick' &&
       this.arbitratorState.tabs.get(routedTabId)?.lastTick?.pip?.active === true;
@@ -763,7 +784,14 @@ export class CompanionHub {
       this.tabOwners.delete(routedTabId);
     }
     this.arbitratorState = result.state;
-    this.broadcastArbitratorUpdate(result, routed);
+    if (restorePin) {
+      const pinned = reduceArbitrator(result.state, { type: 'pin-tab', tabId: routedTabId });
+      if (pinned.accepted) this.arbitratorState = pinned.state;
+      this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
+      this.broadcastActiveTabState();
+    } else {
+      this.broadcastArbitratorUpdate(result, routed);
+    }
 
     if (
       routed.type === 'playback-tick' &&
@@ -838,6 +866,19 @@ export class CompanionHub {
         return;
       }
 
+      const previousId = this.arbitratorState.pinnedTabId;
+      const before = previousId === null ? undefined : this.tabOwners.get(previousId);
+      const after = command.tabId === null ? undefined : this.tabOwners.get(command.tabId);
+      if (after && !this.connections.has(after.extension.socket)) {
+        this.rejectCommand(responder, command.cmdId, 'extension-disconnected');
+        return;
+      }
+      if (before?.extension.browserSessionId && before.extension !== after?.extension) {
+        this.sendJson(before.extension.socket, { ...command, tabId: null });
+      }
+      if (after?.extension.browserSessionId) {
+        this.sendJson(after.extension.socket, { ...command, tabId: after.rawTabId });
+      }
       this.arbitratorState = result.state;
       this.broadcastToPanes(selectTabListMessage(this.arbitratorState));
       if (result.activeTabChanged) {
@@ -884,6 +925,13 @@ export class CompanionHub {
     const owner = this.tabOwners.get(targetTabId);
     if (owner === undefined) {
       this.rejectCommand(responder, command.cmdId, 'unknown-tab');
+      return;
+    }
+    const tab = this.arbitratorState.tabs.get(targetTabId);
+    if (command.action !== 'focus-tab' &&
+      (command.targetTabId !== this.arbitratorState.activeTabId ||
+       !matchesPlaybackSource(command, tab))) {
+      this.rejectCommand(responder, command.cmdId, tab?.selectionGuard ? 'stale-episode' : 'action-not-allowed');
       return;
     }
     const { extension, rawTabId } = owner;
@@ -955,6 +1003,15 @@ export class CompanionHub {
     ack: CommandAckMessage,
   ): void {
     if (responder.kind === 'pane') {
+      if (!ack.ok && (ack.error === 'stale-episode' || ack.error === 'command-timeout')) {
+        const socket = responder.pane.socket;
+        this.sendJson(socket, selectTabListMessage(this.arbitratorState));
+        const active = getActiveTab(this.arbitratorState);
+        if (active) {
+          this.sendActiveSnapshot(socket, active);
+          if (active.lastTick) this.sendJson(socket, active.lastTick);
+        }
+      }
       this.sendJson(responder.pane.socket, ack);
       return;
     }
@@ -1253,6 +1310,8 @@ function toSessionSnapshotMessage(tab: ArbitratedTab): SessionSnapshotMessage {
     siteId: tab.siteId,
     title: tab.title,
     episodeKey: tab.episodeKey,
+    episodeVerified: tab.episodeVerified,
+    selectionGuard: tab.selectionGuard,
     generation: tab.generation,
     topLang: tab.topLang,
     bottomLang: tab.bottomLang,
