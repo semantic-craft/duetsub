@@ -236,13 +236,8 @@ export function mountDesktop(
           case 'replay': {
             const snap = (await backend.getState()).activeSnapshot;
             if (keys.get(view) === 'card' && !r.lines) return fail('引用不完整');
-            const cited = r.lines ? await readCitation(r.id, r.lines) : undefined;
-            if (cited === null) return fail('引用已失效');
-            const command = await resolveReplay(
-              r.id,
-              snap,
-              cited?.lines.map((line) => line.id),
-            );
+            const command = await resolveReplay(r.id, snap, r.lines);
+            if (command === 'invalid-citation') return fail('引用已失效');
             if (!command) return fail('请先打开原剧集并切回相同字幕。无法确认时不会跳播。');
             const { action, timeMs, ...guard } = command;
             const ack = await backend.dispatchCommand({ action, timeMs }, guard);
