@@ -22,6 +22,16 @@ final class DockLayoutEngineTests: XCTestCase {
         XCTAssertEqual(ChromeFloat.video(in: [unknown])?.frame, window)
     }
 
+    func testLocalizedChromeCaptionCannotBecomeTheVideoTarget() {
+        for (label, video) in [("自動字幕起こし", "ピクチャー イン ピクチャー"), ("실시간 자막", "화면 속 화면")] {
+            let caption = ChromeFloat(frame: window, title: label)
+            let pip = ChromeFloat(frame: slot, title: video)
+            XCTAssertNil(ChromeFloat.video(in: [caption]))
+            XCTAssertEqual(ChromeFloat.video(in: [caption, ChromeFloat(frame: slot, title: nil)])?.frame, slot)
+            XCTAssertEqual(ChromeFloat.video(in: [ChromeFloat(frame: window, title: nil), pip])?.frame, slot)
+        }
+    }
+
     func testFitsActualSlotWithoutRightEdgeOrScaleAssumptions() throws {
         XCTAssertEqual(region.target(nil), slot)
         let secondary = DockScreenBounds(x: -1280, y: -245, width: 1280, height: 720)

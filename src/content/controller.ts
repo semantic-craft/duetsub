@@ -155,6 +155,10 @@ class PlaybackController {
   #bottomLanguage = DEFAULT_LANGUAGE_PAIR_PREFERENCE.bottom;
   #languagePairPreference = DEFAULT_LANGUAGE_PAIR_PREFERENCE;
   #hasSavedLanguagePairPreference = false;
+  #localeChangedPair = false;
+  #hydrating = true;
+  #pendingToggle = false;
+  #pendingLanguage: UiLanguage | undefined;
   #topMachineTranslated = false;
   #bottomMachineTranslated = false;
   #readyStatus = uiMessage('status.readyDefault');
@@ -281,7 +285,16 @@ class PlaybackController {
       UPDATE_INTERVAL_MS,
     );
     this.#render();
-    void this.#hydrate();
+    void this.#hydrate().catch(() => {
+      if (this.#destroyed) return;
+      this.#hydrating = false;
+      this.#localeChangedPair = true;
+      this.#languagePairPreference = localizedPair({
+        stored: false, preference: DEFAULT_LANGUAGE_PAIR_PREFERENCE,
+      }, this.#uiLanguage).preference;
+      this.#status = uiMessage('status.acquisitionFailed');
+      this.#render();
+    });
   }
 
   reconcile(target: SiteUiTarget): boolean {
@@ -376,22 +389,31 @@ class PlaybackController {
       loadLanguagePairPreference(chrome.storage.local),
       loadUiLanguage(chrome.storage.local, browserLanguages()),
     ]);
-    if (this.#destroyed || revision !== this.#interactionRevision) return;
-
-    this.#languagePairPreference = localizedPair(languagePair, uiLanguage).preference;
+    if (this.#destroyed) return;
+    this.#hydrating = false;
+    // An adapter reset may have changed the episode, but preferences are global.
+    if (revision !== this.#interactionRevision && this.#hasSavedLanguagePairPreference) return;
+    this.#uiLanguage = this.#pendingLanguage ?? uiLanguage;
+    this.#localeChangedPair = this.#pendingLanguage !== undefined && !languagePair.stored;
+    this.#languagePairPreference = localizedPair(languagePair, this.#uiLanguage).preference;
     this.#hasSavedLanguagePairPreference = languagePair.stored;
     this.#topLanguage = this.#languagePairPreference.top;
     this.#bottomLanguage = this.#languagePairPreference.bottom;
-    this.#uiLanguage = uiLanguage;
     this.#state = reducePlaybackLifecycle(this.#state, {
       type: 'hydrate',
       enabled: stored[this.#storageKey] === true,
     });
-    if (this.#state.enabled) this.#loadTracks();
+    if (this.#pendingToggle) this.#toggle();
+    else if (this.#state.enabled) this.#loadTracks();
     else this.#render();
   }
 
   #toggle(): void {
+    // A click can arrive before storage. Never acquire a fallback track speculatively.
+    if (this.#hydrating) {
+      this.#pendingToggle = !this.#pendingToggle;
+      return;
+    }
     this.#interactionRevision += 1;
     this.#state = reducePlaybackLifecycle(this.#state, { type: 'toggle' });
     void chrome.storage.local.set({
@@ -527,6 +549,7 @@ class PlaybackController {
   }
 
   #reloadOfficialTracks(): void {
+    this.#localeChangedPair = false;
     this.#interactionRevision += 1;
     this.#acquisitionRevision += 1;
     if (
@@ -633,6 +656,7 @@ class PlaybackController {
     this.#acquisitionRevision += 1;
     this.#languagePairPreference = preference;
     this.#hasSavedLanguagePairPreference = true;
+    this.#localeChangedPair = false;
     this.#state = reducePlaybackLifecycle(this.#state, {
       type: 'selection-changed',
     });
@@ -673,7 +697,7 @@ class PlaybackController {
     this.#adapter.start();
   }
 
-  readonly #onAdapterTracks = (tracks: TrackInfo[]) => {
+  readonly #onAdapterTracks = (tracks: readonly TrackInfo[]) => {
     if (this.#destroyed) return;
     this.#tracks = tracks;
     if (!this.#state.enabled) {
@@ -692,7 +716,7 @@ class PlaybackController {
       }).kind !== 'ready';
     if (
       !youtubeFallback &&
-      (this.#hasSavedLanguagePairPreference ||
+      (this.#localeChangedPair || this.#hasSavedLanguagePairPreference ||
         !isDefaultLanguagePair(this.#languagePairPreference) ||
         this.#siteId === 'max')
     ) {
@@ -1121,7 +1145,39 @@ class PlaybackController {
       changes[UI_LANGUAGE_STORAGE_KEY].newValue,
       browserLanguages(),
     );
-    this.#render();
+    if (this.#hydrating) {
+      this.#pendingLanguage = this.#uiLanguage;
+      return;
+    }
+    const { preference } = localizedPair({
+      stored: this.#hasSavedLanguagePairPreference,
+      preference: this.#languagePairPreference,
+    }, this.#uiLanguage);
+    if (preference.bottom === this.#languagePairPreference.bottom) {
+      this.#render();
+      return;
+    }
+
+    // An interface change is never consent to start automatic fallback translation.
+    this.#localeChangedPair = true;
+    this.#languagePairPreference = preference;
+    this.#interactionRevision += 1;
+    this.#acquisitionRevision += 1;
+    const suspended = this.#state.suspension;
+    this.#state = reducePlaybackLifecycle(this.#state, { type: 'selection-changed' });
+    this.#clearSelectedPair();
+    this.#bindAdapterGeneration();
+    if (suspended === 'ad-suspended' || suspended === 'clock-reset' || suspended === 'seek-flush') {
+      this.#state = { ...this.#state, suspension: suspended };
+      this.#render();
+    } else if (!this.#state.enabled) {
+      this.#status = pairMessage('status.disabledSelectedPair', preference);
+      this.#render();
+    } else if (this.#tracks.length && this.#adapter) {
+      this.#onAdapterTracks(this.#tracks);
+    } else {
+      this.#loadTracks();
+    }
   };
 
   readonly #onMessage = (event: MessageEvent<unknown>) => {
