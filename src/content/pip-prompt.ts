@@ -1,3 +1,4 @@
+import { translate, type UiLanguage } from '../i18n';
 import { toggleNativePictureInPicture } from './companion-bridge';
 
 export const PIP_PROMPT_TIMEOUT_MS = 15_000;
@@ -7,6 +8,7 @@ export interface PipPromptHandle {
 }
 
 export interface PipPromptOptions {
+  readonly language?: UiLanguage;
   readonly onEnterPip?: () => void;
   readonly onDismiss?: () => void;
   readonly timeoutMs?: number;
@@ -17,7 +19,9 @@ export function showPipPrompt(
   video: HTMLVideoElement,
   options: PipPromptOptions = {},
 ): PipPromptHandle {
+  const language = options.language ?? 'zh-Hans';
   const host = document.createElement('div');
+  host.lang = language;
   host.dataset.duetsubPipPrompt = '';
 
   const shadow = host.attachShadow({ mode: 'open' });
@@ -27,18 +31,18 @@ export function showPipPrompt(
   const pill = document.createElement('div');
   pill.className = 'pill';
   pill.setAttribute('role', 'dialog');
-  pill.setAttribute('aria-label', '开启画中画提示');
+  pill.setAttribute('aria-label', translate(language, 'pip.prompt'));
 
   const actionBtn = document.createElement('button');
   actionBtn.type = 'button';
   actionBtn.className = 'action';
-  actionBtn.textContent = '点击开启画中画 · 开启后自动返回写代码';
+  actionBtn.textContent = translate(language, 'pip.action');
 
   const closeBtn = document.createElement('button');
   closeBtn.type = 'button';
   closeBtn.className = 'close';
   closeBtn.textContent = '×';
-  closeBtn.setAttribute('aria-label', '关闭提示');
+  closeBtn.setAttribute('aria-label', translate(language, 'pip.dismiss'));
 
   pill.append(actionBtn, closeBtn);
   shadow.append(style, pill);
@@ -128,7 +132,7 @@ const PIP_PROMPT_CSS = `
     z-index: 2147483647;
     transform: translateX(-50%);
     pointer-events: auto;
-    font-family: system-ui, -apple-system, "PingFang SC", "Segoe UI", sans-serif;
+    font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   }
 
   @keyframes duetsub-pip-enter {
@@ -146,6 +150,7 @@ const PIP_PROMPT_CSS = `
     display: inline-flex;
     align-items: center;
     gap: 8px;
+    box-sizing: border-box;
     max-width: min(92vw, 440px);
     padding: 6px 8px 6px 14px;
     border: 1px solid rgb(255 194 75 / 34%);
@@ -181,10 +186,12 @@ const PIP_PROMPT_CSS = `
     font-size: 13px;
     font-weight: 600;
     line-height: 1.3;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
   .action::before {
+    flex-shrink: 0;
     width: 7px;
     height: 7px;
     border-radius: 50%;
@@ -203,6 +210,7 @@ const PIP_PROMPT_CSS = `
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    flex-shrink: 0;
     width: 24px;
     height: 24px;
     border-radius: 50%;

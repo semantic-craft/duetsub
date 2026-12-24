@@ -1256,6 +1256,7 @@ class PlaybackController {
     if (this.#destroyed) return;
     this.#pipPrompt?.dismiss();
     const handle = showPipPrompt(this.#player, this.video, {
+      language: this.#uiLanguage,
       onEnterPip: () => {
         if (this.#destroyed) return;
         this.#syncCompanionTick(this.#playbackTimeMs(), true);

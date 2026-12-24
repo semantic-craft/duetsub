@@ -1597,6 +1597,7 @@ describe('PiP toggle menu integration and i18n', () => {
     }> = [];
 
     class MiniNode {
+      lang = '';
       readonly tagName: string;
       readonly dataset: Record<string, string> = {};
       readonly style: Record<string, string> = {};
@@ -1677,6 +1678,7 @@ describe('PiP toggle menu integration and i18n', () => {
 
     let pipElement: unknown = null;
     const documentElement = new MiniNode('html');
+    const options: MiniNode[] = [];
     vi.stubGlobal('document', {
       documentElement,
       get pictureInPictureElement() {
@@ -1685,6 +1687,7 @@ describe('PiP toggle menu integration and i18n', () => {
       createElement(tag: string) {
         const node = new MiniNode(tag);
         if (tag === 'button') createdButtons.push(node);
+        if (tag === 'option') options.push(node);
         return node;
       },
       addEventListener() {},
@@ -1720,6 +1723,18 @@ describe('PiP toggle menu integration and i18n', () => {
     expect(pipButton).toBeDefined();
 
     const pref = { version: 1 as const, top: 'en', bottom: 'zh-Hant' };
+    const catalog = [{ language: 'en', label: 'English' }];
+    view.render(true, 'ready', 'ja', catalog, pref);
+    expect(options.at(-1)?.textContent).toBe('英語 · en');
+    expect(pipButton?.textContent).toBe('ピクチャー イン ピクチャー');
+    expect(anchor.children[0].lang).toBe('ja');
+    expect(documentElement.children[0].lang).toBe('ja');
+    view.render(true, 'ready', 'ko', catalog, pref);
+    expect(options.at(-1)?.textContent).toBe('영어 · en');
+    expect(pipButton?.textContent).toBe('PIP 모드');
+    expect(anchor.children[0].lang).toBe('ko');
+    expect(documentElement.children[0].lang).toBe('ko');
+
     view.render(true, 'ready', 'zh-Hans', [], pref);
     expect(pipButton?.textContent).toBe('画中画');
 
@@ -2047,6 +2062,7 @@ describe('PiP toggle menu integration and i18n', () => {
     vi.useFakeTimers();
 
     class PromptNode {
+      lang = '';
       readonly tagName: string;
       readonly dataset: Record<string, string> = {};
       readonly attributes = new Map<string, string>();
@@ -2137,8 +2153,11 @@ describe('PiP toggle menu integration and i18n', () => {
     showPipPrompt(
       player as unknown as HTMLElement,
       video as unknown as HTMLVideoElement,
-      { onDismiss: onTimeoutDismiss },
+      { language: 'ja', onDismiss: onTimeoutDismiss },
     );
+    expect(player.children[1].lang).toBe('ja');
+    expect(buttons.at(-2)?.textContent).toContain('コード編集に戻る');
+    expect(buttons.at(-1)?.attributes.get('aria-label')).toBe('案内を閉じる');
     await vi.advanceTimersByTimeAsync(PIP_PROMPT_TIMEOUT_MS);
     expect(onTimeoutDismiss).toHaveBeenCalledTimes(1);
 
@@ -2146,8 +2165,11 @@ describe('PiP toggle menu integration and i18n', () => {
     showPipPrompt(
       player as unknown as HTMLElement,
       video as unknown as HTMLVideoElement,
-      { onDismiss: onEventDismiss },
+      { language: 'ko', onDismiss: onEventDismiss },
     );
+    expect(player.children[2].lang).toBe('ko');
+    expect(buttons.at(-2)?.textContent).toContain('코드 편집으로 돌아가기');
+    expect(buttons.at(-1)?.attributes.get('aria-label')).toBe('안내 닫기');
     video.dispatchEvent(new Event('enterpictureinpicture'));
     expect(onEventDismiss).toHaveBeenCalledTimes(1);
   });
