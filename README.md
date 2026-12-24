@@ -123,6 +123,8 @@ npm run store:build
 
 Both archives (`duetsub-0.6.0-chrome.zip` for local development and `duetsub-0.6.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
+For one desktop plugin, run `npm run check -w codex-plugin` and `npm run package -w codex-plugin` after installing dependencies at the repository root. Replace `codex-plugin` with `antigravity-plugin` for Antigravity. The package command builds and archives only the selected plugin.
+
 Run `npm run plugin:package` to build separate portable Antigravity and Codex ZIPs in `.output/`. Run `npm run verify:desktop -- --portable` to exercise both archives with a synthetic player and host in Google Chrome. Add `--reverse` to start Codex first.
 
 ## Repository boundaries

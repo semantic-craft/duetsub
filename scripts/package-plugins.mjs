@@ -4,16 +4,20 @@ import { execFileSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import pkg from '../package.json' with { type: 'json' };
-import review from '../codex-plugin/review.json' with { type: 'json' };
 
 const root = resolve(import.meta.dirname, '..');
 const output = resolve(root, '.output');
 const homepage = 'https://github.com/semantic-craft/duetsub';
 const logo = './assets/logo.svg';
 const schema = 'https://agent-plugins.org/schemas/1.0.0/';
+const clients = ['codex', 'antigravity'];
+const requested = process.argv.slice(2);
+if (requested.length > 1 || (requested.length && !clients.includes(requested[0]))) {
+  throw new Error('Usage: node scripts/package-plugins.mjs [codex|antigravity]');
+}
 mkdirSync(output, { recursive: true });
 
-for (const client of ['codex', 'antigravity']) {
+for (const client of requested.length ? requested : clients) {
   const codex = client === 'codex';
   const src = resolve(root, client + '-plugin');
   const manifest = JSON.parse(readFileSync(resolve(src, 'plugin.json')));
@@ -23,7 +27,7 @@ for (const client of ['codex', 'antigravity']) {
   const json = (name, data) => files.set(name, Buffer.from(JSON.stringify(data, null, 2) + '\n'));
   for (const name of ['README.md', 'dist/server.cjs', 'dist/pane.html']) include(name);
   include('LICENSE', root);
-  include('assets/logo.svg', resolve(root, 'antigravity-plugin'));
+  include('assets/logo.svg', resolve(root, 'companion-core'));
   if (codex) {
     include('dist/card.html');
     include('skills/duetsub/SKILL.md');
@@ -47,6 +51,7 @@ for (const client of ['codex', 'antigravity']) {
       logo, composerIcon: logo,
       defaultPrompt: ['Open the DuetSub panel', '保存した「灯台」のセリフを探して', '현재 영상이 일시 정지 상태인지 알려 줘'],
     });
+    const review = JSON.parse(readFileSync(resolve(src, 'review.json')));
     assert.equal(review.test_cases.positive.length, 5);
     assert.equal(review.test_cases.negative.length, 3);
     settings.review = review;

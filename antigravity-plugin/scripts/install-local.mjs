@@ -22,8 +22,9 @@ const runtimeFiles = ['plugin.json', 'mcp_config.json', 'dist/server.cjs', 'dist
 
 function stagePlugin(stage) {
   mkdirSync(path.join(stage, 'dist'), { recursive: true });
-  for (const name of [...runtimeFiles, 'assets']) {
-    cpSync(path.join(pluginRoot, name), path.join(stage, name), { recursive: true });
+  cpSync(path.join(repoRoot, 'companion-core/assets/logo.svg'), path.join(stage, 'assets/logo.svg'));
+  for (const name of runtimeFiles) {
+    cpSync(path.join(pluginRoot, name), path.join(stage, name));
   }
   for (const entry of readdirSync(stage, { recursive: true, withFileTypes: true })) {
     if (entry.isSymbolicLink()) {
