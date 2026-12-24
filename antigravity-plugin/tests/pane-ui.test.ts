@@ -15,7 +15,7 @@ import {
 import {
   DuetSubPaneController,
   computeVideoDockSlotHeight,
-} from '../ui/main';
+} from '../../companion-core/ui/main';
 import {
   PANE_QUERY_DEFAULT_LIMIT,
   PANE_QUERY_MAX_LIMIT,
@@ -26,7 +26,7 @@ import {
   queryPaneLines,
   type PaneActionPolicyState,
   type PaneAgentAction,
-} from '../ui/selectors';
+} from '../../companion-core/ui/selectors';
 import {
   SCROLL_GUARD_PAUSE_MS,
   buildPaneWsUrl,
@@ -42,7 +42,7 @@ import {
   siteDisplayLabel,
   subtitleDisplayModeLabel,
   type PaneBootstrapPayload,
-} from '../ui/state';
+} from '../../companion-core/ui/state';
 import {
   CompanionPaneWsClient,
   PANE_RECONNECT_DELAYS_MS,
@@ -53,7 +53,7 @@ import {
   type WebSocketCloseEventLike,
   type WebSocketLike,
   type WebSocketMessageEventLike,
-} from '../ui/ws-client';
+} from '../../companion-core/ui/ws-client';
 
 const baseGen: CompanionGeneration = {
   contentGeneration: 1,
@@ -964,7 +964,7 @@ describe('DuetSubPaneController watch mode UI', () => {
 
     expect(slot?.hidden).toBe(true);
     expect(banner?.hidden).toBe(true);
-    expect(pipBtn?.textContent).toBe('画中画');
+    expect(pipBtn?.textContent).toBe('画中画并吸附');
     expect(dockBtn?.hidden).toBe(true);
     expect(overlayBtn?.textContent).toBe('字幕条');
 
@@ -986,8 +986,12 @@ describe('DuetSubPaneController watch mode UI', () => {
       },
     ]);
 
-    // Click 小窗 -> sends prompt-pip.
-    pipBtn?.click();
+    // Reserve the slot before handing focus to Chrome.
+    pipBtn?.dispatchEvent('click', { isTrusted: true });
+    const marker = slot?.getAttribute('aria-label');
+    expect(sentMessages().at(-1)).toMatchObject({ docking: { kind: 'request', marker } });
+    sockets[0].emitJson({ version: 1, type: 'overlay-control', docking: { kind: 'accepted', marker, claim: 1 } });
+    await Promise.resolve();
     expect(sentMessages().at(-1)).toMatchObject({
       type: 'companion-command',
       action: 'prompt-pip',
@@ -1035,45 +1039,30 @@ describe('DuetSubPaneController watch mode UI', () => {
       paneWidth: 0,
     });
 
-    // Restore wide pane (>= 280px), then simulate undocked status -> banner + 重新停靠.
+    // Passive resize cannot resume after the slot was lost.
     if (shell) shell.rectWidth = 340;
     shellObserver?.cb([{ contentRect: { width: 340, height: 600 } }]);
-    expect(slot?.hidden).toBe(false);
-
+    expect(slot?.hidden).toBe(true);
+    dockBtn?.dispatchEvent('click', { isTrusted: true });
+    const second = slot?.getAttribute('aria-label');
+    expect(second).not.toEqual(marker);
+    sockets[0].emitJson({ version: 1, type: 'overlay-control', docking: { kind: 'accepted', marker: second, claim: 2 } });
     sockets[0].emitJson({
-      version: COMPANION_PROTOCOL_VERSION,
-      type: 'overlay-control',
-      dockStatus: 'undocked',
-      overlayVisible: true,
+      version: 1, type: 'overlay-control', dockStatus: 'undocked', overlayVisible: true,
+      docking: { kind: 'renew', marker: second, claim: 2 },
     });
     expect(slot?.hidden).toBe(true);
     expect(banner?.hidden).toBe(false);
     expect(bannerText?.textContent).toBe('画中画已自由悬浮');
     expect(redockBtn?.hidden).toBe(false);
     expect(overlayBtn?.getAttribute('aria-pressed')).toBe('true');
-
-    // Click 重新停靠 -> sends overlay-control { redock: true, dockEnabled: true }.
-    redockBtn?.click();
-    expect(
-      sentMessages().filter((m) => m.type === 'overlay-control').at(-1),
-    ).toEqual({
-      version: COMPANION_PROTOCOL_VERSION,
-      type: 'overlay-control',
-      redock: true,
-      dockEnabled: true,
-    });
+    redockBtn?.dispatchEvent('click', { isTrusted: true });
+    expect(sentMessages().at(-1)).toMatchObject({ docking: { kind: 'request' } });
     expect(slot?.hidden).toBe(false);
-
-    // Click 停靠 -> toggles dockEnabled off.
-    dockBtn?.click();
+    dockBtn?.dispatchEvent('click', { isTrusted: true });
     expect(slot?.hidden).toBe(true);
-    expect(
-      sentMessages().filter((m) => m.type === 'overlay-control').at(-1),
-    ).toEqual({
-      version: COMPANION_PROTOCOL_VERSION,
-      type: 'overlay-control',
-      dockEnabled: false,
-    });
+    expect(sentMessages().filter((m) => m.type === 'overlay-control').at(-1))
+      .toMatchObject({ docking: { kind: 'cancel' } });
 
     // Click 浮窗 -> sends overlay-control { toggleVisible: true }.
     overlayBtn?.click();
@@ -1234,9 +1223,9 @@ describe('pane UI selectors, policy gate, and bounded line queries', () => {
     });
     expect(
       evaluatePaneActionPolicy({ type: 'set-dock-enabled', enabled: true }, pipUndocked),
-    ).toEqual({ allowed: true });
-    expect(evaluatePaneActionPolicy({ type: 'redock' }, pipUndocked)).toEqual({
-      allowed: true,
+    ).toMatchObject({ allowed: false });
+    expect(evaluatePaneActionPolicy({ type: 'redock' }, pipUndocked)).toMatchObject({
+      allowed: false,
     });
     expect(evaluatePaneActionPolicy({ type: 'resume-follow' }, pipUndocked)).toEqual({
       allowed: true,
@@ -1247,7 +1236,7 @@ describe('pane UI selectors, policy gate, and bounded line queries', () => {
 
     const allowed = listAllowedPaneActions(pipUndocked);
     expect(allowed).toContain('exit-pip');
-    expect(allowed).toContain('redock');
+    expect(allowed).not.toContain('redock');
     expect(allowed).toContain('resume-follow');
     expect(allowed).not.toContain('prompt-pip');
   });
@@ -1415,9 +1404,9 @@ describe('DuetSubPaneController semantic contract and agent handle', () => {
       dockEnabled: false,
     });
     expect(readRootAttrs()).toMatchObject({
-      dockStatus: 'undocked',
+      dockStatus: 'waiting-for-pip',
       overlayVisible: 'true',
-      dockEnabled: 'false',
+      dockEnabled: 'true',
     });
 
     const domNodes = collectDomElements(root);
@@ -1615,15 +1604,7 @@ describe('DuetSubPaneController semantic contract and agent handle', () => {
       dockStatus: 'undocked',
     });
     const redockResult = await agent.act({ type: 'redock' });
-    expect(redockResult).toMatchObject({ ok: true, action: 'redock' });
-    expect(
-      parseCompanionWireMessage(JSON.parse(sockets[0].sentFrames.at(-1)!)),
-    ).toEqual({
-      version: COMPANION_PROTOCOL_VERSION,
-      type: 'overlay-control',
-      redock: true,
-      dockEnabled: true,
-    });
+    expect(redockResult).toMatchObject({ ok: false });
 
     controller.dispose();
     expect(window.__DUETSUB_PANE_AGENT__).toBeUndefined();

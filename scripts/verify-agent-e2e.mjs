@@ -426,33 +426,26 @@ async function main() {
       `Expected model-visible tools ${JSON.stringify(EXPECTED_MODEL_TOOLS)}, got ${JSON.stringify(modelVisibleTools)}`,
     );
 
-    const bootstrapRes = await mcpClient.callTool({
-      name: 'duetsub_bootstrap',
-      arguments: {},
-    });
-    const bootstrap = bootstrapRes.structuredContent;
-    assert(
-      bootstrap &&
-        typeof bootstrap.port === 'number' &&
-        bootstrap.port > 0 &&
-        typeof bootstrap.sessionToken === 'string' &&
-        typeof bootstrap.wsUrl === 'string',
-      'Invalid duetsub_bootstrap payload',
-    );
-    const { port, sessionToken, wsUrl } = bootstrap;
-
-    const sessionDisk = JSON.parse(await readFile(sessionFile, 'utf8'));
-    assert(
-      sessionDisk.port === port && sessionDisk.sessionToken === sessionToken,
-      'Isolated session file does not match ephemeral Hub bootstrap',
-    );
-
     const openRes = await mcpClient.callTool({
       name: 'open_duetsub_pane',
       arguments: {},
     });
     recordOutput('mcp:open_duetsub_pane', JSON.stringify(openRes));
-    assert(!openRes.isError, 'open_duetsub_pane returned error');
+
+    // Only the synthetic pane uses the temporary discovery file. This MCP client
+    // has no UI capability and must never receive the connection via a tool.
+    const session = JSON.parse(await readFile(sessionFile, 'utf8'));
+    const { port, sessionToken, wsUrl } = session;
+    assert(
+      session.version === 1 && session.pid === transport.pid && session.host === '127.0.0.1' &&
+        Number.isInteger(port) && port > 0 && port <= 65535 &&
+        wsUrl === `ws://127.0.0.1:${port}/ws?role=pane` &&
+        typeof sessionToken === 'string' && sessionToken.length > 0,
+      'Invalid isolated Hub discovery session',
+    );
+
+    assert(!openRes.isError && openRes.structuredContent?.port === port,
+      'open_duetsub_pane did not identify the isolated Hub');
 
     const lines = buildSmokeLines();
     let currentTimeMs = 14_000;
@@ -484,9 +477,11 @@ async function main() {
             siteId: 'youtube',
             title: 'DuetSub Agent E2E Smoke',
             episodeKey: 'ep-agent-e2e',
+            selectionGuard: true,
+            episodeVerified: true,
             generation: {
               contentGeneration: 1,
-              selectionGeneration: 0,
+              selectionGeneration: 3,
               clockGeneration,
             },
             topLang: 'en',
@@ -501,7 +496,7 @@ async function main() {
             tabId: 404,
             generation: {
               contentGeneration: 1,
-              selectionGeneration: 0,
+              selectionGeneration: 3,
               clockGeneration,
             },
             timeMs: currentTimeMs,
@@ -548,7 +543,7 @@ async function main() {
             tabId: 404,
             generation: {
               contentGeneration: 1,
-              selectionGeneration: 0,
+              selectionGeneration: 3,
               clockGeneration,
             },
             timeMs: currentTimeMs,
@@ -571,6 +566,17 @@ async function main() {
     } finally {
       clearTimeout(syncTimer);
     }
+
+    const bootstrapRes = await mcpClient.callTool({
+      name: 'duetsub_bootstrap', arguments: {},
+    });
+    const deniedPayload = JSON.stringify(bootstrapRes);
+    recordOutput('mcp:duetsub_bootstrap', deniedPayload);
+    assert(
+      bootstrapRes.isError === true && !bootstrapRes._meta?.duetsub &&
+        !deniedPayload.includes('activeSnapshot') && !deniedPayload.includes(lines[0].topText),
+      'A non-UI client received private bootstrap data',
+    );
 
     if (useOverlay) {
       overlayProc = spawn(
@@ -1124,6 +1130,16 @@ async function main() {
       `Expected exit 5 STALE_EPISODE, got ${cliStale.exitCode}`,
     );
 
+    const staleSelection = await runCliProcess([
+      'act', 'seek-to', '--time-ms', '12000', '--expected-selection-generation', '2',
+      '--session-file', sessionFile, '--json',
+    ], cleanEnv);
+    recordOutput('cli:stale-selection', staleSelection.stdout + staleSelection.stderr);
+    assert(
+      staleSelection.exitCode === 5 && JSON.parse(staleSelection.stdout).code === 'STALE_EPISODE',
+      'A stale subtitle selection must be rejected before seeking',
+    );
+
     const concurrentSnapshots = await Promise.all(
       Array.from({ length: 5 }, () =>
         runCliProcess(['snapshot', '--json', '--session-file', sessionFile], cleanEnv),
@@ -1142,8 +1158,10 @@ async function main() {
 
     assert(
       receivedCommands.length === 2 &&
-        receivedCommands.every((cmd) => cmd.action === 'seek-to'),
-      `Expected exactly 2 seek-to commands dispatched to extension (dryRun/denied/stale must not dispatch), got ${receivedCommands.length}`,
+        receivedCommands.every((cmd) => cmd.action === 'seek-to' && cmd.targetTabId === 404 &&
+          cmd.expectedEpisodeKey === 'ep-agent-e2e' && cmd.expectedContentGeneration === 1 &&
+          cmd.expectedSelectionGeneration === 3),
+      `Expected exactly 2 guarded seek-to commands dispatched to extension (dryRun/denied/stale must not dispatch), got ${receivedCommands.length}`,
     );
 
     const secretLeakViolations = leakedOutputs
@@ -1177,6 +1195,7 @@ async function main() {
       mcp: {
         version: serverVersion.version,
         modelVisibleTools,
+        nonUiBootstrapDenied: true,
         pass: true,
       },
       cli: {

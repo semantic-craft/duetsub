@@ -1,6 +1,6 @@
 # Verification ledger
 
-Last updated: December 15, 2026
+Last updated: December 24, 2026
 
 Gate labels are strict:
 
@@ -8,6 +8,98 @@ Gate labels are strict:
 - **WAIVED**: deliberately accepted by the user, with scope and reason recorded.
 - **NOT RUN**: no evidence; never equivalent to PASS.
 - **FAIL CLOSED**: the extension safely withheld its overlay because ownership or timing could not be verified.
+
+## Native desktop candidate, 2026-12-24
+
+Baseline `7373775`. Local build 0.5.0 on Karios, macOS 27.3, Chrome 159.0.8154.59, Antigravity App 2.43 (agy 1.6.3), Codex desktop 26.1218.51550 (CLI 0.180.0), Node 24.24.0. This record covers local installs. Older entries below apply only to their own builds.
+
+### Install and host observations
+
+- Installed Antigravity Companion, standalone CLI, Codex local marketplace plugin and signed helper in the user account. Compared installed payloads with the files below and ran strict signature verification. Reconnected only DuetSub in Codex. The local app permission allows the DuetSub view to connect to loopback. To reverse, revoke that grant in the host. In the target workspace only, removed `duetsub-companion` from the ignored `.agents/plugins.json` exclusion list. To restore, add that item after `amark`. Clean workspace before/after and production rollback were not exercised.
+- Actual Antigravity full page and conversation side panel rendered. In a started QA conversation, picked 00:03 and 00:06, reviewed the separate question, confirmed a new discussion and checked the original draft. No submission from an unstarted conversation. The empty view requests Google Chrome.
+- Actual Codex global view and conversation panel rendered. In the initial installed pass, the QA composer kept 3 of 4 lines, the sent message and inline card contained 00:03, 00:09 and 00:12, and one explicit replay generated one 3000 ms seek. The initial panel count and link handling needed fixes. After the fixes, removing 00:06 changed both panel and composer to three lines. The agent confirmed the three timestamps. Opening the native card link and reopening its route displayed only those three lines. Codex encoded commas as %2C. Navigation alone generated no command and a replay generated one seek. The settings checkbox persisted off then on across reconnect. Setting the first language to zh and reopening the tab displayed Chinese first, while Antigravity retained English first. An already mounted view kept its prior order. Requesting fr reported the two available tracks. Restored defaults. In a fresh composer, @DuetSub followed by Tab twice opened native search. Both Wind and 风向变了 returned 00:03, 00:15 and 00:27. Picking the second attached only 00:15. No command or message was sent. Removed the QA draft and synthetic local records.
+- Both real agents used saved-search and saved-get to retrieve a synthetic bilingual lighthouse line with no playback source. Chrome remained running. Both real panels controlled a synthetic 12-line playback peer. The installed Chrome harness used simulated hosts, isolated HOME and a simulated player in each startup order. It verified four saved lines, three cited, one seek, one separate discussion and two offline reads.
+- Local fixtures only. Live streaming, advertising, fresh-profile playback and Web Store acceptance are NOT RUN. No deep watch page reload. The signed helper test used a labelled host window with real Chrome PiP, checked drag, redock, view close, owner exit and live session integrity. Real two-host window handoff, focus and permission recovery remain unverified.
+- Vitest 574 passed, the opt-in Qwen live test skipped. Swift 34 passed. Type checks, build, release and store package verification, agent E2E and installed desktop harness passed. Two short hidden CPU windows reported 0.4% and failed. macOS ps increments by 10 ms, which alone accounts for 0.4% over 2.5 s. Using 20 s at the unchanged 0.1% limit measured 0.10% hidden, 1.00% active, 0% hub, and 61.5 / 61.4 / 61.8 MiB respectively. PiP initial and redock error and oscillation were 0 pt. Both actual hosts reported missing Accessibility permission for the installed helper. A subsequent Antigravity seek succeeded. The synthetic peer does not implement PiP. No supported site was open in the existing five Chrome tabs.
+
+### Performance observations
+
+`scripts/verify-pane-performance.mjs` exercised 2,000 cues and 30 synthetic paused clock changes in Google Chrome. Each pair is baseline / candidate. Times in ms, process RSS in MiB. The first renderer supplies the latency and row columns. Frame gaps are a scheduling proxy. This does not measure video decoding or end-to-end media seeking.
+
+| Mode | Startup | Elapsed | Renderer CPU | RSS | Median | p95 | Rows touched | Frames >25 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| single | 96.70 / 97.30 | 763.57 / 506.15 | 134.07 / 134.28 | 343.88 / 343.45 | 1.70 / 1.10 | 2.20 / 1.80 | 33.00 / 33.00 | 2.00 / 0.00 |
+| dual | 99.30 / 92.60 | 517.48 / 518.66 | 241.22 / 205.55 | 632.89 / 633.02 | 1.40 / 1.10 | 1.80 / 1.20 | 33.00 / 33.00 | 0.00 / 0.00 |
+| hidden | 105.20 / 100.80 | 512.79 / 511.52 | 118.35 / 39.56 | 344.38 / 335.70 | 1.30 / 0.10 | 1.60 / 0.20 | 33.00 / 0.00 | 0.00 / 0.00 |
+| reopened | 92.70 / 90.40 | 518.45 / 509.15 | 116.54 / 127.59 | 343.67 / 344.45 | 1.20 / 1.40 | 1.60 / 2.00 | 33.00 / 33.00 | 0.00 / 0.00 |
+
+Single runs are noisy. Hidden views did no row work. Reopened CPU and p95 rose, and the single-view CPU was nearly flat. Search over 5,000 local records measured 85.24 ms median and 88.61 ms p95, with no persistent index. On macOS, 33 Codex Node runtimes plus Antigravity initially totaled 2,166 MiB summed RSS. After reconnect with the shared runtime, two Node processes totaled 151.86 MiB plus 45.88 MiB for 33 native relays. These are application process snapshots, not unique physical memory. The concurrency test verifies distinct UI keys, independent data roots, survival after one stream closes and shutdown after the last.
+
+### Scenario evidence
+
+Host observations above include iterations during development. Automated checks apply to the frozen build. A fixture or unit test does not establish live acceptance.
+
+| Capability | Scenario | Evidence and limits |
+|---|---|---|
+| antigravity-viewing | Repeated opens | SDK launch + native view |
+| antigravity-viewing | Full-page viewing | Native, wide |
+| antigravity-viewing | Hidden panel eviction | UI harness |
+| antigravity-viewing | Ask without interrupting code | Native new thread, original draft retained |
+| antigravity-viewing | Cancel or unsupported surface | UI harness + empty thread |
+| antigravity-viewing | Rejected submission | UI harness |
+| codex-viewing | Two conversations | 33 transports + two simulated views, native composer |
+| codex-viewing | Global viewing | Native, connected |
+| codex-viewing | Persist choices | Native checkbox + language order after reopen |
+| codex-viewing | Unavailable language | Native unavailable notice for fr |
+| companion-playback | Joining mid-scene | Hub + UI fixture |
+| companion-playback | Browsing the transcript | Chrome fixture |
+| companion-playback | No usable source | Native, empty player |
+| companion-playback | Two videos | Protocol tests |
+| companion-playback | Cross-client control | Native views, local fixture |
+| companion-playback | Source changed | Protocol tests |
+| companion-playback | Serving client exits | Chaos tests |
+| companion-playback | Permission denied | Denial tests |
+| companion-playback | Agent or CLI reads data | Both agents + CLI |
+| desktop-distribution | Single install | Both installed, isolated installs tested |
+| desktop-distribution | Upgrade | Installed update + refusal tests |
+| desktop-distribution | No plugin running | Extension tests |
+| desktop-distribution | Real client verification | Partial, see host notes |
+| desktop-distribution | Evidence boundaries | Logged below |
+| desktop-distribution | Live-site protection | No deep watch navigation |
+| desktop-docking | Cross-host transfer | Protocol tests only |
+| desktop-docking | Multiple windows | Swift + marker tests |
+| desktop-docking | Owner disappears | Signed helper + fixture |
+| desktop-docking | Move and resize | Swift and labelled window |
+| desktop-docking | Chrome opens the video window | Real Chrome PiP on local fixture |
+| desktop-docking | User switches away | Guard tests |
+| desktop-docking | Native integration unavailable | Both real hosts denied AX + fallback tests |
+| subtitle-references | Repeated line | Native bilingual picker, three matches, second attached |
+| subtitle-references | Nothing available | Native no results + tests |
+| subtitle-references | Select, revise and remove | Native composer + host fixture |
+| subtitle-references | Ask about dialogue | Native separate thread |
+| subtitle-references | Cancel | UI harness |
+| subtitle-references | Find an excerpt after restarting offline | Two real agent queries without a source, Chrome still running |
+| subtitle-references | No passive collection | Storage tests |
+| subtitle-references | Delete local copies | Storage tests + fixture cleanup |
+| subtitle-references | Replay from a card | Native card + one seek |
+| subtitle-references | Reopen a link | Native card link + repeated route |
+| subtitle-references | Wrong or missing episode | Native unavailable state + tests |
+| subtitle-references | Content changed | Replay + selection tests |
+
+### Candidate SHA-256
+
+```text
+f28a10a4470385da70b97c54ad23adf9588d4d17329eeb12be67047db983f93e  .output/duetsub-0.5.0-chrome-web-store.zip
+a75defa05ee3e0d831d0706575ba7d67dab3feaff8438f5a3aa4f827c1eae224  .output/duetsub-0.5.0-chrome.zip
+e2c07171997a62c84be1b2c96c9b4f2094edf99027a89a84a25cecf930c8733c  antigravity-plugin/dist/cli.cjs
+9611aa8b2655eadb0ae76052cce9d08cc788b63f0e33c3f09b161e31237f01da  antigravity-plugin/dist/pane.html
+9211316d757d5dd078f991fbc493e0b6c80ba0b5bd00dedcc5f212b7cc26a498  antigravity-plugin/dist/server.cjs
+a2b0cdcc2e8a7df6a70ce21f26698483530238631430a8b53273a0467d851473  codex-plugin/dist/card.html
+ca7d84670dd68d71e68cc85637c4ada42165e2056e6b939adb3061cbe684fbbb  codex-plugin/dist/duetsub-stdio
+726cd0b316e4c2f2a6fd74fa5b53d6e1a6cbded9120f9289af0f1c097526dd5d  codex-plugin/dist/pane.html
+e5b27c349674cd7262866a933de16be2b269c07bf1ef3a155c4a2f3eabb0b39d  codex-plugin/dist/server.cjs
+e629e98b244395e08cb82cf6947bafa29774a5fa47a1c1e9f843caa177245f10  macos-overlay/.build/release/DuetSubOverlay.app/Contents/MacOS/DuetSubOverlay
+```
 
 ## Automated release gate
 

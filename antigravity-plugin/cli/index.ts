@@ -1,4 +1,11 @@
 import { readFile } from 'node:fs/promises';
+import {
+  excerptDirectory,
+  isExcerptId,
+  querySaved,
+  type SavedQuery,
+  type SavedQueryData,
+} from '../../companion-core/server/excerpts';
 
 import {
   AGENT_ACTION_NAMES,
@@ -28,7 +35,7 @@ import {
   type SubtitleQuery,
   type SubtitleQueryData,
   type SubtitleSearchField,
-} from '../server/agent-domain';
+} from '../../companion-core/server/agent-domain';
 import {
   CompanionClientError,
   dispatchCompanionCommand,
@@ -37,11 +44,11 @@ import {
   type CompanionClientOptions,
   type CompanionCommandInput,
   type CompanionEndpointCredentials,
-} from '../server/companion-client';
+} from '../../companion-core/server/companion-client';
 import {
   COMPANION_SESSION_FILE_VERSION,
   resolveDefaultSessionFilePath,
-} from '../server/session-file';
+} from '../../companion-core/server/session-file';
 import type {
   CommandAckMessage,
   SubtitleDisplayMode,
@@ -55,9 +62,12 @@ export const CLI_EXIT_CODES = {
   RUNTIME_ERROR: 5,
 } as const;
 
+type CliQuery = SubtitleQuery | SavedQuery;
+type CliErrorCode = AgentErrorCode | 'NOT_FOUND';
+
 export interface CliEnvelope<T = unknown> {
   readonly ok: boolean;
-  readonly code: AgentErrorCode;
+  readonly code: CliErrorCode;
   readonly data: T | null;
   readonly error: string | null;
 }
@@ -74,7 +84,7 @@ export type ParsedCliCommand =
   | ({
       readonly kind: 'query';
       readonly json: boolean;
-      readonly query: SubtitleQuery;
+      readonly query: CliQuery;
     } & CliConnectionArgs)
   | ({
       readonly kind: 'act';
@@ -150,7 +160,7 @@ const HELP_TEXT = `Usage: duetsub <command> [options]
 Commands:
   status                    Check Companion Hub liveness, session, tabs, and overlay
   snapshot                  Read sanitized tabs, playhead, 3-cue window, and allowed actions
-  query [options]           Query active tab subtitles (window | search | range, max 50)
+  query [options]           Query live subtitles or saved excerpts offline (max 50)
   act <action> [options]    Execute a policy-checked playback, tab, or overlay action
 
 Global options:
@@ -160,7 +170,9 @@ Global options:
   -h, --help                Show this help text
 
 Query options:
-  --mode <window|search|range>
+  --mode <window|search|range|saved-search|saved-get>
+  --id <id>                 Local excerpt ID for saved-get
+  --search <text>           Optional filter for saved-search
   --around-ms <n> --before <0..25> --after <0..25>
   --search <text> --field <top|bottom|both>
   --start-ms <n> --end-ms <n>
@@ -177,6 +189,7 @@ Act options:
   --locked <true|false>
   --expected-episode-key <key>
   --expected-content-generation <n>
+  --expected-selection-generation <n>
   --dry-run                 Evaluate policy without mutating state
 
 Exit codes:
@@ -184,7 +197,7 @@ Exit codes:
   2  INVALID_ARGS
   3  ACTION_NOT_ALLOWED
   4  HUB_UNREACHABLE
-  5  Runtime/command error (NO_ACTIVE_TAB, UNKNOWN_TAB, STALE_EPISODE, EXTENSION_DISCONNECTED, COMMAND_TIMEOUT, COMMAND_FAILED)
+  5  Runtime/command error (NOT_FOUND, NO_ACTIVE_TAB, UNKNOWN_TAB, STALE_EPISODE, EXTENSION_DISCONNECTED, COMMAND_TIMEOUT, COMMAND_FAILED)
 `;
 
 const ACTION_ALLOWED_FLAGS: Readonly<Record<AgentActionName, ReadonlySet<string>>> = {
@@ -208,6 +221,7 @@ const GLOBAL_VALUE_FLAGS = new Set(['--session-file', '--port']);
 
 const QUERY_VALUE_FLAGS = new Set([
   '--mode',
+  '--id',
   '--around-ms',
   '--before',
   '--after',
@@ -229,6 +243,7 @@ const ACT_VALUE_FLAGS = new Set([
   '--locked',
   '--expected-episode-key',
   '--expected-content-generation',
+  '--expected-selection-generation',
 ]);
 
 const ACTION_SPECIFIC_FLAGS = new Set([
@@ -248,7 +263,7 @@ const DEFAULT_CLIENT: CliCompanionClient = {
   readSession: readSessionRecord,
 };
 
-export function mapErrorCodeToExitCode(code: AgentErrorCode): number {
+export function mapErrorCodeToExitCode(code: CliErrorCode): number {
   switch (code) {
     case 'OK':
       return CLI_EXIT_CODES.OK;
@@ -258,6 +273,7 @@ export function mapErrorCodeToExitCode(code: AgentErrorCode): number {
       return CLI_EXIT_CODES.ACTION_NOT_ALLOWED;
     case 'HUB_UNREACHABLE':
       return CLI_EXIT_CODES.HUB_UNREACHABLE;
+    case 'NOT_FOUND':
     case 'NO_ACTIVE_TAB':
     case 'UNKNOWN_TAB':
     case 'STALE_EPISODE':
@@ -387,6 +403,32 @@ export async function runCli(
   }
 
   try {
+    if (cmd.kind === 'query') {
+      const { query } = cmd;
+      if (query.mode === 'saved-search' || query.mode === 'saved-get') {
+        const result = await querySaved(query, excerptDirectory(env.HOME));
+        return emitEnvelope<SavedQueryData>(result, cmd.json, writeStdout, writeStderr, formatSavedText);
+      }
+      const { clientOptions } = await resolveSession(cmd, env, client);
+      const state = await client.fetchState(clientOptions);
+      const result = querySubtitles(state, query, now());
+      if (!result.ok) {
+        return emitEnvelope(
+          { ok: false, code: result.code, data: null, error: result.error },
+          cmd.json,
+          writeStdout,
+          writeStderr,
+        );
+      }
+      return emitEnvelope(
+        { ok: true, code: 'OK', data: result.data, error: null },
+        cmd.json,
+        writeStdout,
+        writeStderr,
+        formatQueryText,
+      );
+    }
+
     const { meta: sessionMeta, clientOptions } = await resolveSession(
       cmd,
       env,
@@ -443,26 +485,6 @@ export async function runCli(
       );
     }
 
-    if (cmd.kind === 'query') {
-      const state = await client.fetchState(clientOptions);
-      const result = querySubtitles(state, cmd.query, now());
-      if (!result.ok) {
-        return emitEnvelope(
-          { ok: false, code: result.code, data: null, error: result.error },
-          cmd.json,
-          writeStdout,
-          writeStderr,
-        );
-      }
-      return emitEnvelope(
-        { ok: true, code: 'OK', data: result.data, error: null },
-        cmd.json,
-        writeStdout,
-        writeStderr,
-        formatQueryText,
-      );
-    }
-
     const action = cmd.action;
     const state = await client.fetchState(clientOptions);
     const decision = evaluateActionPolicy(action, state);
@@ -504,7 +526,7 @@ export async function runCli(
       );
     }
 
-    const dispatch = toHubDispatch(action);
+    const dispatch = toHubDispatch(action, state);
     if (dispatch.kind === 'overlay-control') {
       await client.dispatchOverlayControl(clientOptions, dispatch.control);
       return emitEnvelope(
@@ -903,7 +925,8 @@ function parseQueryArgs(
   seen: Set<string>,
   globalState: { json: boolean; sessionFile?: string; port?: number },
 ): ParseCliArgsResult {
-  let explicitMode: SubtitleQuery['mode'] | undefined;
+  let explicitMode: CliQuery['mode'] | undefined;
+  let id: string | undefined;
   let aroundMs: number | undefined;
   let before: number | undefined;
   let after: number | undefined;
@@ -945,14 +968,21 @@ function parseQueryArgs(
         if (
           val.value !== 'window' &&
           val.value !== 'search' &&
-          val.value !== 'range'
+          val.value !== 'range' &&
+          val.value !== 'saved-search' &&
+          val.value !== 'saved-get'
         ) {
           return invalidArgs(
-            "--mode must be 'window', 'search', or 'range'.",
+            "--mode must be 'window', 'search', 'range', 'saved-search', or 'saved-get'.",
             hasJson,
           );
         }
         explicitMode = val.value;
+        break;
+      }
+      case '--id': {
+        if (!isExcerptId(val.value)) return invalidArgs('Invalid local excerpt ID.', hasJson);
+        id = val.value;
         break;
       }
       case '--around-ms': {
@@ -1060,7 +1090,7 @@ function parseQueryArgs(
   const hasSearchFlags = searchText !== undefined || field !== undefined;
   const hasRangeFlags = startMs !== undefined || endMs !== undefined;
 
-  let mode: SubtitleQuery['mode'];
+  let mode: CliQuery['mode'];
   if (explicitMode !== undefined) {
     mode = explicitMode;
   } else if (searchText !== undefined && hasRangeFlags) {
@@ -1076,8 +1106,25 @@ function parseQueryArgs(
     mode = 'window';
   }
 
-  let query: SubtitleQuery;
-  if (mode === 'window') {
+  if (id !== undefined && mode !== 'saved-get') {
+    return invalidArgs('--id requires saved-get mode.', hasJson);
+  }
+  let query: CliQuery;
+  if (mode === 'saved-search' || mode === 'saved-get') {
+    if (hasWindowFlags || hasRangeFlags || field !== undefined) {
+      return invalidArgs('Saved queries do not accept live subtitle flags.', hasJson);
+    }
+    const page = {
+      ...(limit === undefined ? {} : { limit }),
+      ...(offset === undefined ? {} : { offset }),
+    };
+    if (mode === 'saved-get') {
+      if (!id || hasSearchFlags) return invalidArgs('saved-get requires only --id and pagination.', hasJson);
+      query = { mode, id, ...page };
+    } else {
+      query = { mode, ...(searchText === undefined ? {} : { text: searchText }), ...page };
+    }
+  } else if (mode === 'window') {
     if (hasSearchFlags || hasRangeFlags) {
       return invalidArgs(
         'window mode does not accept --search, --field, --start-ms, or --end-ms.',
@@ -1179,6 +1226,7 @@ function parseActArgs(
   let locked: boolean | undefined;
   let expectedEpisodeKey: string | undefined;
   let expectedContentGeneration: number | undefined;
+  let expectedSelectionGeneration: number | undefined;
   let dryRun: boolean | undefined;
 
   for (let i = 1; i < tokens.length; i += 1) {
@@ -1319,15 +1367,17 @@ function parseActArgs(
         expectedEpisodeKey = val.value;
         break;
       }
+      case '--expected-selection-generation':
       case '--expected-content-generation': {
         const num = parseStrictInt(val.value, 0, Number.MAX_SAFE_INTEGER);
         if (num === undefined) {
           return invalidArgs(
-            '--expected-content-generation must be a non-negative integer.',
+            parsed.name + ' must be a non-negative integer.',
             hasJson,
           );
         }
-        expectedContentGeneration = num;
+        if (parsed.name === '--expected-content-generation') expectedContentGeneration = num;
+        else expectedSelectionGeneration = num;
         break;
       }
       default:
@@ -1348,6 +1398,7 @@ function parseActArgs(
     ...(expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration }),
+    ...(expectedSelectionGeneration === undefined ? {} : { expectedSelectionGeneration }),
     ...(dryRun === undefined ? {} : { dryRun }),
   };
 
@@ -1446,6 +1497,19 @@ function formatQueryText(data: SubtitleQueryData): string {
     lines.push(
       `[${cue.index}] ${cue.startMs}-${cue.endMs}ms: ${cue.topText} | ${cue.bottomText}`,
     );
+  }
+  return lines.join('\n');
+}
+
+function formatSavedText(data: SavedQueryData): string {
+  const lines = [`Saved excerpts (${data.mode}, offset=${data.offset}, matched=${data.matchedCount})`];
+  const format = (cue: { startMs: number; endMs: number; topText: string; bottomText: string }) =>
+    `${cue.startMs}-${cue.endMs}ms: ${cue.topText} | ${cue.bottomText}`;
+  if (data.mode === 'saved-search') {
+    for (const item of data.items) lines.push(`${item.id} [${item.siteId}] ${item.title} ${format(item.preview)}`);
+  } else {
+    lines.push(`${data.id} [${data.siteId}] ${data.title} (${data.topLang}, ${data.bottomLang})`);
+    lines.push(...data.items.map(format));
   }
   return lines.join('\n');
 }

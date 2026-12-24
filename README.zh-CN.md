@@ -47,44 +47,39 @@ DuetSub 只使用当前登录账号本来就能访问的字幕轨，不会解锁
 
 选单内容来自当前节目，而不是预置的静态语言大全。如果 DuetSub 无法可靠确认字幕归属或时间轴，它会安全停止显示，并保留平台原生字幕。
 
-## Chrome 应用商店版 vs. 接入 Antigravity 后的独有功能
+## 选择桌面伴侣
 
-日常看剧直接从 Chrome 应用商店一键安装即可；如果你同时使用 Antigravity（或 macOS），无需重装扩展即可原地激活桌面增强组件：
+Chrome 负责播放、选轨和翻译。只用浏览器时无需启动桌面应用。安装任一伴侣后，当前播放、锁定标签和画中画窗口由两个客户端共享。各个面板独立滚动、选句和显示语言。
 
-| 功能维度 | Chrome 应用商店版（纯粹双语字幕 · 开箱即用） | 接入 Antigravity 与 GitHub 桌面组件后额外解锁 |
+| 客户端 | 打开方式 | 适合的操作 |
 | --- | --- | --- |
-| 五大平台（Netflix、Prime Video、Max、Disney+、YouTube）官方双语配对 | 开箱即用 | 包含 |
-| 分站点定制控件（YouTube/Max 内嵌 `[=] ▾` 分体按钮、Netflix/Disney+ 右侧贴边胶囊） | 开箱即用 | 包含 |
-| 可选自带端点 AI 缺轨补位与下方字幕重译 | 开箱即用 | 包含 |
-| 浏览器原生画中画切换（纯浏览器小窗默认仅显示视频画面） | 开箱即用 | 包含 |
-| Antigravity 实时歌词侧栏（大字高亮当前句、点台词跳播、`-5s`、控播、锁标签） | 未启用（纯网页运行，零后台进程） | 运行 `npm run plugin:install` 即刻激活 |
-| 边写代码边看剧：DRM 画中画自动吸附侧栏 + 400ms 自动切回 IDE | 未启用 | macOS 安装 `antigravity-plugin/` + `DuetSubOverlay.app` 后激活 |
-| 画中画内透明点穿双语字幕 + 画框外 6px 悬停全功能控制胶囊 | 未启用 | macOS 构建 `DuetSubOverlay.app` 后激活 |
-| 独立 macOS 桌面悬浮字幕条（`⌃⌥D` 显隐、`⌃⌥L` 点穿锁定） | 未启用 | macOS 构建 `DuetSubOverlay.app` 后激活 |
+| Antigravity App | 对话侧栏的 Plugins → DuetSub，或左栏「DuetSub · 观影」 | 在已有项目对话里选句，点「另开讨论」，预览问题并确认。原对话草稿会保留。单独发起讨论不会保存摘录。 |
+| Codex 桌面版 | 新标签的更多工具 → DuetSub，或插件详情的 Open plugin | 输入 `@DuetSub`，按 Tab 选中插件，再按 Tab 搜中英文台词，按时间选中其中一句。也可在侧栏选句后点「附到草稿」。确认时保存本机原件，发送前可以逐句移除。可让 AI 为保留的台词生成回看卡片。 |
 
-### 如何用 Antigravity 激活上述进阶功能
-
-保留已安装的 Chrome 应用商店版扩展，克隆本仓库并安装本机伴侣组件即可：
+从源码目录运行 `npm ci`，然后选择需要的安装命令。需要 Node.js 22 或更高版本、相应客户端的 CLI、macOS 命令行开发工具，以及用于原子升级的 Python 3。
 
 ```bash
-git clone https://github.com/semantic-craft/duetsub.git
-cd duetsub
-npm ci
 npm run plugin:install
-# macOS 13+（启用画中画自动吸附、画中画内透明双语字幕与外框悬停控制条）：
+npm run codex:install
 npm run overlay:install
 ```
 
-本机伴侣服务（`127.0.0.1:47821`）会自动识别你的商店版扩展，并在打开侧栏或进入画中画时按需静默拉起 `DuetSubOverlay.app --hidden`。未安装本机伴侣时，扩展在网页播放器内纯粹独立工作。
+Codex 使用独立本地市场 `duetsub-local`。如果首次安装后当前桌面窗口还找不到服务，在插件详情断开并重连 DuetSub。请允许插件连接本机服务。反重力升级后可在插件 MCP 页重启 duetsub 服务。项目排除列表会覆盖全局启用状态。
+
+更改偏好后，请关闭并重新打开 DuetSub 标签页。在 Codex 设置中填入已有的语言代码（如 `zh` 与 `en`）即可调整顺序。找不到对应轨道时保留实际语言。偏好不会触发翻译或抢占停靠。只有手动请求停靠的可见窗口能接管画中画。若辅助功能权限不足，可手动移动小窗，授权签名助手后再点吸附。使用旧版扩展时，无法验证来源的命令会被拒绝。
+
+「摘录」支持离线检索、删除和确认清空。两端 AI 都能按需读取本机保存内容。每次最多 50 句、64 KiB，不能选择整集。打开回看链接只展示引用，点击回放才跳转。关闭来源、切换剧集或轨道、无法确认剧集身份时只允许阅读。[隐私与删除说明](PRIVACY.md)
 
 ### Agent 操控：MCP 工具、统一 CLI 与 macOS 辅助功能标识
 
 `npm run plugin:install` 会复制 Antigravity MCP 插件与 `~/.local/bin/duetsub` 命令行工具，两者都能脱离源码目录运行。只安装插件可用 `npm run plugin:install -- --no-cli`。在 macOS 上，`npm run overlay:install` 会把签名后的浮窗应用安装到 `~/Applications`。替换已有插件或应用时，需要 Python 3 执行原子交换。
 
-- **4 个模型可见 MCP 工具：** `open_duetsub_pane`（打开侧栏）、`duetsub_snapshot`（读取脱敏后的标签页、播放时钟、当前 3 句窗口、浮窗状态与允许动作）、`duetsub_query`（按 `window` / `search` / `range` 分页查字幕，单页上限 50 句）、`duetsub_act`（带策略门禁、支持 `dryRun` 与剧集防陈旧校验的控播/切标签/浮窗动作）。
+- **4 个共享 MCP 工具，Codex 另有 duetsub_card：** `open_duetsub_pane`（打开侧栏）、`duetsub_snapshot`（读取脱敏后的标签页、播放时钟、当前 3 句窗口、浮窗状态与允许动作）、`duetsub_query`（按 `window` / `search` / `range` 分页查字幕，单页上限 50 句）、`duetsub_act`（带策略门禁、支持 `dryRun` 与剧集防陈旧校验的控播/切标签/浮窗动作）。
 - **统一命令行（`duetsub`）：** 提供 `status`、`snapshot`、`query`、`act` 四个子命令，与 MCP 复用同一套领域引擎与本机回环客户端。加 `--json` 固定输出 `{ ok, code, data, error }`，退出码严格区分（`0` 成功、`2` 参数错误、`3` 策略拒绝、`4` Hub 不可达、`5` 运行时/指令失败），且绝不回显 `sessionToken` 或 `wsUrl`。
 
 ```bash
+duetsub query --mode saved-search --search harbor --json
+duetsub query --mode saved-get --id "$EXCERPT_ID" --json
 duetsub status --json
 duetsub snapshot --json
 duetsub query --search "海港" --limit 10 --json
@@ -152,7 +147,9 @@ npm run store:build
 ## 仓库边界
 
 - `src/` 和 `entrypoints/`：Chrome 扩展运行时代码与共享伴侣协议。
-- `antigravity-plugin/`：Antigravity MCP 伴侣侧栏与本机回环 WebSocket Hub。
+- `antigravity-plugin/`：反重力入口与 CLI。
+- `codex-plugin/` 提供 Codex 原生扩展与安装包。
+- `companion-core/` 提供共享本机服务、字幕面板和摘录库。
 - `macos-overlay/`：独立 SwiftPM macOS `NSPanel` 双语悬浮字幕条。
 - `tests/`：合成或最小化测试数据与行为测试。
 - `research/upstream/`：保留原始许可证和来源记录的参考文件。

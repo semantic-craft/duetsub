@@ -1,0 +1,5 @@
+{
+  "extends": "../antigravity-plugin/tsconfig.json",
+  "include": ["**/*.ts", "../companion-core/**/*.ts"],
+  "exclude": ["dist", "node_modules"]
+}

@@ -8,7 +8,7 @@ import wxtConfig from '../wxt.config';
 import {
   MCP_SERVER_VERSION,
   MODEL_VISIBLE_MCP_TOOLS,
-} from '../antigravity-plugin/server/mcp-server';
+} from '../companion-core/server/mcp-server';
 
 const ROOT = resolve(import.meta.dirname, '..');
 const SOURCE_ROOTS = [
@@ -16,6 +16,7 @@ const SOURCE_ROOTS = [
   'entrypoints',
   'antigravity-plugin/server',
   'antigravity-plugin/ui',
+  'codex-plugin/ui','codex-plugin/server','companion-core/ui','companion-core/server',
 ] as const;
 
 describe('repository invariants', () => {
@@ -171,6 +172,7 @@ describe('repository invariants', () => {
         version: string;
         packages: Record<string, { version?: string }>;
       }>('package-lock.json');
+      for(const path of ['codex-plugin/plugin.json','codex-plugin/package.json','companion-core/package.json'])expect(readJson<{version:string}>(path).version).toBe(rootPkg.version)
       const pluginPkg = readJson<{ version: string }>('antigravity-plugin/package.json');
       const pluginManifest = readJson<{ version: string }>('antigravity-plugin/plugin.json');
       const manifestFn = wxtConfig.manifest as UserManifestFn;
@@ -230,7 +232,7 @@ describe('repository invariants', () => {
     it('keeps MCP server version synced to root package.json without hardcoded stale versions', () => {
       const rootPkg = readJson<{ version: string }>('package.json');
       const mcpSource = readFileSync(
-        resolve(ROOT, 'antigravity-plugin/server/mcp-server.ts'),
+        resolve(ROOT, 'companion-core/server/mcp-server.ts'),
         'utf8',
       );
 
@@ -247,7 +249,7 @@ describe('repository invariants', () => {
       expect(MODEL_VISIBLE_MCP_TOOLS).not.toContain('duetsub_bootstrap');
 
       const domainSource = readFileSync(
-        resolve(ROOT, 'antigravity-plugin/server/agent-domain.ts'),
+        resolve(ROOT, 'companion-core/server/agent-domain.ts'),
         'utf8',
       );
       expect(domainSource).not.toMatch(/\bsessionToken\b|\bapiKey\b/u);
@@ -259,6 +261,7 @@ describe('repository invariants', () => {
         expect([
           '../../src/companion/protocol',
           '../../src/companion/clock',
+          './episode-label',
         ]).toContain(specifier);
       }
     });

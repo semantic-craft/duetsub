@@ -2,6 +2,7 @@ import {
   COMPANION_DEFAULT_PORT,
   COMPANION_PORT_NAME,
   COMPANION_PROTOCOL_VERSION,
+  matchesPlaybackSource,
   parseCompanionPortMessage,
   parseCompanionWireMessage,
   type CommandAckMessage,
@@ -16,6 +17,7 @@ import {
   type TabClosedMessage,
 } from '../companion/protocol';
 
+const SESSION_KEY = 'duetsub:companion:session';
 export const COMPANION_PORT_STORAGE_KEY = 'duetsub:companion:port';
 export const BACKGROUND_RECONNECT_DELAYS_MS: readonly number[] = [
   300,
@@ -72,6 +74,10 @@ export interface CompanionBackgroundBridgeDeps {
     addListener(callback: (port: CompanionBackgroundPortLike) => void): void;
     removeListener(callback: (port: CompanionBackgroundPortLike) => void): void;
   };
+  readonly sessionStorage?: {
+    get(key: string): Promise<Record<string, unknown>>;
+    set(items: Record<string, unknown>): Promise<void>;
+  };
   readonly storage?: {
     get(key: string): Promise<Record<string, unknown>>;
   };
@@ -121,6 +127,7 @@ export function createCompanionBackgroundBridge(
   const defaultChrome = readGlobalChromeDeps();
   const onConnect = deps.onConnect ?? defaultChrome.onConnect;
   const storage = deps.storage ?? defaultChrome.storage;
+  const sessionStorage = deps.sessionStorage ?? defaultChrome.sessionStorage;
   const tabsApi = deps.tabs ?? defaultChrome.tabs;
   const windowsApi = deps.windows ?? defaultChrome.windows;
   const createWebSocket =
@@ -135,7 +142,32 @@ export function createCompanionBackgroundBridge(
       : BACKGROUND_RECONNECT_DELAYS_MS;
 
   const tabs = new Map<number, TrackedTab>();
-  const suppressedContentAckCmdIds = new Set<string>();
+  const pendingPrompts = new Map<string, number>();
+  // Only raw IDs from this Chrome session survive a hub handover. Session
+  // storage also survives MV3 worker suspension, and clears on browser exit.
+  let browserSessionId = String(crypto.randomUUID());
+  let pinnedTabId: number | null = null;
+  const savePin = (tabId: number | null): void => {
+    pinnedTabId = tabId;
+    void sessionStorage?.set({ [SESSION_KEY]: { browserSessionId, tabId } }).catch(() => {});
+  };
+  const sessionReady = sessionStorage?.get(SESSION_KEY).then((stored) => {
+    const session = stored[SESSION_KEY];
+    if (isRecord(session) && typeof session.browserSessionId === 'string' &&
+        session.browserSessionId.length > 0 && session.browserSessionId.length <= 64) {
+      browserSessionId = session.browserSessionId;
+      pinnedTabId = isNonNegativeInteger(session.tabId) ? session.tabId : null;
+    } else {
+      savePin(null);
+    }
+  }).catch(() => {});
+  const sendSnapshot = (tabId: number, snapshot: ContentSnapshotPortMessage): void => {
+    sendWire({
+      ...toSessionSnapshotMessage(tabId, snapshot),
+      browserSessionId,
+      browserPinned: pinnedTabId === tabId,
+    });
+  };
   let socket: CompanionBackgroundWebSocketLike | null = null;
   let connectingEpoch: number | null = null;
   let connectionEpoch = 0;
@@ -196,6 +228,7 @@ export function createCompanionBackgroundBridge(
     connectingEpoch = null;
     reconnectAttempt = 0;
     clearReconnectTimer();
+    pendingPrompts.clear();
     stopHeartbeat();
     const previous = socket;
     socket = null;
@@ -227,6 +260,7 @@ export function createCompanionBackgroundBridge(
   ): void => {
     if (socket !== sock) return;
     socket = null;
+    pendingPrompts.clear();
     stopHeartbeat();
     try {
       if (
@@ -246,7 +280,7 @@ export function createCompanionBackgroundBridge(
   const replayAllTabs = (): void => {
     for (const tab of tabs.values()) {
       if (tab.lastSnapshot !== undefined) {
-        sendWire(toSessionSnapshotMessage(tab.tabId, tab.lastSnapshot));
+        sendSnapshot(tab.tabId, tab.lastSnapshot);
       }
       if (tab.lastTick !== undefined) {
         sendWire(toPlaybackTickMessage(tab.tabId, tab.lastTick));
@@ -321,56 +355,15 @@ export function createCompanionBackgroundBridge(
     await activateTabAndAck(command.cmdId, command.targetTabId ?? command.tabId);
   };
 
-  const handlePromptPip = async (
-    command: Extract<CompanionCommandMessage, { readonly action: 'prompt-pip' }>,
-  ): Promise<void> => {
-    const targetTabId = command.targetTabId;
-    const tracked = targetTabId !== undefined ? tabs.get(targetTabId) : undefined;
-    if (tracked === undefined) {
-      sendWire({
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: normalizeNonNegativeMs(now()),
-        error: 'tab-not-found',
-      });
-      return;
-    }
-
-    if (suppressedContentAckCmdIds.size >= 64) {
-      const oldest = suppressedContentAckCmdIds.values().next().value;
-      if (oldest !== undefined) suppressedContentAckCmdIds.delete(oldest);
-    }
-    suppressedContentAckCmdIds.add(command.cmdId);
-    try {
-      tracked.port.postMessage(toContentCommandPortMessage(command));
-    } catch (error) {
-      suppressedContentAckCmdIds.delete(command.cmdId);
-      sendWire({
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'command-ack',
-        cmdId: command.cmdId,
-        ok: false,
-        handledAtEpochMs: normalizeNonNegativeMs(now()),
-        error: error instanceof Error ? error.message : String(error),
-      });
-      return;
-    }
-
-    await activateTabAndAck(command.cmdId, targetTabId);
-  };
-
   const handleCompanionCommand = (command: CompanionCommandMessage): void => {
-    if (command.action === 'pin-tab') return;
+    if (command.action === 'pin-tab') {
+      if (command.tabId === null || tabs.has(command.tabId)) savePin(command.tabId);
+      return;
+    }
     if (command.action === 'focus-tab') {
       void handleFocusTab(command);
       return;
     }
-    if (command.action === 'prompt-pip') {
-      void handlePromptPip(command);
-      return;
-    }
 
     const targetTabId = command.targetTabId;
     const tracked = targetTabId !== undefined ? tabs.get(targetTabId) : undefined;
@@ -386,10 +379,30 @@ export function createCompanionBackgroundBridge(
       return;
     }
 
+    if (!matchesPlaybackSource(command, tracked.lastSnapshot)) {
+      sendWire({
+        version: COMPANION_PROTOCOL_VERSION,
+        type: 'command-ack',
+        cmdId: command.cmdId,
+        ok: false,
+        handledAtEpochMs: normalizeNonNegativeMs(now()),
+        error: 'stale-episode',
+      });
+      return;
+    }
+    if (command.action === 'prompt-pip') {
+      // Never focus the browser if the content script rejected a stale prompt.
+      if (pendingPrompts.size >= 64) {
+        const oldest = pendingPrompts.keys().next().value;
+        if (oldest !== undefined) pendingPrompts.delete(oldest);
+      }
+      pendingPrompts.set(command.cmdId, tracked.tabId);
+    }
     const forwarded = toContentCommandPortMessage(command);
     try {
       tracked.port.postMessage(forwarded);
     } catch (error) {
+      pendingPrompts.delete(command.cmdId);
       sendWire({
         version: COMPANION_PROTOCOL_VERSION,
         type: 'command-ack',
@@ -469,6 +482,7 @@ export function createCompanionBackgroundBridge(
     connectingEpoch = epoch;
     clearReconnectTimer();
     const port = await readConfiguredPort();
+    if (sessionReady) await sessionReady;
     if (epoch !== connectionEpoch) return;
     if (disposed || tabs.size === 0 || socket !== null) {
       connectingEpoch = null;
@@ -551,7 +565,7 @@ export function createCompanionBackgroundBridge(
           case 'content-snapshot': {
             tracked.lastSnapshot = message;
             ensureSocket();
-            sendWire(toSessionSnapshotMessage(tabId, message));
+            sendSnapshot(tabId, message);
             return;
           }
           case 'content-tick': {
@@ -561,8 +575,12 @@ export function createCompanionBackgroundBridge(
             return;
           }
           case 'content-command-ack': {
-            if (suppressedContentAckCmdIds.delete(message.cmdId)) {
-              return;
+            if (pendingPrompts.get(message.cmdId) === tabId) {
+              pendingPrompts.delete(message.cmdId);
+              if (message.ok) {
+                void activateTabAndAck(message.cmdId, tabId);
+                return;
+              }
             }
             const ack: CommandAckMessage = {
               version: COMPANION_PROTOCOL_VERSION,
@@ -591,6 +609,7 @@ export function createCompanionBackgroundBridge(
         if (tabs.get(tabId)?.port !== port) return;
         detachTabListeners(tracked);
         tabs.delete(tabId);
+        if (pinnedTabId === tabId) savePin(null);
         const closedMessage: TabClosedMessage = {
           version: COMPANION_PROTOCOL_VERSION,
           type: 'tab-closed',
@@ -620,7 +639,6 @@ export function createCompanionBackgroundBridge(
         detachTabListeners(tab);
       }
       tabs.clear();
-      suppressedContentAckCmdIds.clear();
       closeSocket(1000, 'disposed');
     },
   };
@@ -641,6 +659,8 @@ function toSessionSnapshotMessage(
     siteId: message.siteId,
     title: message.title,
     episodeKey: message.episodeKey,
+    episodeVerified: message.episodeVerified,
+    selectionGuard: message.selectionGuard,
     generation: message.generation,
     topLang: message.topLang,
     bottomLang: message.bottomLang,
@@ -688,6 +708,9 @@ function toContentCommandPortMessage(
     ...(command.expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration: command.expectedContentGeneration }),
+    ...(command.expectedSelectionGeneration === undefined
+      ? {}
+      : { expectedSelectionGeneration: command.expectedSelectionGeneration }),
   };
   switch (command.action) {
     case 'toggle-play':
@@ -738,7 +761,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function readGlobalChromeDeps(): Pick<
   CompanionBackgroundBridgeDeps,
-  'onConnect' | 'storage' | 'tabs' | 'windows'
+  'onConnect' | 'storage' | 'sessionStorage' | 'tabs' | 'windows'
 > {
   const root: unknown = globalThis;
   if (!isRecord(root) || !isRecord(root.chrome)) {
@@ -812,5 +835,19 @@ function readGlobalChromeDeps(): Pick<
     }
   }
 
-  return { onConnect, storage, tabs, windows };
+  let sessionStorage: CompanionBackgroundBridgeDeps['sessionStorage'];
+  if (isRecord(chromeObj.storage) && isRecord(chromeObj.storage.session)) {
+    const session = chromeObj.storage.session;
+    const { get, set } = session;
+    if (typeof get === 'function' && typeof set === 'function') {
+      sessionStorage = {
+        get: async (key) => {
+          const items: unknown = await Reflect.apply(get, session, [key]);
+          return isRecord(items) ? items : {};
+        },
+        set: async (items) => { await Reflect.apply(set, session, [items]); },
+      };
+    }
+  }
+  return { onConnect, storage, sessionStorage, tabs, windows };
 }

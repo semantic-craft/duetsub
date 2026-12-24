@@ -317,6 +317,28 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+function bindPlayback(
+  bridge: CompanionContentBridge,
+  pair: FakePortPair,
+  siteId: CompanionSnapshotSyncInput['siteId'],
+  episodeKey = 'episode',
+  contentGeneration = 1,
+  selectionGeneration = 0,
+) {
+  bridge.syncSnapshot({
+    enabled: true, siteId, title: 'Episode', episodeKey,
+    generation: { contentGeneration, selectionGeneration, clockGeneration: 1 },
+    topLang: 'en', bottomLang: 'zh', topCues: [], bottomCues: [],
+    topMachineTranslated: false, bottomMachineTranslated: false,
+  });
+  expect(pair.contentSent.pop()).toMatchObject({ type: 'content-snapshot', selectionGuard: true });
+  return {
+    expectedEpisodeKey: episodeKey,
+    expectedContentGeneration: contentGeneration,
+    expectedSelectionGeneration: selectionGeneration,
+  };
+}
+
 describe('CompanionContentBridge', () => {
   it('deduplicates repeated snapshots and clears lines when DuetSub is disabled', () => {
     const pair = new FakePortPair(COMPANION_PORT_NAME, 11, 100);
@@ -451,6 +473,8 @@ describe('CompanionContentBridge', () => {
       expect(pair.contentSent.at(-1)).toMatchObject({ type: 'content-tick', paused: true });
       pair.background.postMessage({
         version: 1, type: 'content-command', action: 'seek-to', cmdId: 'seek-during-ad', timeMs: 12_000,
+        expectedEpisodeKey: 'max:/video/watch/episode',
+        expectedContentGeneration: 0, expectedSelectionGeneration: 0,
       });
       await vi.waitFor(() => expect(pair.contentSent.at(-1)).toMatchObject({
         type: 'content-tick', paused: true, timeMs: 12_000,
@@ -615,7 +639,9 @@ describe('CompanionContentBridge', () => {
       },
     );
 
+    const guard = bindPlayback(bridge, pair, 'youtube', 'yt-episode', 2, 1);
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'cmd-play',
@@ -641,6 +667,7 @@ describe('CompanionContentBridge', () => {
     });
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'cmd-rel',
@@ -660,6 +687,7 @@ describe('CompanionContentBridge', () => {
     });
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'cmd-clamp-high',
@@ -678,6 +706,7 @@ describe('CompanionContentBridge', () => {
     });
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'cmd-pause',
@@ -690,6 +719,7 @@ describe('CompanionContentBridge', () => {
 
     video.playError = new Error('autoplay blocked');
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'cmd-play-fail',
@@ -724,7 +754,10 @@ describe('CompanionContentBridge', () => {
       generation, topLang: 'en', bottomLang: 'zh-Hant', topCues: [], bottomCues: [],
       topMachineTranslated: false, bottomMachineTranslated: false,
     });
-    const command = { version: 1, type: 'content-command', action: 'seek-to', timeMs: 25_000 };
+    const command = {
+      version: 1, type: 'content-command', action: 'seek-to', timeMs: 25_000,
+      expectedSelectionGeneration: 0,
+    };
     pair.background.postMessage({
       ...command, cmdId: 'old-key', expectedEpisodeKey: 'ep-1', expectedContentGeneration: 2,
     });
@@ -751,6 +784,15 @@ describe('CompanionContentBridge', () => {
     expect(video.currentTime).toBe(25);
     expect(pair.contentSent.at(-2)).toMatchObject({ cmdId: 'current', ok: true });
 
+    generation = { ...generation, selectionGeneration: 1 };
+    pair.background.postMessage({
+      ...command, cmdId: 'stale-selection', timeMs: 50_000, expectedEpisodeKey: 'ep-2',
+      expectedContentGeneration: 2,
+    });
+    expect(pair.contentSent.at(-1)).toMatchObject({
+      cmdId: 'stale-selection', ok: false, error: 'stale-episode',
+    });
+    expect(video.currentTime).toBe(25);
     generation = { ...generation, contentGeneration: 3 };
     pair.background.postMessage({
       ...command, cmdId: 'unrefreshed-key', timeMs: 50_000, expectedEpisodeKey: 'ep-2',
@@ -782,7 +824,7 @@ describe('CompanionContentBridge', () => {
     bridge.syncSnapshot(snapshot);
     pair.background.postMessage({
       version: 1, type: 'content-command', cmdId: 'delayed-play', action: 'toggle-play',
-      expectedEpisodeKey: 'ep-1', expectedContentGeneration: 1,
+      expectedEpisodeKey: 'ep-1', expectedContentGeneration: 1, expectedSelectionGeneration: 0,
     });
     if (change === 'episode') {
       generation = { ...generation, contentGeneration: 2 };
@@ -804,7 +846,7 @@ describe('CompanionContentBridge', () => {
     bridge.destroy();
   });
 
-  it.each(['newer seek', 'episode change', 'destroy'])('discards delayed Netflix seek fallback after %s', async (change) => {
+  it.each(['newer seek', 'episode change', 'selection change', 'destroy'])('discards delayed Netflix seek fallback after %s', async (change) => {
     vi.useFakeTimers();
     const pair = new FakePortPair(COMPANION_PORT_NAME, 41, 100);
     const video = new FakeVideo();
@@ -816,7 +858,10 @@ describe('CompanionContentBridge', () => {
       getPlaybackTimeMs: () => video.currentTime * 1_000,
       getGeneration: () => generation,
     }, { connectPort: () => pair.content, window: fakeWin.win, netflixSeekTimeoutMs: 100 });
-    const base = { version: 1, type: 'content-command', action: 'seek-to' };
+    const base = {
+      version: 1, type: 'content-command', action: 'seek-to',
+      ...bindPlayback(bridge, pair, 'netflix'),
+    };
     pair.background.postMessage({ ...base, cmdId: 'old-seek', timeMs: 20_000 });
     if (change === 'newer seek') {
       await vi.advanceTimersByTimeAsync(10);
@@ -831,6 +876,8 @@ describe('CompanionContentBridge', () => {
       });
       await vi.advanceTimersByTimeAsync(0);
       expect(video.currentTime).toBe(40);
+    } else if (change === 'selection change') {
+      generation = { ...generation, selectionGeneration: 1 };
     } else if (change === 'episode change') {
       generation = { ...generation, contentGeneration: 2 };
     } else {
@@ -905,7 +952,10 @@ describe('CompanionContentBridge', () => {
       getGeneration: () => ({ contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 }),
     }, { connectPort: () => pair.content, window: win });
 
-    const base = { version: 1, type: 'content-command' };
+    const base = {
+      version: 1, type: 'content-command',
+      ...bindPlayback(bridge, pair, 'disneyplus', new URL(location.href).pathname),
+    };
     pair.background.postMessage({ ...base, cmdId: 'rewind', action: 'seek-relative', deltaMs: -5_000 });
     await vi.waitFor(() => expect(pair.contentSent[0]).toMatchObject({
       cmdId: 'rewind', ok: true, appliedTimeMs: 245_000, paused: true,
@@ -965,7 +1015,9 @@ describe('CompanionContentBridge', () => {
       },
     );
 
+    const guard = bindPlayback(bridge, pair, 'netflix');
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'nf-cadmium',
@@ -1011,6 +1063,7 @@ describe('CompanionContentBridge', () => {
     });
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'nf-fallback',
@@ -1327,6 +1380,23 @@ describe('createCompanionBackgroundBridge', () => {
     expect(tabUpdates).toEqual([{ tabId: 101, active: true }]);
     expect(windowUpdates).toEqual([{ windowId: 8, focused: true }]);
 
+    tab2.content.postMessage({
+      version: 1, type: 'content-snapshot', siteId: 'youtube', title: 'Video',
+      episodeKey: 'ep-2', episodeVerified: true, selectionGuard: true,
+      generation: { contentGeneration: 2, selectionGeneration: 4, clockGeneration: 0 },
+      topLang: 'en', bottomLang: 'zh', lines: [],
+    });
+    const stale = {
+      version: 1, type: 'companion-command', action: 'seek-to', cmdId: 'stale-selection',
+      timeMs: 30_000, targetTabId: 202, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 2,
+    } as const;
+    for (const selection of [3, undefined]) {
+      sockets[0].emitServerMessage({ ...stale, expectedSelectionGeneration: selection });
+      expect(sockets[0].sentMessages.at(-1)).toMatchObject({
+        type: 'command-ack', cmdId: 'stale-selection', ok: false, error: 'stale-episode',
+      });
+      expect(tab2.backgroundSent).toEqual([]);
+    }
     sockets[0].emitServerMessage({
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
@@ -1334,6 +1404,7 @@ describe('createCompanionBackgroundBridge', () => {
       targetTabId: 202,
       expectedEpisodeKey: 'ep-2',
       expectedContentGeneration: 2,
+      expectedSelectionGeneration: 4,
       action: 'seek-to',
       timeMs: 30_000,
     });
@@ -1344,6 +1415,7 @@ describe('createCompanionBackgroundBridge', () => {
         cmdId: 'seek-2',
         expectedEpisodeKey: 'ep-2',
         expectedContentGeneration: 2,
+        expectedSelectionGeneration: 4,
         action: 'seek-to',
         timeMs: 30_000,
       },
@@ -1772,7 +1844,9 @@ describe('PiP toggle menu integration and i18n', () => {
       pip: { active: true, aspectRatio: 2.0 },
     });
 
+    const guard = bindPlayback(bridge, pair, 'disneyplus');
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'prompt-while-active',
@@ -1790,6 +1864,7 @@ describe('PiP toggle menu integration and i18n', () => {
     expect(onPromptPip).not.toHaveBeenCalled();
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'exit-1',
@@ -1808,6 +1883,7 @@ describe('PiP toggle menu integration and i18n', () => {
     expect(isElementInPictureInPicture(video, doc)).toBe(false);
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'exit-already-out',
@@ -1825,6 +1901,7 @@ describe('PiP toggle menu integration and i18n', () => {
     expect(exitPictureInPicture).toHaveBeenCalledTimes(1);
 
     pair.background.postMessage({
+      ...guard,
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'prompt-now',
@@ -1901,17 +1978,28 @@ describe('PiP toggle menu integration and i18n', () => {
       pip: { active: true, aspectRatio: 16 / 9 },
     });
 
+    tab.content.postMessage({
+      version: 1, type: 'content-snapshot', siteId: 'youtube', title: 'Video',
+      episodeKey: 'ep-77', selectionGuard: true,
+      generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 },
+      topLang: 'en', bottomLang: 'zh', lines: [],
+    });
+    const guard = {
+      expectedEpisodeKey: 'ep-77', expectedContentGeneration: 1, expectedSelectionGeneration: 0,
+    };
     sockets[0].emitServerMessage({
       version: COMPANION_PROTOCOL_VERSION,
       type: 'companion-command',
       cmdId: 'prompt-77',
       targetTabId: 77,
+      ...guard,
       action: 'prompt-pip',
     });
     expect(tab.backgroundSent).toContainEqual({
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'prompt-77',
+      ...guard,
       action: 'prompt-pip',
     });
     tab.content.postMessage({
@@ -1941,12 +2029,14 @@ describe('PiP toggle menu integration and i18n', () => {
       type: 'companion-command',
       cmdId: 'exit-77',
       targetTabId: 77,
+      ...guard,
       action: 'exit-pip',
     });
     expect(tab.backgroundSent.at(-1)).toEqual({
       version: COMPANION_PROTOCOL_VERSION,
       type: 'content-command',
       cmdId: 'exit-77',
+      ...guard,
       action: 'exit-pip',
     });
 

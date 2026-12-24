@@ -241,16 +241,8 @@ export function evaluatePaneActionPolicy(
       return state.pipActive ? ALLOW : PIP_INACTIVE;
 
     case 'set-dock-enabled':
-      if (!state.pipActive) return PIP_INACTIVE;
-      return state.dockStatus === 'unavailable'
-        ? deny('Video docking is unavailable')
-        : ALLOW;
-
     case 'redock':
-      if (!state.pipActive) return PIP_INACTIVE;
-      return state.dockStatus === 'undocked'
-        ? ALLOW
-        : deny('Picture-in-Picture is not undocked');
+      return deny('Use the dock button in the intended window');
 
     default: {
       const exhaustive: never = action;

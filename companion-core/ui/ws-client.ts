@@ -195,6 +195,7 @@ export class CompanionPaneWsClient {
       ...(expectation.expectedContentGeneration === undefined
         ? {}
         : { expectedContentGeneration: expectation.expectedContentGeneration }),
+      ...(expectation.expectedSelectionGeneration === undefined ? {} : { expectedSelectionGeneration: expectation.expectedSelectionGeneration }),
       ...action,
     };
 
@@ -270,6 +271,7 @@ export class CompanionPaneWsClient {
     const message: OverlayControlMessage = {
       version: COMPANION_PROTOCOL_VERSION,
       type: 'overlay-control',
+      ...(control.docking === undefined ? {} : { docking: control.docking }),
       ...(control.visible === undefined ? {} : { visible: control.visible }),
       ...(control.toggleVisible === undefined
         ? {}
@@ -452,6 +454,10 @@ export class CompanionPaneWsClient {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer !== null) return;
+    if (this.reconnectAttempt >= this.reconnectDelaysMs.length + 1) {
+      this.setStatus('disconnected');
+      return;
+    }
     const delayIndex = Math.min(
       this.reconnectAttempt,
       this.reconnectDelaysMs.length - 1,

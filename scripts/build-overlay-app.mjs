@@ -13,6 +13,9 @@ const appName = 'DuetSubOverlay';
 const bundleId = 'com.duetsub.overlay';
 const bundleVersion = JSON.parse(readFileSync(resolve(root, 'package.json'), 'utf8')).version;
 
+const appDir = resolve(overlayDir, '.build', 'release', `${appName}.app`);
+const installOnly=process.argv.includes('--install-only');
+if(!installOnly){
 console.log(`Building ${appName} (release)...`);
 execFileSync('swift', ['build', '-c', 'release'], {
   cwd: overlayDir,
@@ -28,7 +31,7 @@ if (!existsSync(binaryPath)) {
   throw new Error(`Compiled binary not found at ${binaryPath}`);
 }
 
-const appDir = resolve(overlayDir, '.build', 'release', `${appName}.app`);
+
 const contentsDir = resolve(appDir, 'Contents');
 const macosDir = resolve(contentsDir, 'MacOS');
 const destBinary = resolve(macosDir, appName);
@@ -87,7 +90,8 @@ verifyBundle(appDir);
 
 console.log(`Built and verified signed app bundle: ${appDir}`);
 
-if (process.argv.includes('--install')) {
+} else {verifyBundle(appDir)}
+if (installOnly || process.argv.includes('--install')) {
   const userApps = resolve(homedir(), 'Applications');
   const installDir = resolve(process.env.DUETSUB_OVERLAY_INSTALL_DIR?.trim() || userApps);
   const target = resolve(installDir, `${appName}.app`);

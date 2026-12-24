@@ -192,7 +192,8 @@ public final class OverlayViewModel {
             guard let snapshot = commandSnapshot else { return nil }
             return CompanionCommand(cmdId: cmdId, targetTabId: snapshot.tabId,
                                     expectedEpisodeKey: snapshot.episodeKey,
-                                    expectedContentGeneration: snapshot.generation.contentGeneration, action: action)
+                                    expectedContentGeneration: snapshot.generation.contentGeneration,
+                                    expectedSelectionGeneration: snapshot.generation.selectionGeneration, action: action)
         }
     }
 

@@ -20,7 +20,7 @@ import {
   toHubDispatch,
   type AgentAction,
   type AgentRuntimeState,
-} from '../server/agent-domain';
+} from '../../companion-core/server/agent-domain';
 
 function makeLines(count: number): PairedSubtitleLine[] {
   const lines: PairedSubtitleLine[] = [];
@@ -44,6 +44,7 @@ function makeSnapshot(
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'session-snapshot',
+    selectionGuard: true,
     tabId: 10,
     siteId: 'netflix',
     title: 'Severance S02E01',
@@ -235,7 +236,7 @@ describe('agent-domain', () => {
         locked: false,
         browserPid: 4242,
       });
-      expect(snapshot.availableActions).toEqual(AGENT_ACTION_NAMES);
+      expect(snapshot.availableActions).toEqual(AGENT_ACTION_NAMES.filter(a=>a!=='overlay-dock'&&a!=='overlay-redock'));
 
       const serialized = JSON.stringify(snapshot);
       expect(serialized).not.toContain('sessionToken');
@@ -286,7 +287,6 @@ describe('agent-domain', () => {
         'overlay-show',
         'overlay-hide',
         'overlay-toggle',
-        'overlay-dock',
         'overlay-mode',
         'overlay-lock',
       ]);
@@ -453,7 +453,7 @@ describe('agent-domain', () => {
       ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
       expect(
         evaluateActionPolicy({ action: 'overlay-redock' }, pipOnState),
-      ).toEqual({ allowed: true });
+      ).toMatchObject({ allowed: false,code:'ACTION_NOT_ALLOWED' });
 
       expect(
         evaluateActionPolicy({ action: 'pin-tab', tabId: 10 }, pipOffState),
@@ -486,7 +486,6 @@ describe('agent-domain', () => {
         { action: 'overlay-show' },
         { action: 'overlay-hide' },
         { action: 'overlay-toggle' },
-        { action: 'overlay-dock', dockEnabled: false },
         { action: 'overlay-mode', displayMode: 'top-only' },
         { action: 'overlay-lock', locked: true },
       ];
@@ -523,6 +522,24 @@ describe('agent-domain', () => {
           state,
         ),
       ).toMatchObject({ allowed: false, code: 'STALE_EPISODE' });
+    });
+
+    it('binds dispatch to the validated source and denies old extensions and selections', () => {
+      const state = makeRuntimeState();
+      const action = { action: 'toggle-play' } as const;
+      expect(toHubDispatch(action, state)).toMatchObject({ target: {
+        targetTabId: 10, expectedEpisodeKey: 'ep-s02e01',
+        expectedContentGeneration: 3, expectedSelectionGeneration: 1,
+      } });
+      expect(evaluateActionPolicy(action, makeRuntimeState({
+        activeSnapshot: makeSnapshot({ selectionGuard: undefined }),
+      }))).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+      const parsed = parseAgentActionInput({ ...action, expectedSelectionGeneration: 0 });
+      expect(parsed.ok && evaluateActionPolicy(parsed.action, state)).toMatchObject({
+        allowed: false, code: 'STALE_EPISODE',
+      });
+      expect(evaluateActionPolicy({ ...action, expectedSelectionGeneration: -1 }, state))
+        .toMatchObject({ allowed: false, code: 'INVALID_ARGS' });
     });
 
     it('parses raw action inputs strictly and maps actions to hub dispatches', () => {

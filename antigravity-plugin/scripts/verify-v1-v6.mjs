@@ -40,8 +40,8 @@ async function loadCompanionRuntimeHelpers() {
       `export { reconcileClockTick, estimatePlaybackTimeMs } from ${JSON.stringify(path.join(repoRoot, 'src/companion/clock.ts'))};`,
       `export { pairBilingualTimeline, locateLyricsCursor } from ${JSON.stringify(path.join(repoRoot, 'src/companion/pairing.ts'))};`,
       `export { parseCompanionWireMessage } from ${JSON.stringify(path.join(repoRoot, 'src/companion/protocol.ts'))};`,
-      `export { CompanionPaneWsClient } from ${JSON.stringify(path.join(pluginRoot, 'ui/ws-client.ts'))};`,
-      `export { parsePaneBootstrapPayload } from ${JSON.stringify(path.join(pluginRoot, 'ui/state.ts'))};`,
+      `export { CompanionPaneWsClient } from ${JSON.stringify(path.join(repoRoot, 'companion-core/ui/ws-client.ts'))};`,
+      `export { parsePaneBootstrapPayload } from ${JSON.stringify(path.join(repoRoot, 'companion-core/ui/state.ts'))};`,
     ].join('\n'),
     'utf8',
   );
@@ -103,6 +103,14 @@ function runVitestFile(relativePath) {
   };
 }
 
+function fixtureBootstrap(port, sessionToken) {
+  return {
+    wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`, sessionToken, port,
+    tabList: { version: 1, type: 'tab-list', tabs: [], activeTabId: null, pinnedTabId: null },
+    activeSnapshot: null, activeTick: null,
+  };
+}
+
 async function startBundledMcpServer(port) {
   const sessionDir = await mkdtemp(path.join(tmpdir(), 'duetsub-verify-session-'));
   const sessionFile = path.join(sessionDir, 'session.json');
@@ -134,25 +142,29 @@ async function startBundledMcpServer(port) {
       name: 'duetsub_bootstrap',
       arguments: {},
     });
-    const bootstrap = bootstrapResult.structuredContent;
-    const summary = openResult.structuredContent;
-    const openPayload = JSON.stringify(openResult);
-    if (
-      openResult.isError ||
-      bootstrapResult.isError ||
-      !bootstrap ||
-      typeof bootstrap.sessionToken !== 'string' ||
-      !summary ||
-      Object.keys(summary).sort().join(',') !== 'activeTabId,port,tabCount' ||
-      openPayload.includes(bootstrap.sessionToken)
-    ) {
-      throw new Error('open_duetsub_pane bootstrap contract violated');
-    }
+    // An isolated verifier can read its own discovery file. A text-only MCP
+    // client must never receive these credentials or the active transcript.
     const session = JSON.parse(await readFile(sessionFile, 'utf8'));
-    if (session.port !== port || session.sessionToken !== bootstrap.sessionToken) {
+    const bootstrap = fixtureBootstrap(port, session.sessionToken);
+    if (session.version !== 1 || session.pid !== transport.pid || session.host !== '127.0.0.1' ||
+        session.port !== port || session.wsUrl !== bootstrap.wsUrl ||
+        typeof session.sessionToken !== 'string' || !session.sessionToken) {
       throw new Error('Verifier must publish its own discovery session');
     }
-    return { client, transport, bootstrap, close };
+    const summary = openResult.structuredContent;
+    const outputs = JSON.stringify([openResult, bootstrapResult]);
+    if (
+      openResult.isError ||
+      bootstrapResult.isError !== true ||
+      bootstrapResult._meta?.duetsub ||
+      summary?.port !== port ||
+      Object.keys(summary).sort().join(',') !== 'activeTabId,port,tabCount' ||
+      outputs.includes(bootstrap.sessionToken) || outputs.includes(bootstrap.wsUrl) ||
+      outputs.includes('activeSnapshot')
+    ) {
+      throw new Error('Non-UI companion setup contract violated');
+    }
+    return { bootstrap, close };
   } catch (error) {
     await close();
     throw error;
@@ -346,6 +358,7 @@ async function verifyV4ClockDrift(port, token, helpers) {
     siteId: 'youtube',
     title: 'DuetSub dynamic official pair smoke',
     episodeKey: 'smoke-video-120s',
+    selectionGuard: true, episodeVerified: true,
     generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: clockGen },
     topLang: 'en',
     bottomLang: 'zh-Hans',
@@ -485,6 +498,7 @@ async function verifyV5CommandRtt(port, token) {
       siteId: 'netflix',
       title: 'RTT Benchmark Show',
       episodeKey: 'ep-rtt',
+      selectionGuard: true, episodeVerified: true,
       generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 0 },
       topLang: 'en',
       bottomLang: 'zh-Hant',
@@ -554,6 +568,9 @@ async function verifyV5CommandRtt(port, token) {
       type: 'companion-command',
       cmdId,
       targetTabId: 202,
+      expectedEpisodeKey: 'ep-rtt',
+      expectedContentGeneration: 1,
+      expectedSelectionGeneration: 0,
       ...actions[i % actions.length](i),
     };
     const start = performance.now();
@@ -600,6 +617,7 @@ async function verifyV6RestartRecovery(port, helpers) {
     siteId: 'max',
     title: 'Reconnect Resilience Show',
     episodeKey: 'ep-reconnect',
+    selectionGuard: true, episodeVerified: true,
     generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 0 },
     topLang: 'en',
     bottomLang: 'zh-Hans',
@@ -662,23 +680,12 @@ async function verifyV6RestartRecovery(port, helpers) {
 
   const paneClient = new CompanionPaneWsClient({
     createWebSocket: (url) => new WebSocket(url),
-    fetchBootstrap: async () => {
-      if (!activeServer) return undefined;
-      try {
-        const res = await activeServer.client.callTool({
-          name: 'duetsub_bootstrap',
-          arguments: {},
-        });
-        return parsePaneBootstrapPayload(res.structuredContent);
-      } catch {
-        return undefined;
-      }
-    },
+    fetchBootstrap: async () => parsePaneBootstrapPayload(activeServer?.bootstrap),
     onSnapshot: (msg) => {
       if (msg.tabId !== 303) return;
       snapshotReceives += 1;
       if (snapshotReceives === 1) resolveInitialSnapshot(msg);
-      if (snapshotReceives >= 2) resolveRecoveredSnapshot(msg);
+      if (activeServer && activeServer.bootstrap.sessionToken !== firstToken) resolveRecoveredSnapshot(msg);
     },
   });
 
@@ -718,20 +725,7 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
   const paneHtml = await readFile(paneBundle, 'utf8');
   const smokeHtml = await readFile(smokeHtmlPath, 'utf8');
 
-  const bootstrapPayload = {
-    wsUrl: `ws://127.0.0.1:${port}/ws?role=pane`,
-    sessionToken: token,
-    port,
-    tabList: {
-      version: 1,
-      type: 'tab-list',
-      tabs: [],
-      activeTabId: null,
-      pinnedTabId: null,
-    },
-    activeSnapshot: null,
-    activeTick: null,
-  };
+  const bootstrapPayload = fixtureBootstrap(port, token);
 
   const injectedPaneHtml = paneHtml.replace(
     '<script>',
@@ -819,6 +813,7 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
       siteId: 'youtube',
       title: 'DuetSub dynamic official pair smoke',
       episodeKey: 'smoke-live',
+      selectionGuard: true, episodeVerified: true,
       generation: { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 0 },
       topLang: 'en',
       bottomLang: 'zh-Hans',
@@ -1016,7 +1011,9 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
         cmd.action === 'seek-to' &&
         cmd.timeMs === 4000 &&
         cmd.expectedEpisodeKey === 'smoke-live' &&
-        cmd.expectedContentGeneration === 1,
+        cmd.expectedContentGeneration === 1 &&
+        cmd.expectedSelectionGeneration === 0 &&
+        cmd.targetTabId === 404,
     );
 
     const evaluatePane = async (expression) =>
@@ -1058,6 +1055,7 @@ async function verifyLiveBrowserSmoke(port, token, helpers) {
     extWs.send(JSON.stringify({
       version: 1, type: 'session-snapshot', tabId: 404, siteId: 'youtube',
       title: 'Smoke episode 2', episodeKey: 'smoke-live-2',
+      selectionGuard: true, episodeVerified: true,
       generation: { contentGeneration: 2, selectionGeneration: 0, clockGeneration: 0 },
       topLang: 'en', bottomLang: 'zh-Hans',
       lines: lines.map((line) => ({ ...line, topText: 'Episode 2: ' + line.topText })),

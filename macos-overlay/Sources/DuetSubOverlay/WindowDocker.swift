@@ -11,7 +11,22 @@ final class WindowDocker {
     private var engine = DockLayoutEngine()
     private var dockEnabled = true
     private var pipState: PipState?
-    private var paneLayout: PaneLayout?
+    var onDockMessage: ((DockMessage, DockStatus?) -> Void)?
+    private var candidate: WindowBinding?
+    private var owner: WindowBinding?
+    private var focus: DockFocus?
+    private var chromeWindow: AXUIElement?
+    private var now: TimeInterval { ProcessInfo.processInfo.systemUptime }
+    // Used only by the isolated signed-app fixture. Production captures use bundle IDs.
+    private let fixturePID: pid_t?
+    private let fixtureBrowser: pid_t?
+
+    init(verification: Bool) {
+        let env = ProcessInfo.processInfo.environment
+        fixturePID = verification ? env["DUETSUB_DOCK_TARGET_PID"].flatMap(Int32.init) : nil
+        fixtureBrowser = verification ? env["DUETSUB_DOCK_BROWSER_PID"].flatMap(Int32.init) : nil
+    }
+
     private var browserPid: Int?
 
     private var started = false
@@ -44,6 +59,7 @@ final class WindowDocker {
         kAXResizedNotification,
         kAXWindowMiniaturizedNotification,
         kAXWindowDeminiaturizedNotification,
+        kAXFocusedWindowChangedNotification,
         kAXUIElementDestroyedNotification
     ]
 
@@ -62,7 +78,12 @@ final class WindowDocker {
             forName: NSWorkspace.didActivateApplicationNotification,
             object: nil,
             queue: .main
-        ) { [weak self] _ in
+        ) { [weak self] note in
+            if let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication {
+                self?.observeActivation(app.processIdentifier)
+            } else {
+                self?.focus = nil
+            }
             self?.pipDiscoveryAttempts = 0
             self?.scheduleEvaluate()
         })
@@ -108,18 +129,111 @@ final class WindowDocker {
         stop()
     }
 
-    func update(dockEnabled: Bool, pipState: PipState?, paneLayout: PaneLayout?, browserPid: Int?) {
-        let pipBecameActive = !(self.pipState?.active ?? false) && (pipState?.active ?? false)
+    func update(dockEnabled: Bool, pipState: PipState?, browserPid: Int?) {
+        guard self.dockEnabled != dockEnabled || self.pipState != pipState || self.browserPid != browserPid else { return }
+        if self.pipState?.active == true && pipState?.active != true { release("exit") }
+        if self.browserPid != browserPid { focus = nil }
+        if !dockEnabled { release("disabled") }
         self.dockEnabled = dockEnabled
         self.pipState = pipState
-        self.paneLayout = paneLayout
         self.browserPid = browserPid
-        if pipBecameActive {
-            pipDiscoveryAttempts = 0
-        }
-        if started {
+        pipDiscoveryAttempts = 0
+        evaluateNow()
+    }
+
+    func reset() {
+        candidate = nil
+        release(nil)
+    }
+
+    private func release(_ reason: String?) {
+        if let reason, let owner { onDockMessage?(owner.message(.lost, reason: reason), nil) }
+        owner = nil
+        focus = nil
+        chromeWindow = nil
+        postApplyWork?.cancel()
+        engine.resetSession()
+        detachAXObserver()
+    }
+
+    func receive(_ message: DockMessage) {
+        guard let claim = message.claim, message.valid else { return }
+        switch message.kind {
+        case .capture:
+            candidate = nil
+            var reason = "slot"
+            if !dockEnabled {
+                reason = "disabled"
+            } else if !AXIsProcessTrusted() {
+                reason = "permission"
+            } else if let target = WindowBinding.capture(message, fixturePID: fixturePID),
+                      verifiedRegion(target, currentOnScreenWindows())?.target(pipState?.aspectRatio) != nil {
+                candidate = target
+                onDockMessage?(target.message(.accepted), nil)
+                return
+            }
+            onDockMessage?(DockMessage(kind: .rejected, marker: message.marker, claim: claim, reason: reason), nil)
+        case .commit:
+            guard var target = candidate, target.matches(message) else { return }
+            candidate = nil
+            guard target.expiresAt > now, target.isFocused,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else {
+                onDockMessage?(target.message(.lost, reason: "slot"), nil)
+                return
+            }
+            release(nil)
+            target.expiresAt = now + 6
+            owner = target
+            ensureAXObserver(for: target.pid)
+            redock()
+            if owner != nil { onDockMessage?(target.message(.renew), status) }
+        case .renew:
+            guard let target = owner, target.matches(message) else { return }
+            guard target.expiresAt > now else { release("expired"); return }
+            owner?.expiresAt = now + 6
             evaluateNow()
+        case .release:
+            if candidate?.matches(message) == true { candidate = nil }
+            if owner?.matches(message) == true { release(nil); evaluateNow() }
+        case .arm:
+            focus = nil
+            chromeWindow = nil
+            guard let target = owner, target.matches(message), let browser = message.browserPid,
+                  let tab = message.tabId, browser == resolveBrowserPid(), target.isFocused,
+                  NSWorkspace.shared.frontmostApplication?.processIdentifier == target.pid else { return }
+            ensureBrowserAXObserver(for: browser)
+            focus = DockFocus(claim: claim, tab: tab, browser: browser, now: now)
+        case .restore:
+            defer { focus = nil; chromeWindow = nil }
+            guard let target = owner, target.matches(message), let tab = message.tabId,
+                  let pid = NSWorkspace.shared.frontmostApplication?.processIdentifier,
+                  pid == message.browserPid, pid == resolveBrowserPid(),
+                  pipState?.active == true, trackedPipFrame != nil,
+                  let chromeWindow,
+                  let current = copyAXWindow(from: AXUIElementCreateApplication(pid), attribute: kAXFocusedWindowAttribute),
+                  CFEqual(current, chromeWindow), target.isFocused,
+                  verifiedRegion(target, currentOnScreenWindows()) != nil,
+                  focus?.consume(claim: claim, tab: tab, frontmost: pid, now: now) == true else { return }
+            // No application-wide activation or fallback to another window.
+            AXUIElementPerformAction(target.window, kAXRaiseAction as CFString)
+        default: return
         }
+    }
+
+    private func observeActivation(_ pid: pid_t) {
+        guard focus != nil else { return }
+        focus?.activate(pid: pid)
+        guard pid == resolveBrowserPid() else { focus = nil; return }
+        chromeWindow = copyAXWindow(from: AXUIElementCreateApplication(pid), attribute: kAXFocusedWindowAttribute)
+    }
+
+    private func observeFocusChange() {
+        guard focus != nil else { return }
+        if let chromeWindow, let pid = resolveBrowserPid() {
+            guard let current = copyAXWindow(from: AXUIElementCreateApplication(pid), attribute: kAXFocusedWindowAttribute),
+                  CFEqual(current, chromeWindow) else { focus = nil; return }
+        }
+        if owner?.isFocused != true { focus = nil }
     }
 
     func redock() {
@@ -159,125 +273,45 @@ final class WindowDocker {
     private func evaluateNow() {
         guard started else { return }
         let trusted = AXIsProcessTrusted()
-        let pipActive = pipState?.active ?? false
-        let windowInfoList = currentOnScreenWindows()
-        let resolvedBrowserPid = resolveBrowserPid()
-        let onScreenPipBounds = pipActive
-            ? resolvedBrowserPid.flatMap { findChromePipBounds(browserPid: $0, onScreenWindows: windowInfoList) }
-            : nil
-
-        if !trusted {
-            detachAXObserver()
-            detachBrowserAXObserver()
-            if pipActive && onScreenPipBounds == nil {
-                schedulePipDiscoveryIfNeeded()
-            } else {
-                cancelPipDiscovery()
-            }
-            if pipActive {
-                startDragPollTimer()
-            } else {
-                stopDragPollTimer()
-            }
-            _ = engine.evaluate(DockInput(
-                dockEnabled: dockEnabled,
-                accessibilityTrusted: false,
-                pipActive: pipActive,
-                paneLayout: paneLayout
-            ))
-            publishPipFrameIfChanged(onScreenPipBounds)
-            publishStatusIfChanged()
-            return
+        let pipActive = pipState?.active == true
+        let windows = (pipActive || owner != nil) ? currentOnScreenWindows() : []
+        let browser = resolveBrowserPid()
+        var region: DockRegion?
+        if let target = owner {
+            if trusted && !spaceTransitioning { region = verifiedRegion(target, windows) }
+            if region == nil { release(trusted ? "slot" : "permission") }
         }
 
-        let target = resolveTargetApp()
-        if let targetPid = target?.pid {
-            ensureAXObserver(for: targetPid)
-        } else {
-            detachAXObserver()
-        }
-
-        if pipActive, let resolvedBrowserPid {
-            ensureBrowserAXObserver(for: resolvedBrowserPid)
-        } else {
-            detachBrowserAXObserver()
-        }
-
-        let agyState = readTargetWindowState(target: target, onScreenWindows: windowInfoList)
-        let screenVisible = agyState.frame.flatMap { screenBoundsInAX(containing: $0) }
-            ?? NSScreen.main.flatMap { Self.appKitToAXScreenBounds($0.visibleFrame) }
-
+        var current: DockRect?
         var pipWindow: AXUIElement?
-        var currentPipFrame: DockRect? = onScreenPipBounds
-        let wantsDock = pipActive && dockEnabled && paneLayout?.dockEnabled != false
-        if wantsDock {
-            if let resolvedBrowserPid {
-                let found = findChromePipWindow(
-                    browserPid: resolvedBrowserPid,
-                    onScreenWindows: windowInfoList
-                )
-                pipWindow = found?.element
-                currentPipFrame = found?.frame ?? onScreenPipBounds
-            }
-            if pipWindow == nil {
-                schedulePipDiscoveryIfNeeded()
-                let exhausted = pipDiscoveryAttempts >= 10
-                let input = DockInput(
-                    dockEnabled: dockEnabled,
-                    accessibilityTrusted: true,
-                    pipActive: true,
-                    aspectRatio: pipState?.aspectRatio,
-                    agyFrame: exhausted ? nil : agyState.frame,
-                    agyVisible: exhausted ? false : agyState.visible,
-                    spaceTransitioning: spaceTransitioning,
-                    paneLayout: paneLayout,
-                    screenVisible: screenVisible,
-                    currentPipFrame: nil
-                )
-                if exhausted || !agyState.visible || spaceTransitioning || paneLayout == nil ||
-                    paneLayout?.dockSlotVisible == false ||
-                    (paneLayout?.paneWidth ?? 0) < DockConstants.minDockPaneWidth {
-                    _ = engine.evaluate(input)
-                    publishStatusIfChanged()
+        if pipActive, let browser {
+            current = findChromePipBounds(browserPid: browser, onScreenWindows: windows)
+            if trusted {
+                ensureBrowserAXObserver(for: browser)
+                if owner != nil {
+                    let found = findChromePipWindow(browserPid: browser, onScreenWindows: windows)
+                    current = found?.frame ?? current
+                    pipWindow = found?.element
                 }
-                if onScreenPipBounds != nil {
-                    startDragPollTimer()
-                } else {
-                    stopDragPollTimer()
-                }
-                publishPipFrameIfChanged(onScreenPipBounds)
-                return
             }
-            cancelPipDiscovery()
-        } else if pipActive && onScreenPipBounds == nil {
+        } else if focus == nil {
+            detachBrowserAXObserver()
+        }
+
+        if pipActive && (current == nil || (owner != nil && pipWindow == nil)) {
             schedulePipDiscoveryIfNeeded()
+            if pipDiscoveryAttempts >= 10 { release("pip") }
         } else {
             cancelPipDiscovery()
         }
 
-        let action = engine.evaluate(DockInput(
-            dockEnabled: dockEnabled,
-            accessibilityTrusted: true,
-            pipActive: pipActive,
-            aspectRatio: pipState?.aspectRatio,
-            agyFrame: agyState.frame,
-            agyVisible: agyState.visible,
-            spaceTransitioning: spaceTransitioning,
-            paneLayout: paneLayout,
-            screenVisible: screenVisible,
-            currentPipFrame: currentPipFrame
-        ))
-
-        if let pipWindow, let appliedFrame = apply(action, to: pipWindow) {
-            currentPipFrame = appliedFrame
-        }
-
-        if pipActive {
-            startDragPollTimer()
-        } else {
-            stopDragPollTimer()
-        }
-        publishPipFrameIfChanged(pipActive ? currentPipFrame : nil)
+        let action = engine.evaluate(enabled: dockEnabled && owner != nil, trusted: trusted,
+                                     pipActive: pipActive, region: region,
+                                     current: pipWindow == nil ? nil : current, aspectRatio: pipState?.aspectRatio)
+        if let pipWindow, let applied = apply(action, to: pipWindow) { current = applied }
+        if engine.status == .suspended && pipWindow != nil { release("slot") }
+        if pipActive { startDragPollTimer() } else { stopDragPollTimer() }
+        publishPipFrameIfChanged(current)
         publishStatusIfChanged()
     }
 
@@ -285,6 +319,7 @@ final class WindowDocker {
         guard status != engine.status else { return }
         status = engine.status
         onStatusChange?(status)
+        if let owner { onDockMessage?(owner.message(.renew), status) }
     }
 
     private func publishPipFrameIfChanged(_ frame: DockRect?) {
@@ -369,9 +404,10 @@ final class WindowDocker {
         detachAXObserver()
 
         var observer: AXObserver?
-        let status = AXObserverCreate(pid, { _, _, _, refcon in
+        let status = AXObserverCreate(pid, { _, _, notification, refcon in
             guard let refcon else { return }
             let docker = Unmanaged<WindowDocker>.fromOpaque(refcon).takeUnretainedValue()
+            if notification as String == kAXFocusedWindowChangedNotification { docker.observeFocusChange() }
             docker.scheduleEvaluate()
         }, &observer)
         guard status == .success, let observer else { return }
@@ -407,9 +443,10 @@ final class WindowDocker {
         detachBrowserAXObserver()
 
         var observer: AXObserver?
-        let status = AXObserverCreate(pid, { _, _, _, refcon in
+        let status = AXObserverCreate(pid, { _, _, notification, refcon in
             guard let refcon else { return }
             let docker = Unmanaged<WindowDocker>.fromOpaque(refcon).takeUnretainedValue()
+            if notification as String == kAXFocusedWindowChangedNotification { docker.observeFocusChange() }
             docker.scheduleEvaluate()
         }, &observer)
         guard status == .success, let observer else { return }
@@ -440,96 +477,32 @@ final class WindowDocker {
         observedBrowserPid = nil
     }
 
-    private struct TargetApp {
-        let pid: pid_t
-        let isOverride: Bool
-    }
-
-    private func resolveTargetApp() -> TargetApp? {
-        if let raw = ProcessInfo.processInfo.environment["DUETSUB_DOCK_TARGET_PID"]?
-            .trimmingCharacters(in: .whitespacesAndNewlines),
-           let pid = Int32(raw), pid > 0 {
-            return TargetApp(pid: pid, isOverride: true)
-        }
-        let selfPid = ProcessInfo.processInfo.processIdentifier
-        let apps = NSWorkspace.shared.runningApplications.filter {
-            !$0.isTerminated && $0.processIdentifier != selfPid && $0.activationPolicy == .regular
-        }
-        if let exact = apps.first(where: { $0.bundleIdentifier?.lowercased() == "com.google.antigravity" }) {
-            return TargetApp(pid: exact.processIdentifier, isOverride: false)
-        }
-        if let byBundle = apps.first(where: { $0.bundleIdentifier?.lowercased().contains("antigravity") == true }) {
-            return TargetApp(pid: byBundle.processIdentifier, isOverride: false)
-        }
-        if let byName = apps.first(where: { $0.localizedName?.localizedCaseInsensitiveContains("antigravity") == true }) {
-            return TargetApp(pid: byName.processIdentifier, isOverride: false)
-        }
-        return nil
-    }
-
     private func resolveBrowserPid() -> pid_t? {
-        if let browserPid, browserPid > 0 {
-            let pid = pid_t(browserPid)
-            if let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated {
-                return pid
-            }
-        }
-        let chromeBundleIDs: Set<String> = [
-            "com.google.Chrome",
-            "com.google.Chrome.canary",
-            "com.google.Chrome.beta",
-            "org.chromium.Chromium"
-        ]
-        if let chrome = NSWorkspace.shared.runningApplications.first(where: {
-            !$0.isTerminated && $0.bundleIdentifier.map(chromeBundleIDs.contains) == true
-        }) {
-            return chrome.processIdentifier
-        }
-        return nil
+        if fixturePID != nil, let fixtureBrowser, fixtureBrowser > 0 { return fixtureBrowser }
+        guard let browserPid, let pid = Int32(exactly: browserPid), pid > 0,
+              let app = NSRunningApplication(processIdentifier: pid), !app.isTerminated else { return nil }
+
+        return app.bundleIdentifier == "com.google.Chrome" ? pid : nil
     }
 
     private func currentOnScreenWindows() -> [[String: Any]] {
         (CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]]) ?? []
     }
 
-    private func readTargetWindowState(
-        target: TargetApp?,
-        onScreenWindows: [[String: Any]]
-    ) -> (visible: Bool, frame: DockRect?) {
-        guard let target,
-              let app = NSRunningApplication(processIdentifier: target.pid),
-              !app.isTerminated,
-              !app.isHidden else {
-            return (false, nil)
+    private func verifiedRegion(_ target: WindowBinding, _ windows: [[String: Any]]) -> DockRegion? {
+        guard target.expiresAt > now, target.hasMarker(),
+              readAXBool(target.window, attribute: kAXMinimizedAttribute) != true,
+              let frame = readAXFrame(target.window), let slot = readAXFrame(target.slot),
+              let screen = screenBoundsInAX(containing: slot) else { return nil }
+        let visible = windows.contains { info in
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == target.pid,
+                  (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds) else { return false }
+            return frame.isWithin(DockRect(x: rect.minX, y: rect.minY, width: rect.width,
+                                           height: rect.height), tolerance: 3)
         }
-
-        let appElement = AXUIElementCreateApplication(target.pid)
-        guard let window = copyAXWindow(from: appElement, attribute: kAXFocusedWindowAttribute)
-            ?? copyAXWindow(from: appElement, attribute: kAXMainWindowAttribute)
-            ?? copyAXWindows(from: appElement).first else {
-            return (false, nil)
-        }
-
-        if readAXBool(window, attribute: kAXMinimizedAttribute) == true {
-            return (false, nil)
-        }
-
-        guard let frame = readAXFrame(window), frame.width > 0, frame.height > 0 else {
-            return (false, nil)
-        }
-
-        let hasOnScreenWindow = onScreenWindows.contains { info in
-            guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  ownerPid == target.pid,
-                  let isOnscreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue,
-                  isOnscreen,
-                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer == 0 || (target.isOverride && layer >= 0) else {
-                return false
-            }
-            return true
-        }
-        return (hasOnScreenWindow, hasOnScreenWindow ? frame : nil)
+        return visible ? DockRegion(window: frame, slot: slot, screen: screen) : nil
     }
 
     // Chrome 158 marks PiP windows as layer == 3 and kCGWindowIsOnscreen == true;
@@ -586,7 +559,7 @@ final class WindowDocker {
                 height: Double(rect.height)
             ))
         }
-        guard !candidateBounds.isEmpty else { return nil }
+        guard candidateBounds.count == 1 else { return nil }
 
         let appElement = AXUIElementCreateApplication(browserPid)
         for window in copyAXWindows(from: appElement) {

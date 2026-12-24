@@ -31,6 +31,7 @@ export type PlaybackLifecycleAction =
   | { readonly type: 'tracks-ready' }
   | { readonly type: 'selection-changed' }
   | { readonly type: 'reload-tracks' }
+  | { readonly type: 'selection-replaced' }
   | { readonly type: 'seeking' }
   | { readonly type: 'seeked' }
   | { readonly type: 'ad-entered' }
@@ -65,6 +66,9 @@ export function reducePlaybackLifecycle(
       return { ...state, tracksReady: false, suspension: 'reset' };
     case 'tracks-ready':
       return { ...state, tracksReady: true, suspension: 'none' };
+    case 'selection-replaced':
+      // An in-memory replacement keeps the player and its suspension state.
+      return { ...state, selectionGeneration: state.selectionGeneration + 1 };
     case 'selection-changed':
     case 'reload-tracks':
       return {

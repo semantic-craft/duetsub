@@ -80,7 +80,7 @@ function checkDestinations(stage) {
 }
 
 function main() {
-  execFileSync(process.execPath, [path.join(scriptDir, 'build.mjs')], { stdio: 'inherit' });
+  if (!process.argv.includes('--install-only')) execFileSync(process.execPath, [path.join(scriptDir, 'build.mjs')], { stdio: 'inherit' });
   mkdirSync(pluginsDir, { recursive: true });
   const temp = mkdtempSync(path.join(pluginsDir, '.duetsub-'));
   const stage = path.join(temp, 'duetsub-companion');

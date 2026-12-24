@@ -130,7 +130,7 @@ describe('episode-bound companion commands', () => {
   it.each(parsers)('round-trips optional episode expectations for $type', ({ parse, type }) => {
     const legacy = { version: 1, type, cmdId: 'command', action: 'toggle-play' };
     expect(parse(legacy)).toEqual(legacy);
-    const bound = { ...legacy, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 0 };
+    const bound = { ...legacy, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 0, expectedSelectionGeneration: 1 };
     expect(parse(bound)).toEqual(bound);
     expect(parse({ ...legacy, expectedEpisodeKey: 'ep-2' })).toEqual({
       ...legacy, expectedEpisodeKey: 'ep-2',
@@ -147,6 +147,7 @@ describe('episode-bound companion commands', () => {
     }
     for (const expectedContentGeneration of [null, '2', -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       expect(parse({ ...base, expectedContentGeneration })).toBeUndefined();
+      expect(parse({ ...base, expectedSelectionGeneration: expectedContentGeneration })).toBeUndefined();
     }
   });
 });
@@ -866,5 +867,37 @@ describe('parseCompanionPortMessage', () => {
     for (const input of invalidInputs) {
       expect(parseCompanionPortMessage(input)).toBeUndefined();
     }
+  });
+});
+
+describe('window-specific docking protocol', () => {
+  const marker = 'DuetSub-' + 'f'.repeat(32);
+  const envelope = { version: 1, type: 'overlay-control' };
+
+  it('preserves legacy controls and round-trips claim messages', () => {
+    for (const docking of [
+      { kind: 'request', marker }, { kind: 'cancel', marker },
+      { kind: 'capture', marker, claim: 3, host: 'codex' },
+      ...['accepted', 'commit', 'release', 'renew'].map((kind) => ({ kind, marker, claim: 3 })),
+      ...['rejected', 'lost'].map((kind) => ({ kind, marker, claim: 3, reason: 'slot' })),
+      ...['arm', 'restore'].map((kind) => ({ kind, marker, claim: 3, tabId: 123, browserPid: 4 })),
+    ]) {
+      const message = { ...envelope, docking };
+      expect(parseCompanionWireMessage(JSON.parse(JSON.stringify(message)))).toEqual(message);
+    }
+    expect(parseCompanionWireMessage({ ...envelope, redock: true })).toEqual({ ...envelope, redock: true });
+  });
+
+  it('does not allow a view to promote itself or supply geometry in a request', () => {
+    expect(parseCompanionWireMessage({
+      ...envelope, docking: { kind: 'request', marker, host: 'codex', claim: 7, x: 5 },
+    })).toEqual({ ...envelope, docking: { kind: 'request', marker } });
+    for (const docking of [
+      { kind: 'capture', marker, host: 'unknown', claim: 2 },
+      { kind: 'accepted', marker, claim: 0 },
+      { kind: 'request', marker: 'wrong' },
+      { kind: 'restore', marker, browserPid: -1, tabId: 2, claim: 4 },
+      { kind: 'lost', marker, claim: 1 },
+    ]) expect(parseCompanionWireMessage({ ...envelope, docking })).toBeUndefined();
   });
 });

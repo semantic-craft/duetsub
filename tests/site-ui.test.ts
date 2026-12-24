@@ -145,6 +145,7 @@ describe('YouTube site UI', () => {
     });
 
     const target = findSiteUiTarget('youtube');
+    expect(target?.contentIdentity).toBe('video-one');
     expect(target?.controls).toBe(controls);
     expect(target?.toggleBefore).toBe(subtitles);
   });

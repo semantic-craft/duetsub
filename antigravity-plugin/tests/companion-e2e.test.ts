@@ -20,12 +20,12 @@ import {
   type CompanionContentPortLike,
   type CompanionVideoLike,
 } from '../../src/content/companion-bridge';
-import { CompanionHub } from '../server/hub';
+import { CompanionHub } from '../../companion-core/server/hub';
 import {
   CompanionPaneWsClient,
   type PaneConnectionStatus,
   type WebSocketLike,
-} from '../ui/ws-client';
+} from '../../companion-core/ui/ws-client';
 
 const EXTENSION_ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;
 
@@ -479,10 +479,15 @@ describe('DuetSub Companion live-loopback E2E', () => {
       expect(paneState.snapshot?.tabId).toBe(101);
     });
 
+    const source = {
+      expectedEpisodeKey: 'ts-internals-01',
+      expectedContentGeneration: 1,
+      expectedSelectionGeneration: 0,
+    };
     const seekToRes = await paneClient.sendCommand({
       action: 'seek-to',
       timeMs: 45_000,
-    });
+    }, 101, source);
     expect(seekToRes.ack).toMatchObject({
       ok: true,
       appliedTimeMs: 45_000,
@@ -493,7 +498,7 @@ describe('DuetSub Companion live-loopback E2E', () => {
     const seekRelRes = await paneClient.sendCommand({
       action: 'seek-relative',
       deltaMs: -5_000,
-    });
+    }, 101, source);
     expect(seekRelRes.ack).toMatchObject({
       ok: true,
       appliedTimeMs: 40_000,
@@ -503,7 +508,7 @@ describe('DuetSub Companion live-loopback E2E', () => {
 
     const togglePauseRes = await paneClient.sendCommand({
       action: 'toggle-play',
-    });
+    }, 101, source);
     expect(togglePauseRes.ack).toMatchObject({
       ok: true,
       appliedTimeMs: 40_000,
@@ -550,6 +555,76 @@ describe('DuetSub Companion live-loopback E2E', () => {
       expect(bgNodeSockets).toHaveLength(1);
       expect(bgNodeSockets[0].readyState).toBe(NodeWebSocket.CLOSED);
     });
+  });
+
+  it('restores only the pinned raw Chrome tab on a new route and clears it on release or close', async () => {
+    const first = trackHub(new CompanionHub({ port: 0 }));
+    const { port } = await first.start();
+    const bus = new InMemoryChromePortBus();
+    const session: Record<string, unknown> = {};
+    const background = createCompanionBackgroundBridge({
+      onConnect: bus.onConnect,
+      storage: { get: async () => ({ [COMPANION_PORT_STORAGE_KEY]: port }) },
+      sessionStorage: {
+        get: async () => session,
+        set: async (items) => { Object.assign(session, items); },
+      },
+      createWebSocket: (url) => {
+        const ws = new NodeWebSocket(url, { origin: EXTENSION_ORIGIN });
+        activeNodeSockets.add(ws);
+        return wrapNodeWebSocket(ws);
+      },
+      reconnectDelaysMs: [20],
+    });
+    activeBgBridges.add(background);
+    // Another browser is first in line for raw ID 10 in the original hub.
+    const collision = new NodeWebSocket(`ws://127.0.0.1:${port}/ws?role=extension`, {
+      origin: EXTENSION_ORIGIN,
+    });
+    activeNodeSockets.add(collision);
+    const generation = { contentGeneration: 1, selectionGeneration: 0, clockGeneration: 1 };
+    const source = {
+      version: 1, type: 'content-snapshot', generation, selectionGuard: true, siteId: 'youtube',
+      episodeKey: 'pinned', title: 'Show', lines: [], topLang: 'en', bottomLang: 'zh',
+    };
+    await new Promise<void>((resolve) => collision.once('open', resolve));
+    collision.send(JSON.stringify({ ...source, type: 'session-snapshot', tabId: 10, episodeKey: 'other' }));
+    await vi.waitFor(() => expect(first.getAgentHubState().activeSnapshot?.episodeKey).toBe('other'));
+
+    const own = bus.connectFromTab(10, 1);
+    const second = bus.connectFromTab(20, 1);
+    const tick = {
+      version: 1, type: 'content-tick', generation, timeMs: 10_000, paused: false,
+      playbackRate: 1, sentAtEpochMs: Date.now(),
+    };
+    own.postMessage(source);
+    own.postMessage(tick);
+    second.postMessage({ ...source, episodeKey: 'second' });
+    second.postMessage(tick);
+    await vi.waitFor(() => expect(first.getAgentHubState().activeSnapshot?.episodeKey).toBe('second'));
+    const route = first.getAgentHubState().tabList.tabs.find((tab) => tab.episodeKey === 'pinned')!.tabId;
+    expect(route).not.toBe(10);
+    expect(await first.dispatchLocalCommand({ action: 'pin-tab', tabId: route })).toMatchObject({ ok: true });
+    const pin = () => Object.values(session)[0];
+    await vi.waitFor(() => expect(pin()).toMatchObject({ tabId: 10 }));
+    await first.stop();
+
+    const successor = trackHub(new CompanionHub({ port }));
+    await successor.start();
+    await vi.waitFor(() => expect(successor.getAgentHubState().tabList).toMatchObject({
+      pinnedTabId: 10, activeTabId: 10, tabs: [{ playing: true }, { playing: true }],
+    }));
+    expect(successor.getAgentHubState().activeSnapshot?.episodeKey).toBe('pinned');
+    await successor.dispatchLocalCommand({ action: 'pin-tab', tabId: null });
+    await vi.waitFor(() => expect(pin()).toMatchObject({ tabId: null }));
+    expect(successor.getAgentHubState().tabList.activeTabId).toBe(20);
+    await successor.dispatchLocalCommand({ action: 'pin-tab', tabId: 10 });
+    await vi.waitFor(() => expect(pin()).toMatchObject({ tabId: 10 }));
+    own.disconnect();
+    await vi.waitFor(() => expect(successor.getAgentHubState().tabList).toMatchObject({
+      pinnedTabId: null, activeTabId: 20,
+    }));
+    expect(pin()).toMatchObject({ tabId: null });
   });
 
   it('recovers automatically under 3000ms after a mid-stream Hub restart with a rotated session token', async () => {
@@ -696,6 +771,10 @@ describe('DuetSub Companion live-loopback E2E', () => {
     const postRestartSeek = await paneClient.sendCommand({
       action: 'seek-to',
       timeMs: 77_000,
+    }, 303, {
+      expectedEpisodeKey: 'recovery-episode',
+      expectedContentGeneration: 1,
+      expectedSelectionGeneration: 0,
     });
     expect(postRestartSeek.ack).toMatchObject({
       ok: true,

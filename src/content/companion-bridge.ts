@@ -6,6 +6,7 @@ import {
   DISNEY_COMPANION_PLAYBACK_CHANNEL,
   DISNEY_COMPANION_TIMEOUT_MS,
   compareCompanionGeneration,
+  matchesPlaybackSource,
   parseCompanionPortMessage,
   toCompanionGeneration,
   type ContentCommandAckPortMessage,
@@ -96,6 +97,7 @@ export interface CompanionSnapshotSyncInput {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  readonly episodeVerified?: boolean;
   readonly generation: PlaybackGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -118,6 +120,7 @@ export interface CompanionPlaybackDriver {
   getVideo(): CompanionVideoLike;
   getPlaybackTimeMs(): number;
   getGeneration(): PlaybackGeneration;
+  isCurrentSource?(episodeKey: string): boolean;
   getPaused?(): boolean;
   seekToMs?(timeMs: number): Promise<void> | void;
   onPromptPip?(): void;
@@ -195,6 +198,8 @@ export class CompanionContentBridge {
       siteId: input.siteId,
       title: input.title,
       episodeKey: input.episodeKey,
+      episodeVerified: input.episodeVerified === true,
+      selectionGuard: true,
       generation: toCompanionGeneration(input.generation),
       topLang: input.topLang,
       bottomLang: input.bottomLang,
@@ -402,21 +407,16 @@ export class CompanionContentBridge {
     if (this.#destroyed) return;
     const video = this.#driver.getVideo();
     const episodeKey = this.#lastSnapshot?.episodeKey;
-    const snapshotContentGeneration = this.#lastSnapshot?.generation.contentGeneration;
-    const contentGeneration = this.#driver.getGeneration().contentGeneration;
-    const hasExpectation =
-      command.expectedEpisodeKey !== undefined ||
-      command.expectedContentGeneration !== undefined;
+    const isCurrent = (): boolean => {
+      const live = this.#driver.getGeneration();
+      return matchesPlaybackSource(command, this.#lastSnapshot) &&
+        live.contentGeneration === command.expectedContentGeneration &&
+        (live.selectionGeneration ?? 0) === command.expectedSelectionGeneration &&
+        episodeKey !== undefined &&
+        (this.#driver.isCurrentSource?.(episodeKey) ?? true);
+    };
 
-    if (
-      (command.expectedEpisodeKey !== undefined &&
-        command.expectedEpisodeKey !== episodeKey) ||
-      (command.expectedContentGeneration !== undefined &&
-        command.expectedContentGeneration !== contentGeneration) ||
-      (hasExpectation &&
-        snapshotContentGeneration !== undefined &&
-        snapshotContentGeneration !== contentGeneration)
-    ) {
+    if (!isCurrent()) {
       this.#rejectCommand(command.cmdId, 'stale-episode');
       return;
     }
@@ -435,9 +435,7 @@ export class CompanionContentBridge {
       if (
         this.#destroyed ||
         this.#driver.getVideo() !== video ||
-        this.#driver.getGeneration().contentGeneration !== contentGeneration ||
-        this.#lastSnapshot?.episodeKey !== episodeKey ||
-        this.#lastSnapshot?.generation.contentGeneration !== snapshotContentGeneration
+        !isCurrent()
       ) {
         return 'stale-episode';
       }
@@ -887,6 +885,7 @@ function areSnapshotsEqual(
     left.siteId !== right.siteId ||
     left.title !== right.title ||
     left.episodeKey !== right.episodeKey ||
+    left.episodeVerified !== right.episodeVerified ||
     left.topLang !== right.topLang ||
     left.bottomLang !== right.bottomLang ||
     left.generation.contentGeneration !== right.generation.contentGeneration ||

@@ -61,9 +61,9 @@ async function buildCli() {
 
 async function buildPaneHtml() {
   const uiDir = path.join(pluginRoot, 'ui');
-  const mainEntry = path.join(uiDir, 'main.ts');
-  const stylesPath = path.join(uiDir, 'styles.css');
-  const templatePath = path.join(uiDir, 'template.html');
+  const mainEntry = path.join(uiDir, 'entry.ts');
+  const stylesPath = path.resolve(pluginRoot,'../companion-core/ui/styles.css');
+  const templatePath = path.resolve(pluginRoot,'../companion-core/ui/template.html');
 
   await assertFilesExist([mainEntry, stylesPath, templatePath]);
 
@@ -77,7 +77,7 @@ async function buildPaneHtml() {
       target: ['es2022', 'chrome120'],
       write: false,
     }),
-    readFile(stylesPath, 'utf8'),
+    Promise.all([stylesPath,path.resolve(pluginRoot,'../companion-core/ui/library.css')].map(p=>readFile(p,'utf8'))).then(styles=>styles.join('\n')),
     readFile(templatePath, 'utf8'),
   ]);
 

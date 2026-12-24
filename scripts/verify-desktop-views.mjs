@@ -1,0 +1,289 @@
+import { createHash } from 'node:crypto';
+// Exercise both built MCP servers in Google Chrome with a synthetic host and player.
+import { chromium } from 'playwright-core';
+import { createRequire } from 'node:module';
+import { join, resolve } from 'node:path';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir, homedir } from 'node:os';
+import { once } from 'node:events';
+import pkg from '../package.json' with { type: 'json' };
+import { strict as assert } from 'node:assert';
+import net from 'node:net';
+import http from 'node:http';
+const servers = [];
+const require = createRequire(join(process.cwd(), 'package.json'));
+const { Client } = require('@modelcontextprotocol/sdk/client/index.js');
+const { StdioClientTransport } = require('@modelcontextprotocol/sdk/client/stdio.js');
+const WS = require('ws'),
+  root = mkdtempSync(join(tmpdir(), 'ds-view-'));
+const tcp = net.createServer().listen(0, '127.0.0.1');
+await once(tcp, 'listening');
+const port = tcp.address().port;
+tcp.close();
+let browser,
+  socket,
+  clients = [],
+  commands = 0;
+try {
+  const isInstalled = process.argv.includes('--installed');
+  async function make(codex) {
+    const bundle = isInstalled
+      ? join(
+          homedir(),
+          codex
+            ? '.codex/plugins/cache/duetsub-local/duetsub/' + pkg.version + '/dist/server.cjs'
+            : '.gemini/config/plugins/duetsub-companion/dist/server.cjs',
+        )
+      : resolve(codex ? 'codex-plugin/dist/server.cjs' : 'antigravity-plugin/dist/server.cjs');
+    const relay = codex && process.platform === 'darwin';
+    let cl = new Client(
+      { name: 'fixture', version: '1' },
+      { capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } },
+    );
+    clients.push(cl);
+    await cl.connect(
+      new StdioClientTransport({
+        command: relay ? join(bundle, '../duetsub-stdio') : process.execPath,
+        args: relay
+          ? [process.execPath, bundle, createHash('sha256').update(root).digest('hex').slice(0, 24)]
+          : [bundle],
+        env: {
+          HOME: root,
+          DUETSUB_SESSION_FILE: join(root, 'session.json'),
+          DUETSUB_COMPANION_PORT: String(port),
+        },
+        stderr: 'ignore',
+      }),
+    );
+    return cl;
+  }
+  const reverse = process.argv.includes('--reverse');
+  const first = await make(reverse);
+  const second = await make(!reverse);
+  const codex = reverse ? first : second,
+    agy = reverse ? second : first;
+  const call = (cl, name, args = {}) => cl.callTool({ name, arguments: args });
+  socket = new WS('ws://127.0.0.1:' + port + '/ws?role=extension', {
+    origin: 'chrome-extension://nopbidmmkeonplhniidecfeibhnanmig',
+  });
+  await once(socket, 'open');
+  const send = (obj) => socket.send(JSON.stringify({ version: 1, ...obj }));
+  socket.on('message', (raw) => {
+    const m = JSON.parse(raw);
+    if (m.type === 'companion-command') {
+      commands++;
+      send({ type: 'command-ack', cmdId: m.cmdId, ok: true, handledAtEpochMs: Date.now() });
+    }
+  });
+  const base = {
+    tabId: 42,
+    generation: { contentGeneration: 1, selectionGeneration: 1, clockGeneration: 1 },
+  };
+  const lines = Array.from({ length: 2000 }, (_, i) => ({
+    id: 'l' + i,
+    startMs: i * 3000,
+    endMs: i * 3000 + 2900,
+    topText: [
+      'We had the whole coast to ourselves.',
+      'Then the wind began to shift.',
+      'Do you remember the light that morning?',
+      'It was already getting dark.',
+    ][i % 4],
+    bottomText: [
+      '整片海岸只有我们。',
+      '后来，风向变了。',
+      '还记得那天清晨的光吗？',
+      '天色已经暗了下来。',
+    ][i % 4],
+    machineTranslated: false,
+  }));
+  send({
+    ...base,
+    type: 'session-snapshot',
+    siteId: 'youtube',
+    title: '沿着海岸线 · Along the Coast',
+    episodeKey: 'sample',
+    episodeVerified: true,
+    selectionGuard: true,
+    topLang: 'en',
+    bottomLang: 'zh-Hans',
+    lines,
+  });
+  send({
+    ...base,
+    type: 'playback-tick',
+    timeMs: 7000,
+    paused: true,
+    playbackRate: 1,
+    sentAtEpochMs: Date.now(),
+  });
+  browser = await chromium.launch({ channel: 'chrome', headless: true });
+  let draft = [],
+    messages = [],
+    saved,
+    link,
+    card;
+  async function view(cl, kind, width = 410) {
+    const page = await browser.newPage({ viewport: { width, height: 800 } });
+    page.setDefaultTimeout(4500);
+    const {
+      contents: [doc],
+    } = await cl.readResource({ uri: 'ui://duetsub-companion/' + kind + '.html' });
+    assert(/data-view="[^"]+"/.test(doc.text));
+    await page.exposeFunction('rpc', async (m) => {
+      if (m.method === 'ui/initialize')
+        return {
+          protocolVersion: m.params.protocolVersion,
+          hostInfo: { name: cl === codex ? 'Codex' : 'Antigravity', version: '1' },
+          hostCapabilities: {
+            message: { text: {} },
+            serverTools: {},
+            updateModelContext: { text: {} },
+            experimental: { 'openai/modelContext': {} },
+          },
+          hostContext: { theme: 'light', displayMode: kind === 'card' ? 'inline' : 'fullscreen' },
+        };
+      if (m.method === 'tools/call') {
+        const r = await call(cl, m.params.name, m.params.arguments);
+        if (m.params.arguments?.request?.op === 'save') saved = r._meta?.duetsub;
+        if (r.isError) console.log(m.params.name, r.content[0]?.text.slice(0, 110));
+        return r;
+      }
+      if (m.method === 'ui/update-model-context') {
+        draft = m.params.content;
+        return { _meta: { 'openai/modelContext': { updateId: 'test1' } } };
+      }
+      if (m.method === 'ui/message') {
+        messages.push(m.params);
+        return {};
+      }
+      return {};
+    });
+    const server = http
+      .createServer((req, res) => {
+        res.setHeader('Content-Type', 'text/html');
+        res.end(
+          req.url === '/pane'
+            ? doc.text
+            : `<style>body{margin:0}iframe{border:0;width:100%;height:100%}</style><script>addEventListener("message",async e=>{const m=e.data;if(!m.method||m.id==null)return;const result=await rpc(m);e.source.postMessage({jsonrpc:'2.0',id:m.id,result},'*')})</script><iframe src="/pane"></iframe>`,
+        );
+      })
+      .listen(0, '127.0.0.1');
+    servers.push(server);
+    await once(server, 'listening');
+    await page.goto('http://127.0.0.1:' + server.address().port + '/');
+    const f = page.frames()[1];
+    try {
+      if (kind !== 'card') await f.locator('.lyric-line.is-active').waitFor();
+      else await page.waitForTimeout(350);
+    } catch (e) {
+      console.log((await f.locator('body').innerText()).slice(0, 230));
+      throw e;
+    }
+    return {
+      f,
+      page,
+      notify: (method, params) =>
+        page.evaluate(
+          ([method, params]) =>
+            document
+              .querySelector('iframe')
+              .contentWindow.postMessage({ jsonrpc: '2.0', method, params }, '*'),
+          [method, params],
+        ),
+      click: (s) => f.getByRole('button', { name: s, exact: true }).click(),
+      shot: async (name) => {
+        await page.waitForTimeout(240);
+        if (process.env.DUETSUB_CAPTURE_DIR)
+          await page.screenshot({ path: process.env.DUETSUB_CAPTURE_DIR + '/' + name + '.png' });
+      },
+    };
+  }
+  const cx = await view(codex, 'pane');
+  await cx.click('摘录');
+  await cx.f.getByText('本机摘录 · 0').waitFor();
+  await cx.click('关闭');
+  await cx.click('选句');
+  for (const i of [1, 2, 3, 4]) await cx.f.locator('[data-line-id="l' + i + '"]').click();
+  await cx.shot('codex-pick');
+  await cx.click('附到草稿');
+  await cx.click('保存并附到草稿');
+  await cx.f.getByText(/已附到草稿/).waitFor();
+  assert.equal(draft.length, 4);
+  draft.splice(1, 1);
+  await cx.notify('ui/notifications/host-context-changed', {
+    'openai/modelContext': { updateId: 'edited', content: draft },
+  });
+  await cx.f.getByText('取消 · 3').waitFor();
+  await cx.f.getByText('草稿保留 3 句').waitFor();
+  const args = { id: saved.id, lines: draft.map((d) => JSON.parse(d.text).line) };
+  card = await call(codex, 'duetsub_card', args);
+  assert.equal(card._meta.duetsub.lines.length, 3);
+  assert.equal((await call(codex, 'duetsub_card', { id: saved.id })).isError, true);
+  assert.equal(
+    (await call(codex, 'search_mentions', { query: '后来' })).structuredContent.items.length,
+    12,
+  );
+  await cx.f.locator('[data-line-id="l5"]').click();
+  await cx.notify('ui/notifications/host-context-changed', {
+    'openai/occludingRects': [{ x: 0, y: 720, width: 410, height: 80 }],
+  });
+  await cx.f.getByText('取消 · 4').waitFor();
+  const secondView = await view(codex, 'pane');
+  assert.equal(await secondView.f.locator('.ds-selected').count(), 0);
+  await secondView.page.close();
+  const inline = await view(codex, 'card');
+  await inline.notify('ui/notifications/tool-result', card);
+  link = await inline.f.locator('a').getAttribute('href');
+  await inline.shot('card');
+  const global = await view(codex, 'global', 1040);
+  await global.shot('wide');
+  for (let i = 0; i < 2; i++)
+    await global.notify('openai/notifications/navigate', {
+      url: new URL(link).searchParams.get('path'),
+    });
+  await global.f.locator('pre').waitFor();
+  assert(!(await global.f.locator('pre').innerText()).includes('那天清晨'));
+  assert.equal(commands, 0);
+  await inline.click('回放');
+  await inline.f.getByText('已跳至引用位置').waitFor();
+  assert.equal(commands, 1);
+  const agGlobal = await view(agy, 'global', 1040);
+  await agGlobal.shot('agy-wide');
+  await agGlobal.page.close();
+  const ag = await view(agy, 'pane');
+  await ag.click('选句');
+  for (const i of [1, 2]) await ag.f.locator('[data-line-id="l' + i + '"]').click();
+  await ag.click('另开讨论');
+  await ag.f.locator('textarea').fill('风向变了是什么意思？');
+  await ag.shot('agy-question');
+  assert.equal(messages.length, 0);
+  await ag.click('确认并新建对话');
+  await ag.f.getByText('已发起独立讨论').waitFor();
+  assert.equal(messages[0]._meta['com.google.antigravity/message'].target, 'new');
+  assert.equal(messages.length, 1);
+  socket.close();
+  await once(socket, 'close');
+  for (const client of [agy, codex]) {
+    const list = JSON.parse(
+      (await call(client, 'duetsub_query', { mode: 'saved-search' })).content[0].text,
+    );
+    assert.equal(list.data.matchedCount, 1);
+    const full = JSON.parse(
+      (await call(client, 'duetsub_query', { mode: 'saved-get', id: saved.id })).content[0].text,
+    );
+    assert.equal(full.data.items.length, 4);
+  }
+  console.log(
+    'PASS',
+    isInstalled ? 'installed' : 'build',
+    reverse ? 'Codex first' : 'AGY first',
+    '4 saved, 3 cited, 1 seek, 1 separate discussion, 2 offline reads',
+  );
+} finally {
+  if (browser) await browser.close();
+  for (const s of servers) s.close();
+  socket?.terminate();
+  for (const client of clients.reverse()) await client.close();
+  rmSync(root, { recursive: true, force: true });
+}

@@ -76,10 +76,17 @@ export interface TabSummary {
 export interface SessionSnapshotMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
   readonly type: 'session-snapshot';
+  /** Extension-to-hub only. Never restored from a routed tab ID. */
+  readonly browserSessionId?: string;
+  readonly browserPinned?: boolean;
   readonly tabId: number;
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -137,6 +144,18 @@ export type CompanionCommandAction =
 export interface CommandEpisodeExpectation {
   readonly expectedEpisodeKey?: string;
   readonly expectedContentGeneration?: number;
+  readonly expectedSelectionGeneration?: number;
+}
+
+export function matchesPlaybackSource(
+  command: CommandEpisodeExpectation,
+  snapshot: Pick<SessionSnapshotMessage, 'selectionGuard' | 'episodeKey' | 'generation'> | undefined,
+): boolean {
+  return snapshot?.selectionGuard === true &&
+    snapshot.episodeKey.length > 0 &&
+    command.expectedEpisodeKey === snapshot.episodeKey &&
+    command.expectedContentGeneration === snapshot.generation.contentGeneration &&
+    command.expectedSelectionGeneration === snapshot.generation.selectionGeneration;
 }
 
 export type CompanionCommandMessage =
@@ -191,7 +210,42 @@ export type SubtitleDisplayMode =
   | 'top-only'
   | 'bottom-only';
 
+export type DesktopHost = 'antigravity' | 'codex';
+export const DOCK_RENEW_MS = 2_000;
+export const DOCK_LEASE_MS = DOCK_RENEW_MS * 3;
+export type DockMessage =
+  | { kind: 'request'; marker: string }
+  | { kind: 'cancel'; marker: string }
+  | { kind: 'capture'; marker: string; claim: number; host: DesktopHost }
+  | { kind: 'accepted' | 'commit' | 'renew' | 'release'; claim: number; marker: string }
+  | { kind: 'rejected' | 'lost'; claim: number; marker: string; reason: string }
+  | { kind: 'arm' | 'restore'; claim: number; marker: string; tabId: number; browserPid: number };
+
+function parseDockMessage(raw: unknown): DockMessage | undefined {
+  if (!isRecord(raw) || typeof raw.marker !== 'string' ||
+      !/^DuetSub-[0-9a-f]{32}$/.test(raw.marker)) return undefined;
+  const { marker, kind, claim, host, reason, tabId, browserPid } = raw;
+  if (kind === 'request' || kind === 'cancel') return { kind, marker };
+  if (!isNonNegativeInteger(claim) || !Number.isSafeInteger(claim) || claim === 0) return undefined;
+  switch (kind) {
+    case 'capture':
+      if (host !== 'antigravity' && host !== 'codex') return undefined;
+      return { kind, marker, claim, host };
+    case 'accepted': case 'commit': case 'renew': case 'release':
+      return { kind, marker, claim };
+    case 'rejected': case 'lost':
+      if (!isNonEmptyString(reason) || reason.length > 64) return undefined;
+      return { kind, marker, claim, reason };
+    case 'arm': case 'restore':
+      if (!isNonNegativeInteger(tabId) || !Number.isSafeInteger(tabId) ||
+          !isNonNegativeInteger(browserPid) || browserPid <= 0 || browserPid > 2147483647) return undefined;
+      return { kind, marker, claim, tabId, browserPid };
+    default: return undefined;
+  }
+}
+
 export interface OverlayControlMessage {
+  readonly docking?: DockMessage;
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
   readonly type: 'overlay-control';
   readonly visible?: boolean;
@@ -224,6 +278,10 @@ export interface ContentSnapshotPortMessage {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -348,12 +406,19 @@ function parseSessionSnapshotMessage(
   raw: Record<string, unknown>,
 ): SessionSnapshotMessage | undefined {
   if (!isNonNegativeInteger(raw.tabId)) return undefined;
+  if (
+    (raw.browserSessionId !== undefined &&
+      (!isNonEmptyString(raw.browserSessionId) || raw.browserSessionId.length > 64)) ||
+    (raw.browserPinned !== undefined && typeof raw.browserPinned !== 'boolean')
+  ) return undefined;
   const content = parseSnapshotPayload(raw);
   if (content === undefined) return undefined;
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'session-snapshot',
     tabId: raw.tabId,
+    ...(raw.browserSessionId === undefined ? {} : { browserSessionId: raw.browserSessionId }),
+    ...(raw.browserPinned === undefined ? {} : { browserPinned: raw.browserPinned }),
     ...content,
   };
 }
@@ -374,6 +439,10 @@ interface SnapshotPayload {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -387,6 +456,8 @@ function parseSnapshotPayload(
     !isSiteId(raw.siteId) ||
     typeof raw.title !== 'string' ||
     typeof raw.episodeKey !== 'string' ||
+    (raw.episodeVerified !== undefined && typeof raw.episodeVerified !== 'boolean') ||
+    (raw.selectionGuard !== undefined && typeof raw.selectionGuard !== 'boolean') ||
     typeof raw.topLang !== 'string' ||
     typeof raw.bottomLang !== 'string'
   ) {
@@ -399,6 +470,8 @@ function parseSnapshotPayload(
     siteId: raw.siteId,
     title: raw.title,
     episodeKey: raw.episodeKey,
+    ...(raw.episodeVerified === undefined ? {} : { episodeVerified: raw.episodeVerified }),
+    ...(raw.selectionGuard === undefined ? {} : { selectionGuard: raw.selectionGuard }),
     generation,
     topLang: raw.topLang,
     bottomLang: raw.bottomLang,
@@ -502,13 +575,13 @@ function parseTabClosedMessage(
 function parseCommandEpisodeExpectation(
   raw: Record<string, unknown>,
 ): CommandEpisodeExpectation | undefined {
-  const { expectedEpisodeKey, expectedContentGeneration } = raw;
+  const { expectedEpisodeKey, expectedContentGeneration, expectedSelectionGeneration } = raw;
   if (expectedEpisodeKey !== undefined && !isNonEmptyString(expectedEpisodeKey)) {
     return undefined;
   }
   if (
-    expectedContentGeneration !== undefined &&
-    !isNonNegativeInteger(expectedContentGeneration)
+    (expectedContentGeneration !== undefined && !isNonNegativeInteger(expectedContentGeneration)) ||
+    (expectedSelectionGeneration !== undefined && !isNonNegativeInteger(expectedSelectionGeneration))
   ) {
     return undefined;
   }
@@ -517,6 +590,9 @@ function parseCommandEpisodeExpectation(
     ...(expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration }),
+    ...(expectedSelectionGeneration === undefined
+      ? {}
+      : { expectedSelectionGeneration }),
   };
 }
 
@@ -794,6 +870,8 @@ function parsePaneLayoutMessage(
 function parseOverlayControlMessage(
   raw: Record<string, unknown>,
 ): OverlayControlMessage | undefined {
+  const docking = parseDockMessage(raw.docking);
+  if (raw.docking !== undefined && docking === undefined) return undefined;
   if (raw.visible !== undefined && typeof raw.visible !== 'boolean') {
     return undefined;
   }
@@ -836,6 +914,7 @@ function parseOverlayControlMessage(
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'overlay-control',
+    ...(docking === undefined ? {} : { docking }),
     ...(raw.visible === undefined ? {} : { visible: raw.visible }),
     ...(raw.toggleVisible === undefined
       ? {}
