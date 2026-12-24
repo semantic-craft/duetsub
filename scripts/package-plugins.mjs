@@ -56,7 +56,7 @@ for (const client of requested.length ? requested : clients) {
     assert.equal(review.test_cases.negative.length, 3);
     settings.review = review;
     settings.publication = {
-      release_notes: 'Desktop companion with bilingual captions, Japanese and Korean support, local excerpt search and replay cards for selected lines.',
+      release_notes: 'Retry a draft attachment without duplicating saved excerpts. Respect removed lines after a lost confirmation, reject stale selections, and read each replayed excerpt once.',
     };
     json('mcp.json', {
       $schema: schema + 'mcp.schema.json',

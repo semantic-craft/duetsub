@@ -88,7 +88,7 @@ duetsub act seek-to --time-ms 6000 --json
 duetsub act overlay-mode --mode top-only --json
 ```
 
-macOS 助手通过 `AXIdentifier` 和 `AXValue` 提供面板、字幕与控件状态，标识使用 `duetsub.*` 前缀。详见[验证记录](docs/VERIFICATION.md)和 [0.6.0 发布说明](docs/releases/v0.6.0.md#简体中文)。
+macOS 助手通过 `AXIdentifier` 和 `AXValue` 提供面板、字幕与控件状态，标识使用 `duetsub.*` 前缀。详见[验证记录](docs/VERIFICATION.md)和 [0.6.1 发布说明](docs/releases/v0.6.1.md#简体中文)。
 
 ## 开发
 
@@ -121,7 +121,7 @@ npm run release:build
 npm run store:build
 ```
 
-两个压缩包（含本地开发包 `duetsub-0.6.0-chrome.zip` 与商店上传包 `duetsub-0.6.0-chrome-web-store.zip`）都会写入 `.output/`。
+两个压缩包（含本地开发包 `duetsub-0.6.1-chrome.zip` 与商店上传包 `duetsub-0.6.1-chrome-web-store.zip`）都会写入 `.output/`。
 
 只开发一个桌面插件时，在仓库根目录安装依赖后，运行 `npm run check -w codex-plugin` 检查类型，运行 `npm run package -w codex-plugin` 构建并打包该插件。开发 Antigravity 时，把两条命令中的 `codex-plugin` 换成 `antigravity-plugin`。
 
