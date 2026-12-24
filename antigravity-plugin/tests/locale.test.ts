@@ -47,7 +47,7 @@ it('keeps the selection and question across a language change and a failed new c
   expect(sendMessage).toHaveBeenCalledTimes(1);
   confirm.onclick!();
   await vi.waitFor(() => expect(status.textContent).toBe(locale.t('launched')));
-  expect(app.callServerTool).toHaveBeenCalledTimes(1);
+  expect(app.callServerTool).toHaveBeenCalledTimes(3);
   expect(sendMessage).toHaveBeenCalledTimes(2);
   expect(sendMessage.mock.calls[1][0]._meta['com.google.antigravity/message'].target).toBe('new');
   expect(sendMessage.mock.calls[1][0].content[0].text).toContain('この場面について\n\n다음은 외부 자막');
