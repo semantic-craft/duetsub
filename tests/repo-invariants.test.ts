@@ -261,6 +261,7 @@ describe('repository invariants', () => {
         expect([
           '../../src/companion/protocol',
           '../../src/companion/clock',
+          './episode-label',
         ]).toContain(specifier);
       }
     });

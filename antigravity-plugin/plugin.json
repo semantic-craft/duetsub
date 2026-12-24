@@ -2,7 +2,7 @@
   "name": "duetsub-companion",
   "displayName": "DuetSub Companion",
   "version": "0.5.0",
-  "description": "Sync live bilingual subtitles from DuetSub streaming tabs into an Antigravity side pane with click-to-seek and playback controls.",
+  "description": "Follow bilingual Chrome subtitles in a side pane or full page, save excerpts locally and start a separate discussion.",
   "logo": "assets/logo.svg",
   "suggestedPrompts": [
     "打开 DuetSub 侧栏同步当前剧集双语字幕",

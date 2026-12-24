@@ -22,10 +22,10 @@ function getRuntimeDir(): string {
   return scriptPath ? path.dirname(path.resolve(scriptPath)) : process.cwd();
 }
 
-async function loadPaneHtml(file='pane.html'): Promise<string> {
+async function loadPaneHtml(file = 'pane.html'): Promise<string> {
   const candidates: string[] = [];
   const envPath = process.env.DUETSUB_PANE_HTML?.trim();
-  if (envPath && file==='pane.html') {
+  if (envPath && file === 'pane.html') {
     candidates.push(envPath);
   }
   const runtimeDir = getRuntimeDir();
@@ -45,9 +45,7 @@ async function loadPaneHtml(file='pane.html'): Promise<string> {
   );
 }
 
-function toEndpointCredentials(
-  payload: PaneBootstrapPayload,
-): CompanionEndpointCredentials {
+function toEndpointCredentials(payload: PaneBootstrapPayload): CompanionEndpointCredentials {
   return {
     port: payload.port,
     wsUrl: payload.wsUrl,
@@ -83,7 +81,9 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
   function getBootstrapPayload(): Promise<PaneBootstrapPayload> | PaneBootstrapPayload {
     if (acquiring !== undefined) return acquiring;
     if (hub.getAddress() !== null) return hub.getBootstrapPayload();
-    acquiring = startOrReuse(0).finally(() => { acquiring = undefined; });
+    acquiring = startOrReuse(0).finally(() => {
+      acquiring = undefined;
+    });
     return acquiring;
   }
 
@@ -102,10 +102,7 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
       try {
         return await remoteFn(cached);
       } catch (err) {
-        if (
-          !(err instanceof CompanionClientError) ||
-          err.code !== 'HUB_UNREACHABLE'
-        ) {
+        if (!(err instanceof CompanionClientError) || err.code !== 'HUB_UNREACHABLE') {
           throw err;
         }
         if (cachedFollowerCredentials === cached) {
@@ -153,7 +150,10 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
       withAgentBackend(
         () => hub.dispatchLocalCommand(action, target),
         (credentials) =>
-          dispatchCompanionCommand({ credentials, refreshState: readState }, { ...action, ...target }),
+          dispatchCompanionCommand(
+            { credentials, refreshState: readState },
+            { ...action, ...target },
+          ),
         'write',
       ),
     dispatchOverlayControl: (control) =>
@@ -167,7 +167,8 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
 
   const mcpServer = createCompanionMcpServer({
     hub,
-    adapter, loadPaneHtml,
+    adapter,
+    loadPaneHtml,
     getBootstrapPayload,
     agentBackend,
   });
@@ -209,4 +210,3 @@ export async function runCompanion(adapter: import('./surfaces').HostIntegration
 
   await mcpServer.connect(transport);
 }
-

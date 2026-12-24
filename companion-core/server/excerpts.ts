@@ -66,6 +66,20 @@ const excerptSchema = z.strictObject({
 );
 
 export type Excerpt = Readonly<z.infer<typeof excerptSchema>>;
+// A citation can only address the blocks supplied to the conversation.
+// Bind each opaque reference to both the immutable local record and its cue.
+export function cite(record:Excerpt) {
+  return {...record,refs:record.lines.map(line=>hash(record.id+'|'+fingerprint([line])).slice(0,32))}
+}
+export async function readCitation(id:string,refs:readonly string[],dir?:string){
+  const original=await readExcerpt(id,undefined,dir)
+  if(!original||!refs.length||refs.length>MAX_QUERY_LIMIT)return null
+  const available=cite(original).refs
+  const ids=refs.map(ref=>available.indexOf(ref))
+  if(ids.some((index,i)=>index<0||(i>0&&index<=ids[i-1])))return null
+  const lines=ids.map(index=>original.lines[index])
+  return cite({...original,lines,cueFingerprint:fingerprint(lines)})
+}
 
 function hash(value: string): string {
   return createHash('sha256').update(value).digest('hex');

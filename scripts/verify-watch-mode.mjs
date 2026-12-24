@@ -591,7 +591,7 @@ app.run()
 
     const preFrames = inspectWindowFrames(chromeProc.pid, overlayProc.pid);
     let dockTargetBrowserPid = chromeProc.pid;
-    let dockSurfaceMode = 'live-chrome158-pip';
+    let dockSurfaceMode = 'live-chrome-pip';
 
     if (!preFrames.pipAxFrame) {
       dockSurfaceMode = 'fullscreen-space-ax-layer3-harness';

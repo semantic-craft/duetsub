@@ -559,6 +559,7 @@ export class DuetSubPaneController {
   private handleConnectionStatus(status: PaneConnectionStatus): void {
     this.connectionStatus = status;
     if (status !== 'connected') this.docking.release();
+    if(status==='disconnected'){this.hideToast();this.library?.disconnected()}
     const { statusDot } = this.elements;
     statusDot.dataset.status = status;
     statusDot.title = statusLabel(status);
@@ -899,7 +900,7 @@ export class DuetSubPaneController {
     centerBehavior: ScrollBehavior,
     forceCenter: boolean,
   ): void {
-    if (this.snapshot === null || this.lyricRows.length === 0) {
+    if (document.visibilityState==='hidden'||this.snapshot === null || this.lyricRows.length === 0) {
       return;
     }
 
@@ -1086,6 +1087,7 @@ export class DuetSubPaneController {
 
   private readonly handleVisibilityChange = (): void => {
     this.syncAnimationLoop()
+    this.updateCursorVisuals(performance.now(),'auto',true)
     this.measurePaneGeometry();
     this.renderWatchMode();
     this.reportPaneLayoutIfChanged();
@@ -1411,7 +1413,7 @@ export class DuetSubPaneController {
 
     emptyTitle.textContent = '等待浏览器播放剧集';
     emptyDesc.textContent =
-      '在 Chrome 或 Tabbit 打开 Netflix、Max、Disney+ 或 YouTube 并启用 DuetSub。';
+      '请在 Google Chrome 中打开支持的播放页并启用 DuetSub。';
   }
 
   private async dispatchCommand(

@@ -454,6 +454,10 @@ export class CompanionPaneWsClient {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.reconnectTimer !== null) return;
+    if (this.reconnectAttempt >= this.reconnectDelaysMs.length + 1) {
+      this.setStatus('disconnected');
+      return;
+    }
     const delayIndex = Math.min(
       this.reconnectAttempt,
       this.reconnectDelaysMs.length - 1,

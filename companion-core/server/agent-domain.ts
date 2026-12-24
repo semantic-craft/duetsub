@@ -1,3 +1,4 @@
+import {episodeLabel} from './episode-label'
 import {
   estimatePlaybackTimeMs,
   reconcileClockTick,
@@ -273,6 +274,7 @@ export function sanitizeUntrustedText(text: string, maxLength: number): string {
     .replace(WHITESPACE_CONTROLS, ' ')
     .replace(STRIPPED_CONTROLS_AND_BIDI, '')
     .replace(WHITESPACE_RUNS, ' ')
+    .replace(/(?:https?|wss?):\/\/\S+|(?:token|signature|authorization)\s*[:=]\s*\S+/giu, '[redacted]')
     .trim();
 
   const limit = Math.floor(maxLength);
@@ -306,7 +308,7 @@ export function buildAgentSnapshot(
     tabId: tab.tabId,
     siteId: tab.siteId,
     title: sanitizeUntrustedText(tab.title, MAX_TITLE_LENGTH),
-    episodeKey: sanitizeUntrustedText(tab.episodeKey, MAX_TITLE_LENGTH),
+    episodeKey: episodeLabel(tab.episodeKey),
     paused:
       activeTick !== null && activeTick.tabId === tab.tabId
         ? activeTick.paused
@@ -323,10 +325,7 @@ export function buildAgentSnapshot(
           tabId: activeSnapshot.tabId,
           siteId: activeSnapshot.siteId,
           title: sanitizeUntrustedText(activeSnapshot.title, MAX_TITLE_LENGTH),
-          episodeKey: sanitizeUntrustedText(
-            activeSnapshot.episodeKey,
-            MAX_TITLE_LENGTH,
-          ),
+          episodeKey: episodeLabel(activeSnapshot.episodeKey),
           topLang: sanitizeUntrustedText(activeSnapshot.topLang, 64),
           bottomLang: sanitizeUntrustedText(activeSnapshot.bottomLang, 64),
           lineCount: activeSnapshot.lines.length,
@@ -553,10 +552,7 @@ export function querySubtitles(
     data: {
       mode: query.mode,
       tabId: activeSnapshot.tabId,
-      episodeKey: sanitizeUntrustedText(
-        activeSnapshot.episodeKey,
-        MAX_TITLE_LENGTH,
-      ),
+      episodeKey: episodeLabel(activeSnapshot.episodeKey),
       totalLines: lines.length,
       matchedCount: matched.length,
       offset,
@@ -864,6 +860,7 @@ export function evaluateActionPolicy(
 
 export function toHubDispatch(action: AgentAction, state?: AgentRuntimeState): AgentHubDispatch {
   const snapshot = state?.activeSnapshot;
+  const tab = state?.tabList.tabs.find(t=>t.tabId===(action.targetTabId??state.tabList.activeTabId))
   const target: CommandEpisodeExpectation & { readonly targetTabId?: number } = {
     ...(snapshot && action.action !== 'pin-tab' && action.action !== 'focus-tab'
       ? {
@@ -878,7 +875,7 @@ export function toHubDispatch(action: AgentAction, state?: AgentRuntimeState): A
       : { targetTabId: action.targetTabId }),
     ...(action.expectedEpisodeKey === undefined
       ? {}
-      : { expectedEpisodeKey: action.expectedEpisodeKey }),
+      : { expectedEpisodeKey: tab && episodeLabel(tab.episodeKey)===action.expectedEpisodeKey?tab.episodeKey:action.expectedEpisodeKey }),
     ...(action.expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration: action.expectedContentGeneration }),
@@ -1162,7 +1159,8 @@ function validateEpisodeForTab(
 ): ActionPolicyDecision {
   if (
     action.expectedEpisodeKey !== undefined &&
-    episodeKey !== action.expectedEpisodeKey
+    episodeKey !== action.expectedEpisodeKey &&
+    episodeLabel(episodeKey) !== action.expectedEpisodeKey
   ) {
     return deny(
       'STALE_EPISODE',

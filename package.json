@@ -23,12 +23,14 @@
     "store:build": "npm test && npm run check && wxt build -b chrome --mode store && node scripts/package-store.mjs && node scripts/verify-release.mjs store",
     "test": "vitest run",
     "test:watch": "vitest",
-    "codex:install": "node codex-plugin/scripts/install-local.mjs"
+    "codex:install": "node codex-plugin/scripts/install-local.mjs",
+    "verify:desktop": "node scripts/verify-desktop-views.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.2.2",
     "@xmldom/xmldom": "^0.9.10",
     "fake-indexeddb": "^6.2.5",
+    "playwright-core": "1.66.1",
     "typescript": "^7.0.2",
     "vitest": "^4.1.10",
     "wxt": "^0.20.27"
