@@ -1,125 +1,96 @@
 # DuetSub
 
-[English](README.md) | [简体中文](README.zh-CN.md)
+English | [简体中文](README.zh-CN.md)
 
-### Keep watching. Keep the original. Understand every scene.
+## Let your agent work. Keep watching.
 
-DuetSub is a free, open-source Chrome extension that places two synchronized subtitle languages together on Netflix, Prime Video, Max, Disney+, and YouTube.
+While Codex or Antigravity runs the tests, open Picture-in-Picture and pick up last night’s episode where you left off.
 
-It uses official subtitles by default whenever they are available. Choose any two official languages verified for the current title, keep the original beside the language you understand, and switch without leaving the player. AI translation remains optional. It can fill a missing English or Traditional Chinese line, or retranslate the bottom line into English, Simplified Chinese, Traditional Chinese, Japanese, or Korean from the current top subtitles only when you request it.
+DuetSub is a free, open-source Chrome extension that shows two official subtitle tracks in sync on Netflix, Prime Video, Max, Disney+, and YouTube. If you’re here for the show or the listening practice, Chrome is all you need.
 
-[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [Privacy](PRIVACY.md) · [Verification](docs/VERIFICATION.md)
+[Install from the Chrome Web Store](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) · [Set up optional desktop companions](#desktop-setup) · [Privacy](PRIVACY.md)
 
-If DuetSub makes a show easier to understand, [star the project on GitHub](https://github.com/semantic-craft/duetsub) and help more bilingual viewers discover it.
+![DuetSub panels in Codex and Antigravity showing bilingual dialogue](store-assets/companion-panels-1280x800.png)
 
-## Why DuetSub
+*Desktop plugins shown with fictional tasks, sample subtitles, an original coastal illustration, and masked project names. Bilingual captions inside Picture-in-Picture require the macOS helper. Docking the window also requires system permission.*
 
-- **Official subtitles first.** The player menu lists only official languages verified for the current title. Selecting a pair does not invoke machine translation, and the AI action is always separate and explicit.
-- **Any available official pair.** Put English above Chinese, Japanese above Korean, or any other two official languages the title provides.
-- **Built for real playback.** DuetSub follows the video clock, handles seeking and in-player title changes, and restores the native subtitle layer when disabled.
-- **In-player controls that fit each site.** YouTube and Max use a compact borderless `[=] ▾` split control inside the native bar. Netflix and Disney+ use a translucent right-edge floating dock so native controls never crowd or sink.
-- **Use Chrome alone or add Codex and Antigravity.** The Chrome Web Store extension works out of the box with zero background apps. Installing the open-source companion from GitHub unlocks live subtitles in either desktop panel, DRM-safe Picture-in-Picture docking, and transparent click-through bilingual captions inside Chrome PiP on macOS without reinstalling the extension.
-- **Your endpoint, your choice.** Optional fallback supports DeepSeek, Qwen through Alibaba Cloud Model Studio, Doubao through Volcengine Ark, another OpenAI-compatible HTTPS endpoint, or a local Ollama or LM Studio service.
-- **Private by design.** There is no DuetSub cloud service, subscription, analytics tracking, video download, DRM bypass, or remote code execution.
+## Watch in Chrome
 
-## Supported players
+Start a video, turn on DuetSub, and open **Language** in the player. Pick two official tracks and swap them whenever you like. The menu lists tracks DuetSub can verify for your account and the current title.
 
-| Player | Official language pair |
-| --- | --- |
-| Netflix | Supported |
-| Prime Video | Supported |
-| Max (`play.hbomax.com` and `www.hbomax.com`) | Supported, including fallback manifests and verified English-CC alignment |
-| Disney+ | Supported through the title's complete official HLS subtitle catalog |
-| YouTube | Supported for creator-provided official captions |
+**Learning English? Put English on top and your native language below.** Read along with the actors and glance down when you miss something. “I’ll call you tomorrow” puts the time last. In Japanese, “明日、電話するね” puts it first. With both lines in view, you can follow the whole sentence without trying to match each word.
 
-DuetSub works only with subtitle tracks available to the signed-in viewer. It does not expose region-locked tracks or manufacture subtitles that the platform has not provided.
+For a Korean drama or a Japanese film, try putting Korean or Japanese on top. On first use or after a reset, English comes first. The Japanese interface puts Japanese underneath, the Korean interface puts Korean there, and the others use Traditional Chinese. Your saved pair takes priority. If you change it on the settings page, refresh the player after saving.
 
-## Why English on top?
+Subtitles follow playback as you seek or change episodes. If the lines fall out of sync, choose **Reload official subtitles**. Turn DuetSub off to restore the player’s own captions. Max works on `play.hbomax.com` and `www.hbomax.com`. YouTube uses creator-provided captions.
 
-When practicing English, follow the upper line as you listen. Glance down only when you want to check the meaning. “I’ll call you tomorrow” puts the time last. “明日、電話するね” and “내일 전화할게” put it first. Keeping both lines visible lets you compare whole sentences without losing your place.
+## Watch alongside your work
 
-On a fresh installation or after a reset, the Japanese interface pairs English with Japanese, the Korean interface pairs English with Korean, and other interfaces keep English with Traditional Chinese. A saved pair takes priority. If you’re studying a Korean drama, you can put Korean first. Choose tracks the title provides, save, then reload the player.
+Chrome handles playback, track selection, and translation. Connect either desktop plugin or use both. They share a pinned tab, playback position, and Picture-in-Picture window. Each panel keeps its own scroll position, selection, and language preferences.
 
-## A language menu inside the player
+- **Practice a line.** Click it in the panel to hear it again, then say it along with the actor. Save a few lines as a local excerpt to practice tomorrow. You can search excerpts offline. Opening one shows the text. Click replay to jump back if the same episode is open and its tracks and timing still match.
+- **Ask Codex about the tone.** Type `@DuetSub`, press Tab to select the plugin, then Tab again to search in either language. Pick a timestamp. You can also select lines in the panel and confirm that you want to save and attach them to your draft. Remove individual lines before sending and ask Codex for a replay card with the ones you kept.
+- **Discuss the plot in Antigravity.** Select lines in the side panel of an existing project conversation, preview your question, and confirm to start a separate discussion. Your original draft stays in place. Starting a discussion alone doesn’t save an excerpt.
 
-The dedicated **Language** button opens a menu where you can:
+Both agents can read saved excerpts on request. Removing an attachment from a draft leaves the local copy intact. Use the excerpt drawer to delete an item or confirm clearing the collection. Invoking an agent or sending a message may share the relevant content with the client and its model provider. See [privacy and deletion](PRIVACY.md).
 
-- choose the top and bottom official subtitle languages,
-- swap the two lines,
-- reload official subtitle tracks if a player gets stuck,
-- use AI to retranslate the bottom subtitles from the current top subtitles,
-- toggle native browser Picture-in-Picture (in-PiP bilingual captions require the optional macOS companion below), and
-- open settings without leaving the video.
+## Desktop setup
 
-The menu is generated from the current title instead of a static all-language catalog. If DuetSub cannot verify ownership or timing, it fails closed and leaves the native subtitles intact.
-
-## Choose a desktop companion
-
-Chrome owns playback, track selection and translation. The extension works independently. Each companion can run alone or join the same local session. Views share the pinned source, clock and PiP window while keeping scroll position, line selection and language presentation local.
-
-| Client | Where to open | What to try |
-| --- | --- | --- |
-| Antigravity App | Plugins → DuetSub in the conversation side panel, or DuetSub · 观影 in the sidebar | In an existing project conversation, select lines, preview a question and confirm a separate discussion. Sending leaves the original draft intact and saves no excerpt by itself. |
-| Codex desktop | More tools in a new tab → DuetSub, or Open plugin in the plugin details | Type `@DuetSub`, press Tab to select the plugin and Tab again to search in either language. Pick a timestamp or select lines in the panel and attach them to the draft. Confirmation saves the original locally. Remove individual lines before sending and ask for a replay card for the remaining selection. |
-
-Run `npm ci` in the checkout. Choose the installers you need. Use Node.js 22 or later, the corresponding client CLI, macOS command line developer tools and Python 3 for atomic upgrades.
+Keep the Chrome extension installed. On the same computer, set up Node.js 22 or later, npm, and the CLI for your client (`codex` or `agy`). For macOS builds, install the command line developer tools. Upgrades use Python 3.
 
 ```bash
-npm run plugin:install
-npm run codex:install
-npm run overlay:install
+git clone https://github.com/semantic-craft/duetsub.git
+cd duetsub
+npm ci
 ```
 
-Codex uses the dedicated `duetsub-local` marketplace. If the current desktop window has stale server discovery after CLI installation, disconnect and reconnect DuetSub from plugin details. Allow the local device connection. In Antigravity, restart the plugin's duetsub server from the MCP tab after upgrades. A project exclusion overrides global enablement.
+Run the commands for the components you want from the repository root.
 
-Close and reopen the DuetSub tab to apply new preferences. Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. Guarded commands require a compatible extension.
+| Component | Install | Open |
+| --- | --- | --- |
+| Codex desktop plugin | `npm run codex:install` | More tools → DuetSub in a new tab, or Open plugin in the plugin details |
+| Antigravity plugin and CLI | `npm run plugin:install` | Plugins → DuetSub in the conversation side panel, or DuetSub · 观影 in the sidebar |
+| macOS Picture-in-Picture helper | `npm run overlay:install` | Open `~/Applications/DuetSubOverlay.app`, then choose Picture-in-Picture and docking in the desktop panel |
 
-#### First dock
+### Picture-in-Picture and docking
 
-Existing full access remains valid. When you first dock in the foreground, the helper checks access. On macOS 27.3 or newer with the current SDK, it requests only Google Chrome and the active client. Use Choose Apps to allow those two, then retry from the panel. Switching clients may require adding the other client. Subtitles, excerpts and manual positioning work without this grant.
+The player’s **Language** menu can open Chrome’s own Picture-in-Picture window. Install the macOS helper to see both subtitle lines inside it. To keep the window aligned with the panel, request docking in the foreground panel, allow DuetSubOverlay to control Google Chrome and the current client, then retry. Switching clients may require another grant. You can position the window by hand, read the panel, and use excerpts without docking permission.
 
-If no prompt appears, click **DS → 打开吸附权限设置…** in the menu bar. The helper selects itself in Finder and opens System Settings. Add DuetSubOverlay under System & App Protection Override (Accessibility on older versions). Complete any system confirmation or Touch ID yourself.
+If no prompt appears, choose **DS → 打开吸附权限设置…** in the menu bar. The helper selects itself in Finder and opens System Settings. Add DuetSubOverlay under System & App Protection Override (Accessibility on older systems) and follow the confirmation prompts.
 
-Use the excerpt drawer to search offline, delete or confirm clearing the collection. Both agents can read saved excerpts on request. Each selection is limited to 50 cues, 64 KiB and less than an entire episode. Opening a link reads the selected lines. Replay requires an explicit click and verified matching episode, languages and timing. See [privacy and deletion](PRIVACY.md).
+### Connection and display preferences
 
-### Agent control: MCP tools, CLI, and macOS Accessibility
+Codex uses the local `duetsub-local` marketplace. If the service is missing after installation, disconnect and reconnect DuetSub in the plugin details and allow the local device connection. In Antigravity, restart the duetsub server from the MCP tab after upgrades. Project exclusions override global enablement.
 
-`npm run plugin:install` copies the Antigravity MCP plugin and the `~/.local/bin/duetsub` CLI. Both run independently of the checkout. Use `npm run plugin:install -- --no-cli` to install only the plugin. On macOS, `npm run overlay:install` installs the signed app in `~/Applications`. Replacing an existing plugin or app uses Python 3 for the atomic swap.
+Chrome offers English, Simplified Chinese, Traditional Chinese, Japanese, and Korean. Each desktop panel can use Chinese, Japanese, or Korean independently. The macOS helper follows the system language for Japanese and Korean. In Codex settings, use existing track codes such as `zh` and `en` to reorder the lines. Close and reopen the DuetSub tab to apply changes. Reordering lines doesn’t request translation.
 
-- **Shared MCP tools (Codex also has duetsub_card):** `open_duetsub_pane` (open side pane), `duetsub_snapshot` (sanitized tabs, playback clock, 3-cue window, overlay state, allowed actions), `duetsub_query` (`window`, `search`, or `range` subtitle queries capped at 50 cues), and `duetsub_act` (policy-checked playback, tab, and overlay actions with `dryRun` and episode staleness guards).
-- **Unified CLI (`duetsub`):** `status`, `snapshot`, `query`, and `act` share the same domain engine and loopback client as MCP. Passing `--json` emits `{ ok, code, data, error }` with deterministic exit codes (`0` OK, `2` invalid args, `3` policy denied, `4` Hub unreachable, `5` runtime/command error) and never outputs `sessionToken` or `wsUrl`.
+## Optional AI translation
+
+Selecting or reloading an official pair requires no translation service. If you configure and authorize one, AI can fill a missing track in the English and Traditional Chinese pair. You can also choose **Use AI to retranslate bottom subtitles**. This translates the top line into your saved bottom language if it’s English, Simplified Chinese, Traditional Chinese, Japanese, or Korean. Choose **Reload official subtitles** to switch back.
+
+Chrome sends the subtitle text needed for translation directly to your chosen service. Options include DeepSeek, Qwen through Alibaba Cloud Model Studio, Doubao through Volcengine Ark, another OpenAI-compatible HTTPS endpoint, or local Ollama or LM Studio. Qwen uses the Responses API and requires a Workspace ID. Web search is off by default. Keys and preferences stay in `chrome.storage.local`. Translations are cached locally in IndexedDB.
+
+## Agent tools and CLI
+
+`npm run plugin:install` installs the standalone CLI at `~/.local/bin/duetsub`. To install only the Antigravity plugin, use `npm run plugin:install -- --no-cli`.
+
+Both plugins expose `open_duetsub_pane` to open the panel, `duetsub_snapshot` for playback state, `duetsub_query` for subtitles and saved excerpts, and `duetsub_act` for playback and overlay controls. Codex also offers `duetsub_card`. The CLI’s `--json` option returns `{ ok, code, data, error }`.
 
 ```bash
-duetsub query --mode saved-search --search harbor --json
-duetsub query --mode saved-get --id "$EXCERPT_ID" --json
 duetsub status --json
 duetsub snapshot --json
 duetsub query --search "harbor" --limit 10 --json
+duetsub query --mode saved-search --search "harbor" --json
+duetsub query --mode saved-get --id "$EXCERPT_ID" --json
 duetsub act seek-to --time-ms 6000 --json
 duetsub act overlay-mode --mode top-only --json
 ```
 
-- **macOS Accessibility (`DuetSubOverlay.app`):** panels (`duetsub.panel.desktop`, `duetsub.panel.pip-caption`, `duetsub.panel.pip-control`), captions (`duetsub.{desktop,pip}.caption.{top,bottom}`, `duetsub.desktop.status`), menu-bar item (`duetsub.status-item`), and controls (`duetsub.{desktop,pip}.tally`, `duetsub.{desktop,pip}.btn.{seek-back,play-pause,display-mode,context-toggle,focus-tab,close}`) expose stable `AXIdentifier` and `AXValue` state for native UI automation.
-
-## Optional AI translation
-
-Two verified official tracks do not contact a translation service by default. DuetSub contacts your configured endpoint only when a fallback is required or you select **Use AI to retranslate bottom subtitles**. The manual action sends the current top subtitle text, translates it into the saved bottom-language preference when that preference is English, Simplified Chinese, Traditional Chinese, Japanese, or Korean, and replaces only the bottom line. **Reload official subtitles** restores the official pair.
-
-When the standard English and Traditional Chinese fallback needs translation, DuetSub sends only the required subtitle text to the endpoint you configure and authorize. Qwen uses the Responses API with a Workspace ID supplied by the user. New Qwen configurations default to `qwen3.7-plus`, while existing saved model choices are preserved. Optional Qwen web search is off by default. API keys, preferences, and the local translation cache stay in `chrome.storage.local`.
-
-The Chrome interface supports English, Simplified Chinese, Traditional Chinese, Japanese and Korean. The Codex and Antigravity panels offer Chinese, Japanese and Korean. Select the panel language independently of the two subtitle tracks. The macOS overlay follows the system language for Japanese and Korean.
-
-## Verification
-
-Automated checks cover subtitle parsing, track ownership, lifecycle generations, seeking, native-subtitle restoration, translation batching and cancellation, multi-tab companion arbitration, loopback handshake security, and release-package invariants.
-
-The `0.5.0` release makes the DuetSub Companion and macOS overlay agent-ready with four model-visible deep domain MCP tools (`open_duetsub_pane`, `duetsub_snapshot`, `duetsub_query`, `duetsub_act`), a unified `duetsub --json` CLI installed to `~/.local/bin/duetsub`, centralized `OverlayAccessibilityID` (`duetsub.*`) identifiers and semantic `AXValue` reporting in `DuetSubOverlay.app`, semantic `data-testid` and `allow`-gated verification hooks in the Antigravity side pane, and a GitHub Actions `pull_request` CI gate while keeping the Chrome Web Store extension runtime and host permissions unchanged.
-
-See [docs/VERIFICATION.md](docs/VERIFICATION.md) for the evidence ledger.
+The macOS helper exposes panel, caption, and control state through `AXIdentifier` and `AXValue` with identifiers under `duetsub.*`. See the [verification notes](docs/VERIFICATION.md) and [0.6.0 release notes](docs/releases/v0.6.0.md#english).
 
 ## Development
 
-Requires a current Node.js and npm installation. Building the native macOS overlay requires Swift on macOS 13 or later.
+Use Node.js 22 or later and npm. Building the native macOS overlay requires Swift on macOS 13 or later.
 
 ```bash
 npm ci
@@ -128,33 +99,27 @@ npm run check
 npm run build
 ```
 
-Install the local Antigravity Companion plugin and `~/.local/bin/duetsub` CLI:
-
-```bash
-npm run plugin:install
-```
-
-Run end-to-end MCP + CLI + Chrome pane + macOS overlay verification:
+Run end-to-end MCP + CLI + Chrome pane + macOS overlay verification
 
 ```bash
 npm run verify:agent-e2e
 ```
 
-Build, test, and sign the native macOS overlay app bundle:
+Build, test, and sign the native macOS overlay app bundle
 
 ```bash
-cd macos-overlay && swift test && cd ..
+swift test --package-path macos-overlay
 npm run overlay:build-app
 ```
 
-Create and verify the local dev and Chrome Web Store archives:
+Create and verify the local dev and Chrome Web Store archives
 
 ```bash
 npm run release:build
 npm run store:build
 ```
 
-Both archives (`duetsub-0.5.0-chrome.zip` for local development and `duetsub-0.5.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
+Both archives (`duetsub-0.6.0-chrome.zip` for local development and `duetsub-0.6.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
 ## Repository boundaries
 
@@ -165,7 +130,7 @@ Both archives (`duetsub-0.5.0-chrome.zip` for local development and `duetsub-0.5
 - `macos-overlay/` contains the standalone SwiftPM macOS `NSPanel` subtitle overlay.
 - `tests/` contains synthetic or minimized fixtures and behavior tests.
 - `research/upstream/` contains selected reference files under their original licenses and recorded provenance.
-- `research/proprietary/` is ignored except for its boundary notice; proprietary research extracts are never published.
+- `research/proprietary/` is ignored except for its boundary notice. Proprietary research extracts are never published.
 - Signed subtitle URLs, cookies, tokens, API keys, complete proprietary payloads, and private signing keys must never enter git.
 
 DuetSub is available under the [MIT License](LICENSE). Files under `research/upstream/` retain their original licenses.
