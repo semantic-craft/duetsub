@@ -17,6 +17,7 @@ export interface HostView {
   confirm: MessageKey;
   prepareSubmission: (preview: {
     item: Excerpt;
+    refresh: () => Promise<Excerpt>;
     save: () => Promise<Excerpt>;
     active: () => boolean;
   }) => (question: string) => Promise<UiText | undefined>;
@@ -246,7 +247,8 @@ export function mountLibrary(
       return;
     }
     const ticket = ++revision;
-    const item = await library<Excerpt>(app, request('preview'));
+    const refresh = () => library<Excerpt>(app, request('preview'));
+    const item = await refresh();
     if (ticket !== revision) return;
     const input = node('textarea');
     input.value = question;
@@ -254,7 +256,7 @@ export function mountLibrary(
       question = input.value;
     };
     const active = () => ticket === revision;
-    const submit = host.prepareSubmission({ item, save: persist, active });
+    const submit = host.prepareSubmission({ item, refresh, save: persist, active });
     const confirm = action(host.confirm, () =>
       run(async () => {
         if (!active()) return;

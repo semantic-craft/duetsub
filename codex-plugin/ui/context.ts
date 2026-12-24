@@ -37,7 +37,7 @@ export function remaining(record: Excerpt, content: readonly unknown[]) {
 }
 export const context: ViewFactory = (app, events) => {
   const ext = new OpenAIExtensions(app);
-  let attached: { record: Excerpt; updateId: string; surviving: Set<string> } | undefined;
+  let attached: { record: Excerpt; updateId?: string; surviving: Set<string> } | undefined;
   function navigate({ url }: { url: string }) {
     if (url === '/') return;
     const target = parseReference(url);
@@ -60,14 +60,14 @@ export const context: ViewFactory = (app, events) => {
     if (!attached || current === undefined) return;
 
     const ids = remaining(attached.record, current?.content ?? []);
+    // An empty draft proves removal only after the host has acknowledged this attachment.
+    if (!attached.updateId && !ids.length) return;
     // Codex can assign a new update ID when a block is removed. Match only
     // a subset of this attachment. Never restore blocks from previous drafts.
-    if (
-      current &&
-      current.updateId !== attached.updateId &&
-      (!ids.length || ids.length !== current.content?.length)
-    )
-      return;
+    if (current && current.updateId !== attached.updateId) {
+      if (ids.length !== current.content?.length) return;
+      attached.updateId = current.updateId;
+    }
     const removed = [...attached.surviving].filter((id) => !ids.includes(id));
     if (!removed.length) return;
     for (const id of removed) attached.surviving.delete(id);
@@ -102,17 +102,31 @@ export const context: ViewFactory = (app, events) => {
     },
     changed,
     confirm: 'confirmDraft',
-    prepareSubmission({ save, active }) {
+    prepareSubmission({ item, refresh, save, active }) {
       // A retry belongs to this preview only. Re-read the cited original so deletion wins.
       let original: { id: string; lines?: string[] } | undefined;
       return async () => {
         if (!ext.modelContext) throw new UiError('noDraft');
+        if (original) {
+          // The server can switch tracks before the pane receives its next snapshot.
+          const latest = await refresh();
+          if (!active()) return;
+          if (latest.cueFingerprint !== item.cueFingerprint) throw new UiError('changed');
+          if (attached?.record.id === original.id && attached.updateId)
+            return ['attached', attached.surviving.size] as const;
+        }
         const record: Excerpt = original
           ? await library(app, { op: 'get', ...original })
           : await save();
         if (!active()) return;
         original ??= { id: record.id, lines: record.refs };
+        const draft = { record, surviving: new Set(record.lines.map((line) => line.id)) };
         const result = await ext.modelContext.update({ content: blocks(record) }).catch(() => {
+          // Host edits may arrive before or after a lost acknowledgement.
+          if (active()) {
+            attached = draft;
+            changed();
+          }
           throw new UiError('draftFailed');
         });
         if (!active()) return;
@@ -122,11 +136,7 @@ export const context: ViewFactory = (app, events) => {
           events.notice('checkDraft');
           return;
         }
-        attached = {
-          record,
-          updateId: result.updateId,
-          surviving: new Set(record.lines.map((line) => line.id)),
-        };
+        attached = { ...draft, updateId: result.updateId };
         return ['attached', record.lines.length] as const;
       };
     },

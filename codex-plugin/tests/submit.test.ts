@@ -22,8 +22,11 @@ async function rejectedDraft() {
   const update = vi.spyOn(app, 'updateModelContext')
     .mockRejectedValueOnce(Error('host refused'))
     .mockResolvedValue({ _meta: { 'openai/modelContext': { updateId: 'attached' } } });
+  const backend = { ...episode.generation };
   const tool = vi.spyOn(app, 'callServerTool').mockImplementation(async (params) => {
-    const r = params.arguments!.request as { op: string; id: string; lines: string[] };
+    const r = params.arguments!.request as { op: string; id: string; lines: string[]; selection: number };
+    if ((r.op === 'preview' || r.op === 'save') && r.selection !== backend.selectionGeneration)
+      return { isError: true, content: [], _meta: { duetsubError: '字幕已切换，请重新选择' } };
     const item = r.op === 'preview' ? previewExcerpt(episode, r.lines)
       : r.op === 'save' ? cite(await saveExcerpt(episode, r.lines, dir))
       : await readCitation(r.id, r.lines, dir);
@@ -46,12 +49,13 @@ async function rejectedDraft() {
   confirm.onclick!();
   await vi.waitFor(() => expect(status.textContent).toBe(locale.t('draftFailed')));
   expect(update).toHaveBeenCalledTimes(1);
-  return { dir, update, host, tool, view, locale, pick, status, confirm, panel };
+  return { dir, update, host, tool, backend, view, locale, pick, status, confirm, panel };
 }
 
 it('retries only on confirmation with the same four citations and respects later removals', async () => {
   const { dir, update, host, view, locale, pick, status, confirm } = await rejectedDraft();
   locale.setHost('ko');
+  host.mockReturnValue({ 'openai/modelContext': null });
   view.host.changed!();
   expect(update).toHaveBeenCalledTimes(1);
   confirm.onclick!();
@@ -102,4 +106,51 @@ it('ignores a late confirmation after the selection was reset', async () => {
   host.mockReturnValue({ 'openai/modelContext': null });
   view.host.changed!();
   expect(status.textContent).toBe(locale.t('reset'));
+});
+
+it('checks the server selection before retry even if the view has not received a track change', async () => {
+  const { backend, confirm, tool, status, locale, update } = await rejectedDraft();
+  backend.selectionGeneration++;
+  confirm.onclick!();
+  await vi.waitFor(() => expect(status.textContent).toBe(locale.t('changed')));
+  expect(tool.mock.calls.map(([params]) => params.arguments!.request)).toMatchObject([
+    { op: 'preview' }, { op: 'save' }, { op: 'preview' },
+  ]);
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it.each([3, 0])('respects %i remaining lines when the draft confirmation was lost', async (count) => {
+  const { host, view, update, confirm, pick, locale, panel } = await rejectedDraft();
+  const content = update.mock.calls[0][0].content!;
+  host.mockReturnValue({ 'openai/modelContext': { updateId: 'lost', content } });
+  view.host.changed!();
+  host.mockReturnValue({
+    'openai/modelContext': count ? { updateId: 'edited', content: content.slice(-count) } : null,
+  });
+  view.host.changed!();
+  confirm.onclick!();
+  await setImmediate();
+  expect(pick.textContent).toBe(locale.t(['cancel', count]));
+  expect(panel.children).toHaveLength(0);
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it('does not resend an attachment the host has since confirmed', async () => {
+  const { host, view, update, confirm, status, locale } = await rejectedDraft();
+  const content = update.mock.calls[0][0].content!;
+  host.mockReturnValue({ 'openai/modelContext': { updateId: 'lost', content } });
+  view.host.changed!();
+  confirm.onclick!();
+  await vi.waitFor(() => expect(status.textContent).toBe(locale.t(['attached', 4])));
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it('reads edits already present in host state when an update times out', async () => {
+  const { host, update, confirm, pick, locale } = await rejectedDraft();
+  update.mockImplementationOnce(async ({ content }) => {
+    host.mockReturnValue({ 'openai/modelContext': { updateId: 'edited', content: content!.slice(1) } });
+    throw Error('timeout');
+  });
+  confirm.onclick!();
+  await vi.waitFor(() => expect(pick.textContent).toBe(locale.t(['cancel', 3])));
 });
