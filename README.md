@@ -38,6 +38,14 @@ Both agents can read saved excerpts on request. Removing an attachment from a dr
 
 ## Desktop setup
 
+### Install or update from GitHub Releases
+
+Download the **Antigravity** or **Codex** installer from the [latest release](https://github.com/semantic-craft/duetsub/releases/latest). For live subtitles keep one copy of the Chrome extension enabled on the same computer. Install Node.js 22+ and your client's CLI (`agy` or `codex`). Codex on macOS also needs Command Line Tools (`xcode-select --install`). Upgrades require Python 3.
+
+Extract the ZIP, open a terminal in the folder containing `install.mjs`, and run `node install.mjs`. For updates, extract the new version to a fresh folder and run the same command. Restart the DuetSub MCP server in Antigravity or reconnect the plugin in Codex. See [connection settings](#connection-and-display-preferences). You can remove the extracted installer after setup.
+
+### Build from source or install the macOS helper
+
 Keep the Chrome extension installed. On the same computer, set up Node.js 22 or later, npm, and the CLI for your client (`codex` or `agy`). For macOS builds, install the command line developer tools. Upgrades use Python 3.
 
 ```bash
