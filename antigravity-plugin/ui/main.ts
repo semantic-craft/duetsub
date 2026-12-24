@@ -1404,6 +1404,7 @@ export class DuetSubPaneController {
       expectation = {
         expectedEpisodeKey: this.snapshot.episodeKey,
         expectedContentGeneration: this.snapshot.generation.contentGeneration,
+        expectedSelectionGeneration: this.snapshot.generation.selectionGeneration,
       };
     }
     try {

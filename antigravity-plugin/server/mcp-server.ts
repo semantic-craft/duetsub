@@ -186,6 +186,7 @@ const duetsubActInputSchema = z
       .min(1)
       .optional()
       .describe('Optional episode key guard to reject stale-episode actions.'),
+    expectedSelectionGeneration: z.number().int().nonnegative().optional(),
     expectedContentGeneration: z
       .number()
       .int()
@@ -560,7 +561,7 @@ export function createCompanionMcpServer(
           });
         }
 
-        const dispatch = toHubDispatch(action);
+        const dispatch = toHubDispatch(action, state);
         if (dispatch.kind === 'overlay-control') {
           await agentBackend.dispatchOverlayControl(dispatch.control);
           return buildAgentToolResult({

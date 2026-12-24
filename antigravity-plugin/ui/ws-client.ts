@@ -195,6 +195,7 @@ export class CompanionPaneWsClient {
       ...(expectation.expectedContentGeneration === undefined
         ? {}
         : { expectedContentGeneration: expectation.expectedContentGeneration }),
+      ...(expectation.expectedSelectionGeneration === undefined ? {} : { expectedSelectionGeneration: expectation.expectedSelectionGeneration }),
       ...action,
     };
 
