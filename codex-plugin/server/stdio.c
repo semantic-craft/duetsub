@@ -1,5 +1,6 @@
 // Codex opens one stdio connection per conversation. Keep a separate byte
 // stream for each while sharing one Node runtime per build and local user.
+#include <CommonCrypto/CommonDigest.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <poll.h>
@@ -56,6 +57,33 @@ static int transfer(int input, int output) {
 int main(int argc, char **argv) {
   if (argc != 4 || strlen(argv[3]) != 24 ||
       strspn(argv[3], "0123456789abcdef") != 24) return 2;
+  // A workspace can override the local library or runtime independently.
+  // Scope the endpoint without putting paths in the socket name.
+  const struct { const char *name; int path; } options[] = {
+    {"HOME", 1}, {"DUETSUB_SESSION_FILE", 1}, {"DUETSUB_COMPANION_PORT", 0},
+    {"DUETSUB_ALLOWED_EXTENSION_IDS", 0}, {"DUETSUB_ALLOWED_ORIGINS", 0},
+    {"DUETSUB_BROWSER_APP", 0}, {"DUETSUB_OVERLAY_APP", 1}, {"DUETSUB_PANE_HTML", 1}
+  };
+  CC_SHA256_CTX ctx;
+  CC_SHA256_Init(&ctx);
+  CC_SHA256_Update(&ctx, argv[3], 24);
+  for (size_t i = 0; i < sizeof(options) / sizeof(options[0]); ++i) {
+    const char *v = getenv(options[i].name);
+    if (!v) continue;
+    CC_SHA256_Update(&ctx, options[i].name, (CC_LONG)strlen(options[i].name) + 1);
+    CC_SHA256_Update(&ctx, v, (CC_LONG)strlen(v) + 1);
+    if (v[0] != '/' && options[i].path) {
+      char *cwd = getcwd(NULL, 0);
+      if (!cwd) fail("getcwd");
+      CC_SHA256_Update(&ctx, cwd, (CC_LONG)strlen(cwd) + 1);
+      free(cwd);
+    }
+  }
+  unsigned char digest[CC_SHA256_DIGEST_LENGTH];
+  CC_SHA256_Final(digest, &ctx);
+  char scoped[25];
+  for (int i = 0; i < 12; ++i) snprintf(scoped + i * 2, 3, "%02x", digest[i]);
+  argv[3] = scoped;
   char dir[64];
   snprintf(dir, sizeof(dir), "/tmp/duetsub-%u", (unsigned)getuid());
   umask(0077);
