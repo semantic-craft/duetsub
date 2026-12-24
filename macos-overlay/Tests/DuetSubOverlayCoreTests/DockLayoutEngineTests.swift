@@ -7,6 +7,21 @@ final class DockLayoutEngineTests: XCTestCase {
     private let slot = DockRect(x: 160, y: 150, width: 336, height: 189)
     private var region: DockRegion { DockRegion(window: window, slot: slot, screen: screen)! }
 
+    func testChromeLiveCaptionAndPiPOnDifferentDisplays() {
+        let pip = ChromeFloat(frame: DockRect(x: 1525, y: 155, width: 373, height: 210),
+                              title: "Picture in Picture")
+        let caption = ChromeFloat(frame: DockRect(x: -1065, y: 736, width: 548, height: 252),
+                                  title: "Live Caption")
+        let unknown = ChromeFloat(frame: window, title: nil)
+        XCTAssertEqual(ChromeFloat.video(in: [caption, pip])?.frame, pip.frame)
+        XCTAssertEqual(ChromeFloat.video(in: [pip, caption])?.frame, pip.frame)
+        XCTAssertNil(ChromeFloat.video(in: [caption]))
+        XCTAssertNil(ChromeFloat.video(in: [unknown, unknown]))
+        XCTAssertNil(ChromeFloat.video(in: [pip, pip]))
+        XCTAssertEqual(ChromeFloat.video(in: [unknown, pip])?.frame, pip.frame)
+        XCTAssertEqual(ChromeFloat.video(in: [unknown])?.frame, window)
+    }
+
     func testFitsActualSlotWithoutRightEdgeOrScaleAssumptions() throws {
         XCTAssertEqual(region.target(nil), slot)
         let secondary = DockScreenBounds(x: -1280, y: -245, width: 1280, height: 720)

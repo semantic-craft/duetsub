@@ -21,6 +21,31 @@ public struct DockRect: Codable, Equatable {
     }
 }
 
+/// Chrome can show Live Caption and the video PiP at the same window level.
+/// A second unknown candidate must never be resolved by z-order.
+public struct ChromeFloat {
+    public let frame: DockRect
+    public let title: String
+
+    public init(frame: DockRect, title: String?) {
+        self.frame = frame
+        self.title = title?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased() ?? ""
+    }
+
+    public var isCaption: Bool {
+        ["live caption", "live captions", "实时字幕", "即時字幕"].contains(title)
+    }
+
+    public static func video(in windows: [ChromeFloat]) -> ChromeFloat? {
+        let candidates = windows.filter { !$0.isCaption }
+        if candidates.count == 1 { return candidates.first }
+        let named = candidates.filter {
+            ["picture in picture", "picture-in-picture", "画中画", "子母畫面", "畫中畫"].contains($0.title)
+        }
+        return named.count == 1 ? named.first : nil
+    }
+}
+
 public struct DockScreenBounds: Codable, Equatable {
     public var x: Double
     public var y: Double

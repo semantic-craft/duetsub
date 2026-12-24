@@ -293,11 +293,12 @@ final class WindowDocker {
         var current: DockRect?
         var pipWindow: AXUIElement?
         if pipActive, let browser {
-            current = findChromePipBounds(browserPid: browser, onScreenWindows: windows)
+            let floats = chromeFloats(browserPid: browser, onScreenWindows: windows)
+            current = ChromeFloat.video(in: floats)?.frame
             if trusted {
                 ensureBrowserAXObserver(for: browser)
-                if owner != nil {
-                    let found = findChromePipWindow(browserPid: browser, onScreenWindows: windows)
+                if owner != nil || (current == nil && !floats.isEmpty) {
+                    let found = findChromePipWindow(browserPid: browser, floats: floats)
                     current = found?.frame ?? current
                     pipWindow = found?.element
                 }
@@ -513,75 +514,48 @@ final class WindowDocker {
         return visible ? DockRegion(window: frame, slot: slot, screen: screen) : nil
     }
 
-    // Chrome 158 marks PiP windows as layer == 3 and kCGWindowIsOnscreen == true;
-    // Live Caption also uses layer == 3 with kCGWindowIsOnscreen == false.
-    private func findChromePipBounds(
-        browserPid: pid_t,
-        onScreenWindows: [[String: Any]]
-    ) -> DockRect? {
-        for info in onScreenWindows {
-            guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  ownerPid == browserPid,
-                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer == 3,
-                  let isOnscreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue,
-                  isOnscreen,
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: boundsDict),
-                  rect.width >= 200,
-                  rect.height >= 110 else {
-                continue
-            }
-            return DockRect(
-                x: Double(rect.origin.x),
-                y: Double(rect.origin.y),
-                width: Double(rect.width),
-                height: Double(rect.height)
-            )
+    private func chromeFloats(browserPid: pid_t, onScreenWindows: [[String: Any]]) -> [ChromeFloat] {
+        onScreenWindows.compactMap { info in
+            guard (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == browserPid,
+                  (info[kCGWindowLayer as String] as? NSNumber)?.intValue == 3,
+                  (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue == true,
+                  let bounds = info[kCGWindowBounds as String] as? NSDictionary,
+                  let rect = CGRect(dictionaryRepresentation: bounds),
+                  rect.width >= 200, rect.height >= 110 else { return nil }
+            let frame = DockRect(x: rect.minX, y: rect.minY, width: rect.width, height: rect.height)
+            return ChromeFloat(frame: frame, title: info[kCGWindowName as String] as? String)
         }
-        return nil
     }
 
     private func findChromePipWindow(
         browserPid: pid_t,
-        onScreenWindows: [[String: Any]]
+        floats: [ChromeFloat]
     ) -> (element: AXUIElement, frame: DockRect)? {
-        var candidateBounds: [DockRect] = []
-        for info in onScreenWindows {
-            guard let ownerPid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
-                  ownerPid == browserPid,
-                  let layer = (info[kCGWindowLayer as String] as? NSNumber)?.intValue,
-                  layer == 3,
-                  let isOnscreen = (info[kCGWindowIsOnscreen as String] as? NSNumber)?.boolValue,
-                  isOnscreen,
-                  let boundsDict = info[kCGWindowBounds as String] as? NSDictionary,
-                  let rect = CGRect(dictionaryRepresentation: boundsDict),
-                  rect.width >= 200,
-                  rect.height >= 110 else {
-                continue
-            }
-            candidateBounds.append(DockRect(
-                x: Double(rect.origin.x),
-                y: Double(rect.origin.y),
-                width: Double(rect.width),
-                height: Double(rect.height)
-            ))
-        }
-        guard candidateBounds.count == 1 else { return nil }
-
-        let appElement = AXUIElementCreateApplication(browserPid)
-        for window in copyAXWindows(from: appElement) {
+        guard !floats.isEmpty else { return nil }
+        // CG may omit titles. Join AX and CG by geometry before resolving the
+        // video, including non-resizable caption windows in ambiguity checks.
+        var identified = floats
+        var matches: [Int: AXUIElement] = [:]
+        for window in copyAXWindows(from: AXUIElementCreateApplication(browserPid)) {
             guard readAXString(window, attribute: kAXRoleAttribute) == kAXWindowRole,
-                  isAXSettable(window, attribute: kAXPositionAttribute),
-                  isAXSettable(window, attribute: kAXSizeAttribute),
-                  let axFrame = readAXFrame(window) else {
-                continue
-            }
-            if candidateBounds.contains(where: { axFrame.isWithin($0, tolerance: 6.0) }) {
-                return (window, axFrame)
+                  let frame = readAXFrame(window) else { continue }
+            let indices = floats.indices.filter { frame.isWithin(floats[$0].frame, tolerance: 6) }
+            guard let index = indices.first else { continue }
+            guard indices.count == 1, matches[index] == nil else { return nil }
+            matches[index] = window
+            if !floats[index].isCaption,
+               let title = readAXString(window, attribute: kAXTitleAttribute), !title.isEmpty {
+                let ax = ChromeFloat(frame: floats[index].frame, title: title)
+                if floats[index].title.isEmpty || ax.isCaption { identified[index] = ax }
             }
         }
-        return nil
+        guard let video = ChromeFloat.video(in: identified),
+              let index = identified.firstIndex(where: { $0.frame == video.frame }),
+              let window = matches[index],
+              isAXSettable(window, attribute: kAXPositionAttribute),
+              isAXSettable(window, attribute: kAXSizeAttribute),
+              let frame = readAXFrame(window), frame.isWithin(video.frame, tolerance: 6) else { return nil }
+        return (window, frame)
     }
 
     private func screenBoundsInAX(containing frame: DockRect) -> DockScreenBounds? {
