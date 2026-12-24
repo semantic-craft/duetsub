@@ -1,6 +1,10 @@
 # DuetSub Companion for Antigravity
 
-Keep a bilingual transcript beside your work while an agent runs. Open DuetSub in a conversation side panel or from the sidebar for a full page. Select lines, preview a question and confirm to start a separate discussion. Your draft in the original conversation stays put.
+Keep a bilingual transcript beside your work while an agent runs. Open DuetSub in a conversation side panel or from the sidebar for a full page.
+
+To start a separate discussion, select lines in the conversation panel, review the preview, enter a question and confirm. Closing the preview cancels it. DuetSub checks the selection again before sending. If the episode or subtitles change, review a fresh selection. Your draft in the original conversation stays put.
+
+An agent can help select lines with `duetsub_selection`. Use `op: "read"` with the `ref` from `open_duetsub_pane`, or approve the first read in the panel if the agent has no reference. Use the current `ref` and `version` for `append`, `replace`, `remove` and `preview`. For edits, pass the zero-based line indices from `duetsub_query` in `indices`. Previewing never sends the question.
 
 Use Node.js 22+ on PATH. For live captions, install the [DuetSub Chrome extension](https://chromewebstore.google.com/detail/gacjhmmjoinbahljhhnbimhdmpafhdkg) on this computer and play a supported video with captions available. Keep the local DuetSub MCP server enabled. You can search previously saved excerpts without a player.
 

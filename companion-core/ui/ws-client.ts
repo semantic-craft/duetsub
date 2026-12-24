@@ -1,3 +1,4 @@
+import type { SelectionPaneMessage, SelectionReply } from '../selection-protocol';
 import {
   COMPANION_PROTOCOL_VERSION,
   parseCompanionWireMessage,
@@ -72,6 +73,7 @@ export interface CompanionPaneWsClientOptions {
   readonly commandTimeoutMs?: number;
   readonly reconnectDelaysMs?: readonly number[];
   readonly onStatusChange?: (status: PaneConnectionStatus) => void;
+  readonly onSelection?: (message: SelectionPaneMessage) => void;
   readonly onTabList?: (message: TabListMessage) => void;
   readonly onSnapshot?: (message: SessionSnapshotMessage) => void;
   readonly onTick?: (message: PlaybackTickMessage) => void;
@@ -116,7 +118,20 @@ export class CompanionPaneWsClient {
   private commandSeq = 0;
   private readonly pendingCommands = new Map<string, PendingCommand>();
 
+  private readonly onSelection?: CompanionPaneWsClientOptions['onSelection'];
+
+  sendSelection(message:
+    | { type: 'selection-suspend' }
+    | { type: 'selection-ready'; proof?: string }
+    | { type: 'selection-confirm' | 'selection-cancel'; challenge: string }
+    | { type: 'selection-result'; requestId: string; result: SelectionReply }
+  ) {
+    if (this.socket?.readyState !== WS_READY_STATE_OPEN) return;
+    this.socket.send(JSON.stringify(message));
+  }
+
   constructor(options: CompanionPaneWsClientOptions = {}) {
+    this.onSelection = options.onSelection;
     this.createWebSocket =
       options.createWebSocket ?? ((url: string): WebSocketLike => new WebSocket(url));
     this.fetchBootstrap = options.fetchBootstrap;
@@ -375,6 +390,11 @@ export class CompanionPaneWsClient {
       return;
     }
 
+    if (parsedJson && typeof parsedJson === 'object' && 'type' in parsedJson &&
+        (parsedJson.type === 'selection-prompt' || parsedJson.type === 'selection-command')) {
+      this.onSelection?.(parsedJson as SelectionPaneMessage);
+      return;
+    }
     const message = parseCompanionWireMessage(parsedJson);
     if (message === undefined) return;
 

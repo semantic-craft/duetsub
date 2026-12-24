@@ -1,3 +1,4 @@
+import { connectSelection } from './selection';
 import { UiLocale, type MessageKey } from './locale';
 import {mountLibrary,type ViewFactory} from './library'
 import {version} from '../package.json'
@@ -207,6 +208,7 @@ export class DuetSubPaneController {
         ? {}
         : { createWebSocket: options.createWebSocket }),
       fetchBootstrap: () => this.refreshBootstrapForReconnect(),
+      onSelection: (message) => void this.selection?.receive(message),
       onStatusChange: (status) => this.handleConnectionStatus(status),
       onTabList: (message) => this.handleTabList(message),
       onSnapshot: (message) => this.handleSnapshot(message),
@@ -245,12 +247,14 @@ export class DuetSubPaneController {
   private localize(): void {
     this.elements.localize();
     this.library?.localize();
+    this.selection?.localize();
     if (this.toastState) this.elements.dockToast.textContent = this.locale.t(this.toastState.message);
     this.renderChrome();
     this.renderWatchMode();
     this.renderEmptyState();
   }
 
+  private selection?: ReturnType<typeof connectSelection>;
   private library?:ReturnType<typeof mountLibrary>
   async start(factory?:ViewFactory): Promise<void> {
     const standalone = parsePaneBootstrapPayload(
@@ -270,6 +274,9 @@ export class DuetSubPaneController {
         this.applyBootstrap(payload, true);
         return true;
       });
+      if (document.documentElement.dataset.surface === 'thread') {
+        this.selection = connectSelection(this.root, this.locale, this.wsClient, this.library, () => this.snapshot);
+      }
     }
     this.app.ontoolinput = () => {
       if (!this.receivedBootstrap) {
@@ -278,6 +285,7 @@ export class DuetSubPaneController {
     };
 
     this.app.ontoolresult = (result) => {
+      this.selection?.open(result._meta?.selectionProof);
       const payload = parsePaneBootstrapPayload(result._meta?.duetsub);
       if (payload !== undefined) {
         this.applyBootstrap(payload, true);
@@ -325,6 +333,8 @@ export class DuetSubPaneController {
     this.clearScrollGuardTimer();
     this.clearToastTimer();
     this.clearSeekingFeedback();
+    this.selection?.dispose();
+    this.library?.dispose();
     this.docking.dispose();
     this.wsClient.dispose();
     if (
@@ -573,6 +583,7 @@ export class DuetSubPaneController {
 
   private handleConnectionStatus(status: PaneConnectionStatus): void {
     this.connectionStatus = status;
+    this.selection?.status(status === 'connected');
     if (status !== 'connected') this.docking.release();
     if(status==='disconnected'){this.hideToast();this.library?.disconnected()}
     this.elements.statusDot.dataset.status = status;

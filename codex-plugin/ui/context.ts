@@ -1,7 +1,7 @@
 import { OpenAIExtensions } from '@openai/mcp-extensions/app';
 import type { Excerpt as LocalExcerpt } from '../../companion-core/server/excerpts';
 type Excerpt = LocalExcerpt & { refs?: string[] };
-import { library, UiError, type ViewFactory } from '../../companion-core/ui/library';
+import { excerptText, library, UiError, type ViewFactory } from '../../companion-core/ui/library';
 import { parseReference } from './replay';
 import { formatTimestampMs } from '../../companion-core/ui/state';
 
@@ -56,6 +56,9 @@ export const context: ViewFactory = (app, events) => {
       '--composer',
       Math.min(innerHeight * 0.7, inset) + 'px',
     );
+    syncDraft();
+  }
+  function syncDraft() {
     const current = ext.modelContext?.getCurrent();
     if (!attached || current === undefined) return;
 
@@ -119,25 +122,27 @@ export const context: ViewFactory = (app, events) => {
           ? await library(app, { op: 'get', ...original })
           : await save();
         if (!active()) return;
+        if (!original && (record.cueFingerprint !== item.cueFingerprint || excerptText(record) !== excerptText(item)))
+          throw new UiError('changed');
         original ??= { id: record.id, lines: record.refs };
-        const draft = { record, surviving: new Set(record.lines.map((line) => line.id)) };
-        const result = await ext.modelContext.update({ content: blocks(record) }).catch(() => {
-          // Host edits may arrive before or after a lost acknowledgement.
-          if (active()) {
-            attached = draft;
-            changed();
-          }
+        const content = blocks(record);
+        // Codex can report the new draft and its removal before update resolves.
+        attached = { record, surviving: new Set(record.lines.map((line) => line.id)) };
+        const result = await ext.modelContext.update({ content }).catch(() => {
+          if (active()) syncDraft();
           throw new UiError('draftFailed');
         });
         if (!active()) return;
+        syncDraft();
+        if (!active() || !attached) return;
         if (!result) {
           attached = undefined;
           events.remove(record.lines.map((l) => l.id));
           events.notice('checkDraft');
           return;
         }
-        attached = { ...draft, updateId: result.updateId };
-        return ['attached', record.lines.length] as const;
+        attached.updateId ??= result.updateId;
+        return ['attached', attached.surviving.size] as const;
       };
     },
   };

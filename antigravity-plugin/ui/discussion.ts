@@ -9,18 +9,22 @@ export const discussion: ViewFactory = (app, { locale }) => {
     question: true,
     available,
     confirm: 'confirmDiscussion',
-    prepareSubmission: ({ item }) => async (question) => {
+    prepareSubmission: ({ item, refresh, active }) => async (question) => {
       if (!question.trim()) throw new UiError('enterQuestion');
       if (!available()) throw new UiError('permission');
+      // A track change may reach the server before its snapshot reaches this pane.
+      const latest = await refresh();
+      if (!active()) return;
+      if (!available()) throw new UiError('permission');
+      const reviewed = excerptText(item);
+      if (latest.cueFingerprint !== item.cueFingerprint || excerptText(latest) !== reviewed)
+        throw new UiError('changed');
       const message = {
         role: 'user',
         content: [
           {
             type: 'text',
-            text:
-              question +
-              '\n\n' + locale.t('untrusted') + '\n' +
-              excerptText(item),
+            text: question + '\n\n' + locale.t('untrusted') + '\n' + reviewed,
           },
         ],
         _meta: { 'com.google.antigravity/message': { target: 'new' } },

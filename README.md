@@ -26,6 +26,10 @@ For a Korean drama or a Japanese film, try putting Korean or Japanese on top. On
 
 Subtitles follow playback as you seek or change episodes. If the lines fall out of sync, choose **Reload official subtitles**. Turn DuetSub off to restore the player’s own captions. Max works on `play.hbomax.com` and `www.hbomax.com`. YouTube uses creator-provided captions.
 
+In selection mode, Shift-click to extend a range. Use ↑ and ↓ to move, Shift with either arrow to extend or shrink the range, and Space to toggle a line. You can select up to 50 lines. Changing episodes or tracks clears the selection.
+
+Ask your agent to add lines and show a preview. It keeps your picks unless you explicitly ask to replace them. If a code appears, match it in the intended panel and allow the conversation to select lines. Closing the panel or disconnecting ends the binding. You still confirm attaching the draft or starting a separate discussion.
+
 ## Watch alongside your work
 
 Chrome handles playback, track selection, and translation. Connect either desktop plugin or use both. They share a pinned tab, playback position, and Picture-in-Picture window. Each panel keeps its own scroll position, selection, and language preferences.
@@ -84,7 +88,7 @@ Chrome sends the subtitle text needed for translation directly to your chosen se
 
 `npm run plugin:install` installs the standalone CLI at `~/.local/bin/duetsub`. To install only the Antigravity plugin, use `npm run plugin:install -- --no-cli`.
 
-Both plugins expose `open_duetsub_pane` to open the panel, `duetsub_snapshot` for playback state, `duetsub_query` for subtitles and saved excerpts, and `duetsub_act` for playback and overlay controls. Codex also offers `duetsub_card`. The CLI’s `--json` option returns `{ ok, code, data, error }`.
+Both plugins expose `open_duetsub_pane` to open the panel, `duetsub_snapshot` for playback state, `duetsub_query` for subtitles and saved excerpts, and `duetsub_act` for playback and overlay controls. Both expose `duetsub_selection` to read, edit and preview selected cues in the conversation panel. Codex also offers `duetsub_card`. The CLI’s `--json` option returns `{ ok, code, data, error }`.
 
 ```bash
 duetsub status --json

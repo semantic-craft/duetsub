@@ -11,7 +11,7 @@ import { context } from '../ui/context';
 
 const ids = ['cue-0', 'cue-1', 'cue-2', 'cue-3'];
 
-async function rejectedDraft() {
+async function previewDraft() {
   const dir = await temporaryLibrary();
   const root = setup();
   Object.assign(document.documentElement, { style: { setProperty: vi.fn() } });
@@ -20,7 +20,6 @@ async function rejectedDraft() {
   vi.spyOn(app, 'getHostCapabilities').mockReturnValue({ experimental: { 'openai/modelContext': {} } });
   const host = vi.spyOn(app, 'getHostContext');
   const update = vi.spyOn(app, 'updateModelContext')
-    .mockRejectedValueOnce(Error('host refused'))
     .mockResolvedValue({ _meta: { 'openai/modelContext': { updateId: 'attached' } } });
   const backend = { ...episode.generation };
   const tool = vi.spyOn(app, 'callServerTool').mockImplementation(async (params) => {
@@ -45,12 +44,60 @@ async function rejectedDraft() {
   }
   attach.onclick!();
   await vi.waitFor(() => expect(panel.children).toHaveLength(3));
-  const confirm = panel.children[1];
-  confirm.onclick!();
-  await vi.waitFor(() => expect(status.textContent).toBe(locale.t('draftFailed')));
-  expect(update).toHaveBeenCalledTimes(1);
-  return { dir, update, host, tool, backend, view, locale, pick, status, confirm, panel };
+  return { dir, update, host, tool, backend, view, locale, pick, status, attach, confirm: panel.children[1], panel };
 }
+
+async function rejectedDraft() {
+  const draft = await previewDraft();
+  draft.update.mockRejectedValueOnce(Error('host refused'));
+  draft.confirm.onclick!();
+  await vi.waitFor(() => expect(draft.status.textContent).toBe(draft.locale.t('draftFailed')));
+  expect(draft.update).toHaveBeenCalledTimes(1);
+  return draft;
+}
+
+it('keeps previews read-only and invalidates a second preview after a draft deletion', async () => {
+  const { update, host, tool, view, attach, confirm, panel, pick, locale } = await previewDraft();
+  expect(tool).toHaveBeenCalledTimes(1);
+  expect(tool.mock.calls[0][0].arguments!.request).toMatchObject({ op: 'preview', lines: ids });
+  expect(update).not.toHaveBeenCalled();
+  confirm.onclick!();
+  await vi.waitFor(() => expect(panel.children).toHaveLength(0));
+  expect(update).toHaveBeenCalledTimes(1);
+  const content = update.mock.calls[0][0].content!;
+  attach.onclick!();
+  await vi.waitFor(() => expect(panel.children[1]).toBeDefined());
+  const stale = panel.children[1];
+  host.mockReturnValue({ 'openai/modelContext': { updateId: 'edited', content: content.slice(1) } });
+  view.host.changed!();
+  expect(pick.textContent).toBe(locale.t(['cancel', 3]));
+  expect(panel.children).toHaveLength(0);
+  stale.onclick!();
+  await setImmediate();
+  attach.onclick!();
+  await vi.waitFor(() => expect(panel.children[1]).toBeDefined());
+  expect(tool.mock.calls.map(([params]) => params.arguments!.request)).toMatchObject([
+    { op: 'preview' }, { op: 'save' }, { op: 'preview' }, { op: 'preview', lines: ids.slice(1) },
+  ]);
+  expect(update).toHaveBeenCalledTimes(1);
+});
+
+it.each([3, 0])('keeps %i lines after a draft edit before a successful acknowledgement', async (count) => {
+  const { update, host, view, confirm, panel, pick, locale } = await previewDraft();
+  update.mockImplementationOnce(async ({ content }) => {
+    host.mockReturnValue({ 'openai/modelContext': { updateId: 'attached', content } });
+    view.host.changed!();
+    host.mockReturnValue({
+      'openai/modelContext': count ? { updateId: 'edited', content: content!.slice(-count) } : null,
+    });
+    view.host.changed!();
+    return { _meta: { 'openai/modelContext': { updateId: 'attached' } } };
+  });
+  confirm.onclick!();
+  await vi.waitFor(() => expect(panel.children).toHaveLength(0));
+  expect(pick.textContent).toBe(locale.t(['cancel', count]));
+  expect(update).toHaveBeenCalledTimes(1);
+});
 
 it('retries only on confirmation with the same four citations and respects later removals', async () => {
   const { dir, update, host, view, locale, pick, status, confirm } = await rejectedDraft();
@@ -153,4 +200,18 @@ it('reads edits already present in host state when an update times out', async (
   });
   confirm.onclick!();
   await vi.waitFor(() => expect(pick.textContent).toBe(locale.t(['cancel', 3])));
+});
+
+it('does not attach changed text from a first save or submit a stale preview', async () => {
+  const { update, tool, view, status, confirm, locale, panel } = await previewDraft();
+  const changed = { ...episode, lines: episode.lines.map(row => ({ ...row, bottomText: 'changed' })) };
+  tool.mockResolvedValueOnce({ content: [], _meta: { duetsub: cite(previewExcerpt(changed, ids)) } });
+  confirm.onclick!();
+  await vi.waitFor(() => expect(status.textContent).toBe(locale.t('changed')));
+  expect(update).not.toHaveBeenCalled();
+  view.update(changed);
+  expect(panel.children).toHaveLength(0);
+  confirm.onclick!();
+  await setImmediate();
+  expect(tool).toHaveBeenCalledTimes(2);
 });

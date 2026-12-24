@@ -34,6 +34,10 @@ Chrome 负责播放、选轨和翻译。你可以单独安装一个桌面插件�
 - **想在 Codex 里问这句话的语气**，输入 `@DuetSub`，按 Tab 选中插件，再按 Tab 用任一字幕语言搜索，按时间选句。也可以在面板里选句，点「附到草稿」并确认「保存并附到草稿」。发送前能逐句移除，还可以请 Codex 为留下的台词生成回看卡片。
 - **想在 Antigravity 里聊剧情**，在已有项目对话的侧栏里选句，点「另开讨论」，预览问题后确认。原对话的草稿会保留。单独发起讨论不会保存摘录。
 
+点「选句」后，点击第一句，按住 Shift 点击最后一句即可连续选择。也可以用 ↑ / ↓ 移动焦点，用 Shift + ↑ / ↓ 调整范围，按空格选中或取消当前句。每次最多选 50 句。切集或换轨后会清空选区。
+
+在对话中可以说「把刚才的两句加到选区，打开预览」。默认保留手选内容，要替换时请明确说「只留这两句」。如果对话给出编号，在目标面板核对编号并点「允许此对话选句」。绑定随面板关闭或断线失效。保存并附到草稿、发起新讨论仍需单独确认。
+
 两个插件都能按需读取本机摘录。移除草稿里的引用会保留本机原件，可在「摘录」里单独删除或确认清空。调用 Agent 或发送对话时，相关内容可能交给客户端及其模型服务商处理。详见[隐私与删除说明](PRIVACY.md)。
 
 ## 安装桌面组件
@@ -84,7 +88,7 @@ Chrome 界面支持英文、简体中文、繁体中文、日语和韩语。两�
 
 `npm run plugin:install` 会把独立的 CLI 安装到 `~/.local/bin/duetsub`。只安装 Antigravity 插件可用 `npm run plugin:install -- --no-cli`。
 
-两个插件共用 `open_duetsub_pane`、`duetsub_snapshot`、`duetsub_query` 和 `duetsub_act`，分别用于打开面板、查看播放状态、检索字幕或摘录、控制播放或浮窗。Codex 另有 `duetsub_card`。CLI 加 `--json` 返回 `{ ok, code, data, error }`。
+两个插件还提供 `duetsub_selection`，让当前对话读取、调整和预览面板选区。两个插件共用 `open_duetsub_pane`、`duetsub_snapshot`、`duetsub_query` 和 `duetsub_act`，分别用于打开面板、查看播放状态、检索字幕或摘录、控制播放或浮窗。Codex 另有 `duetsub_card`。CLI 加 `--json` 返回 `{ ok, code, data, error }`。
 
 ```bash
 duetsub status --json
