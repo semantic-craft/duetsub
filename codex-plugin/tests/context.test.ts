@@ -21,6 +21,10 @@ describe('Codex citations', () => {
       reference({ ...original, refs, lines: original.lines.filter((l) => lines.includes(l.id)) }),
     ).searchParams.get('path')!;
     expect(parseReference(path)).toEqual({ id: original.id, lines: refs });
+    expect(parseReference(path.replaceAll(',', '%2C'))).toEqual({ id: original.id, lines: refs });
+    expect(parseReference(path.replaceAll(',', '%252C'))).toBeNull();
+    expect(parseReference(path.replaceAll('/', '%2F'))).toBeNull();
+    expect(parseReference(path + '%2C' + refs[0])).toBeNull();
     expect(parseReference(path + ',' + refs[0])).toBeNull();
     expect(parseReference('/excerpt/' + original.id)).toBeNull();
     expect(original.lines).toHaveLength(4);

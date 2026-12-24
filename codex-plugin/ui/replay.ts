@@ -3,7 +3,9 @@ type Excerpt = LocalExcerpt & { refs?: string[] };
 export function parseReference(path: string) {
   const match =
     /^\/excerpt\/([0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12})\/([0-9a-f]{32}(?:,[0-9a-f]{32}){0,49})$/.exec(
-      path,
+      // Codex desktop can pass the comma separators through as %2C.
+      // Decode only the delimiter, leaving the ID grammar strict.
+      path.replace(/%2c/gi, ','),
     );
   if (!match) return null;
   const lines = match[2].split(',');
