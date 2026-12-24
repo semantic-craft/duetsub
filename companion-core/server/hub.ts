@@ -46,6 +46,7 @@ import {
   resolveMacPeerInfo,
   type BrowserFocuser,
 } from './browser-focus';
+import { SelectionRouter } from './selection-router';
 import type { OverlayLauncher } from './overlay-launcher';
 import {
   COMPANION_SESSION_FILE_VERSION,
@@ -207,6 +208,7 @@ export class CompanionHub {
   private arbitratorState: ArbitratorState = INITIAL_ARBITRATOR_STATE;
   private cachedSnapshotTab: ArbitratedTab | null = null;
   private cachedSnapshotJson: string | null = null;
+  private readonly selection: SelectionRouter;
   private readonly desktopTokens = createDesktopTokens();
   private readonly docking = new DockOwnership<PaneConnection>(
     (pane, docking, dockStatus) => this.sendJson(pane.socket, {
@@ -254,6 +256,7 @@ export class CompanionHub {
       options.heartbeatIntervalMs ?? DEFAULT_HEARTBEAT_INTERVAL_MS;
     this.commandTimeoutMs =
       options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
+    this.selection = new SelectionRouter(this.commandTimeoutMs);
     this.extensionDisconnectGraceMs =
       options.extensionDisconnectGraceMs ?? DEFAULT_EXTENSION_DISCONNECT_GRACE_MS;
     this.maxMissedPongs = options.maxMissedPongs ?? DEFAULT_MAX_MISSED_PONGS;
@@ -362,6 +365,7 @@ export class CompanionHub {
       clearTimeout(timer);
     }
     this.disconnectTimers.clear();
+    this.selection.stop();
     this.connections.clear();
     this.tabOwners.clear();
     this.arbitratorState = INITIAL_ARBITRATOR_STATE;
@@ -507,12 +511,13 @@ export class CompanionHub {
     let accepted = false;
     this.wss.handleUpgrade(req, socket, head, (ws) => {
       accepted = true;
-      this.handleConnection(ws, role, req.socket.remotePort);
+      if (role === 'selection') this.selection.accept(ws);
+      else this.handleConnection(ws, role, req.socket.remotePort);
     });
     if (!accepted) this.counters.rejectedUpgrades += 1;
   }
 
-  private authorizeUpgrade(req: IncomingMessage): ClientRole | keyof DesktopTokens | null {
+  private authorizeUpgrade(req: IncomingMessage): ClientRole | keyof DesktopTokens | 'selection' | null {
     if (!isLoopbackAddress(req.socket.remoteAddress)) {
       return null;
     }
@@ -538,6 +543,12 @@ export class CompanionHub {
         return null;
       }
       return 'extension';
+    }
+
+    if (role === 'selection') {
+      const token = url.searchParams.get('token');
+      return req.headers.origin === undefined && token !== null &&
+        safeTokenEquals(token, this.sessionToken) ? 'selection' : null;
     }
 
     if (role === 'pane') {
@@ -635,6 +646,7 @@ export class CompanionHub {
     if (connection.role === 'extension') {
       this.handleExtensionClose(connection);
     } else {
+      this.selection.disconnect(connection.socket);
       for (const cmdId of connection.pendingIds) {
         const pending = this.pendingCommands.get(cmdId);
         if (pending !== undefined) this.releasePending(pending);
@@ -695,8 +707,14 @@ export class CompanionHub {
   private handleRawMessage(connection: ClientConnection, data: RawData): void {
     if (!this.connections.has(connection.socket)) return;
     connection.missedPongs = 0;
-    const message = parseWireFrame(data);
-    if (message === undefined) return;
+    const raw = parseWireFrame(data);
+    const message = parseCompanionWireMessage(raw);
+    if (message === undefined) {
+      if (connection.role === 'pane' && connection.desktop && connection.desktop !== 'helper') {
+        this.selection.fromPane(connection.socket, connection.desktop, raw);
+      }
+      return;
+    }
 
     if (message.type === 'ping') {
       this.sendJson(connection.socket, {
@@ -1439,10 +1457,9 @@ function rejectUpgrade(socket: Duplex): void {
   socket.destroy();
 }
 
-function parseWireFrame(data: RawData): CompanionWireMessage | undefined {
+function parseWireFrame(data: RawData): unknown {
   try {
-    const parsed: unknown = JSON.parse(rawDataToString(data));
-    return parseCompanionWireMessage(parsed);
+    return JSON.parse(rawDataToString(data));
   } catch {
     return undefined;
   }
