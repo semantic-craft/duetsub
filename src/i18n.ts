@@ -811,15 +811,20 @@ export function translateRuntimeMessage(
     : translate(language, 'connection.failedHttp', { status: http[1] });
 }
 
+const languageNames = new Map<UiLanguage, Intl.DisplayNames>();
+
 export function languageDisplayName(
   uiLanguage: UiLanguage,
   language: string,
   fallback = language,
 ): string {
   try {
-    return new Intl.DisplayNames([uiLanguage], { type: 'language' }).of(
-      language,
-    ) ?? fallback;
+    let names = languageNames.get(uiLanguage);
+    if (!names) {
+      names = new Intl.DisplayNames([uiLanguage], { type: 'language' });
+      languageNames.set(uiLanguage, names);
+    }
+    return names.of(language) ?? fallback;
   } catch {
     return fallback;
   }

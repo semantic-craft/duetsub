@@ -767,10 +767,12 @@ export class DuetSubPaneController {
 
       const top = document.createElement('span');
       top.className = 'lyric-top';
+      top.lang = this.snapshot?.topLang ?? '';
       top.textContent = line.topText;
 
       const bottom = document.createElement('span');
       bottom.className = 'lyric-bottom';
+      bottom.lang = this.snapshot?.bottomLang ?? '';
       bottom.textContent = line.bottomText;
 
       btn.append(timeRow, top, bottom);

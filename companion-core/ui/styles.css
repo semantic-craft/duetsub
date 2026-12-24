@@ -440,6 +440,11 @@ select:focus-visible {
   overflow-wrap: anywhere;
 }
 
+.lyric-top:lang(ko),
+.lyric-bottom:lang(ko) {
+  word-break: keep-all;
+}
+
 .lyric-top {
   color: var(--ds-text-primary);
   font-size: 15px;

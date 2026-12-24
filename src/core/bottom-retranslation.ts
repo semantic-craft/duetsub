@@ -35,9 +35,8 @@ export function bottomRetranslationTargetLanguage(
 ): BottomRetranslationPlan['targetLanguage'] | undefined {
   try {
     const locale = new Intl.Locale(language).maximize();
-    if (['en', 'ja', 'ko'].includes(locale.language)) {
-      return locale.language as 'en' | 'ja' | 'ko';
-    }
+    const target = locale.language;
+    if (target === 'en' || target === 'ja' || target === 'ko') return target;
     if (locale.language === 'zh') {
       if (locale.script === 'Hans') return 'zh-Hans';
       if (locale.script === 'Hant') return 'zh-Hant';
