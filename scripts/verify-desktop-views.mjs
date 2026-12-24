@@ -119,7 +119,7 @@ try {
     bottomText: subtitles[i % 4],
     machineTranslated: false,
   }));
-  send({
+  const snapshot = {
     ...base,
     type: 'session-snapshot',
     siteId: 'youtube',
@@ -130,7 +130,8 @@ try {
     topLang: 'en',
     bottomLang: locale === 'zh-CN' ? 'zh-Hans' : locale,
     lines,
-  });
+  };
+  send(snapshot);
   send({
     ...base,
     type: 'playback-tick',
@@ -226,8 +227,38 @@ try {
   await cx.click(text('摘录', '抜粋', '발췌문'));
   await cx.f.getByText(text('本机摘录 · 0', 'この端末の抜粋 · 0件', '이 기기의 발췌문 · 0개')).waitFor();
   await cx.click(text('关闭', '閉じる', '닫기'));
-  await cx.click(text('选句', '字幕を選択', '자막 선택'));
-  for (const i of [1, 2, 3, 4]) await cx.f.locator('[data-line-id="l' + i + '"]').click();
+  const pick = text('选句', '字幕を選択', '자막 선택');
+  const line = (v, i) => v.f.locator('[data-line-id="l' + i + '"]');
+  const shift = { modifiers: ['Shift'] };
+  const ids = (v, selector) =>
+    v.f.locator('.lyric-line' + selector).evaluateAll((rows) => rows.map((r) => r.dataset.lineId));
+  async function assertPicked(v, ...indices) {
+    const expected = indices.map((i) => 'l' + i);
+    assert.deepEqual(await ids(v, '.ds-selected'), expected);
+    assert.deepEqual(await ids(v, '[aria-pressed="true"]'), expected);
+  }
+  async function press(v, key, focus, ...selection) {
+    await v.page.keyboard.press(key);
+    assert.deepEqual(await ids(v, ':focus'), ['l' + focus], key);
+    assert.deepEqual(await ids(v, '[tabindex="0"]'), ['l' + focus], key);
+    await assertPicked(v, ...selection);
+  }
+
+  await cx.click(pick);
+  await line(cx, 1).click();
+  await line(cx, 5).click(shift);
+  await assertPicked(cx, 1, 2, 3, 4, 5);
+  await line(cx, 4).click(shift);
+  await assertPicked(cx, 1, 2, 3, 4);
+  await line(cx, 51).click(shift);
+  await assertPicked(cx, 1, 2, 3, 4);
+  assert.match(await cx.f.locator('.ds-note').innerText(), /50/);
+  await line(cx, 50).click(shift);
+  await assertPicked(cx, ...Array.from({ length: 50 }, (_, i) => i + 1));
+  await line(cx, 4).click(shift);
+  await assertPicked(cx, 1, 2, 3, 4);
+  assert.equal(await cx.f.locator('.ds-note').innerText(), '');
+  assert.equal(commands, 0);
   await cx.shot('codex-pick');
   if (locale !== 'zh-CN') {
     await cx.page.setViewportSize({ width: 280, height: 740 });
@@ -281,8 +312,32 @@ try {
   await agGlobal.shot('agy-wide');
   await agGlobal.page.close();
   const ag = await view(agy, 'pane');
-  await ag.click(text('选句', '字幕を選択', '자막 선택'));
-  for (const i of [1, 2]) await ag.f.locator('[data-line-id="l' + i + '"]').click();
+  await ag.click(pick);
+  assert.equal(await ag.f.locator('.lyric-line[aria-pressed="false"]').count(), lines.length);
+  await line(ag, 1).click();
+  await assertPicked(ag, 1);
+  await press(ag, 'ArrowDown', 2, 1);
+  await press(ag, 'Space', 2, 1, 2);
+  await press(ag, 'Space', 2, 1);
+  await press(ag, 'ArrowUp', 1, 1);
+  await line(ag, 1).click();
+  await assertPicked(ag);
+
+  // Extend, shrink, then cross the same anchor in the opposite direction.
+  await line(ag, 3).click();
+  await press(ag, 'Shift+ArrowUp', 2, 2, 3);
+  await press(ag, 'Shift+ArrowUp', 1, 1, 2, 3);
+  await press(ag, 'Shift+ArrowDown', 2, 2, 3);
+  await press(ag, 'Shift+ArrowDown', 3, 3);
+  await press(ag, 'Shift+ArrowDown', 4, 3, 4);
+  await press(ag, 'Shift+ArrowUp', 3, 3);
+  await line(ag, 3).click();
+  await line(ag, 2).click();
+  await line(ag, 0).click(shift);
+  await assertPicked(ag, 0, 1, 2);
+  await line(ag, 1).click(shift);
+  await assertPicked(ag, 1, 2);
+  assert.equal(commands, 1);
   await ag.click(text('另开讨论', '別のチャット', '새 대화'));
   await ag.f.locator('textarea').fill(text('风向变了是什么意思？', '風向きが変わったとは？', '바람의 방향이 바뀌었다는 게 무슨 뜻인가요?'));
   await ag.shot('agy-question');
@@ -291,6 +346,33 @@ try {
   await ag.f.getByText(text('已发起独立讨论', '別のチャットを開始しました', '새 대화를 시작했습니다')).waitFor();
   assert.equal(messages[0]._meta['com.google.antigravity/message'].target, 'new');
   assert.equal(messages.length, 1);
+
+  // Reuse line IDs so losing the old DOM alone cannot hide a stale selection.
+  async function assertReset(v) {
+    await v.f.getByRole('button', { name: pick, exact: true }).waitFor();
+    await assertPicked(v);
+    assert.equal(await v.f.locator('.lyric-line[aria-pressed]').count(), 0);
+    await v.click(pick);
+    await assertPicked(v);
+  }
+  const nextEpisode = {
+    ...snapshot,
+    episodeKey: 'next',
+    generation: { ...base.generation, contentGeneration: 2 },
+  };
+  send(nextEpisode);
+  await assertReset(cx);
+  await line(cx, 3).click();
+  await assertPicked(cx, 3);
+  send({
+    ...nextEpisode,
+    generation: { ...nextEpisode.generation, selectionGeneration: 2 },
+    topLang: snapshot.bottomLang,
+    bottomLang: snapshot.topLang,
+    lines: lines.map((row) => ({ ...row, topText: row.bottomText, bottomText: row.topText })),
+  });
+  await assertReset(cx);
+  assert.equal(commands, 1);
   socket.close();
   await once(socket, 'close');
   for (const client of [agy, codex]) {
@@ -307,7 +389,7 @@ try {
     'PASS', locale,
     isInstalled ? 'installed' : 'build', portable ? 'portable' : 'local',
     reverse ? 'Codex first' : 'AGY first',
-    '4 saved, 3 cited, 1 seek, 1 separate discussion, 2 offline reads',
+    '2000 lines, click/keyboard, 50-line limit, episode/track reset, 4 saved, 3 cited, 1 seek, 1 separate discussion, 2 offline reads',
   );
 } finally {
   if (browser) await browser.close();
