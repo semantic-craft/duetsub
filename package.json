@@ -24,7 +24,8 @@
     "test": "vitest run",
     "test:watch": "vitest",
     "codex:install": "node codex-plugin/scripts/install-local.mjs",
-    "verify:desktop": "node scripts/verify-desktop-views.mjs"
+    "verify:desktop": "node scripts/verify-desktop-views.mjs",
+    "plugin:package": "npm run plugin:build && node scripts/package-plugins.mjs"
   },
   "devDependencies": {
     "@types/chrome": "^0.2.2",

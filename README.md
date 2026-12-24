@@ -14,6 +14,8 @@ DuetSub is a free, open-source Chrome extension that shows two official subtitle
 
 *Desktop plugins shown with fictional tasks, sample subtitles, an original coastal illustration, and masked project names. Bilingual captions inside Picture-in-Picture require the macOS helper. Docking the window also requires system permission.*
 
+[Watch the 27-second Codex demo](https://raw.githubusercontent.com/semantic-craft/duetsub/main/store-assets/codex-walkthrough.mp4) · Select four lines, leave one out of your draft and replay the remaining three. Recorded with a simulated player and host.
+
 ## Watch in Chrome
 
 Start a video, turn on DuetSub, and open **Language** in the player. Pick two official tracks and swap them whenever you like. The menu lists tracks DuetSub can verify for your account and the current title.
@@ -120,6 +122,8 @@ npm run store:build
 ```
 
 Both archives (`duetsub-0.6.0-chrome.zip` for local development and `duetsub-0.6.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
+
+Run `npm run plugin:package` to build separate portable Antigravity and Codex ZIPs in `.output/`. Run `npm run verify:desktop -- --portable` to exercise both archives with a synthetic player and host in Google Chrome. Add `--reverse` to start Codex first.
 
 ## Repository boundaries
 

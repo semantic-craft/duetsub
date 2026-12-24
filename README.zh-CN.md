@@ -14,6 +14,8 @@ DuetSub 是一款免费、开源的 Chrome 扩展，能在 Netflix、Prime Video
 
 *桌面插件示意图使用虚构任务、示例字幕和原创海岸插图，项目名已遮罩。画中画内的双语字幕需要另装 macOS 助手，吸附到面板还需系统授权。*
 
+[看 27 秒 Codex 演示](https://raw.githubusercontent.com/semantic-craft/duetsub/main/store-assets/codex-walkthrough.mp4)。选中四句，从草稿里删去一句，回看卡只保留余下三句。演示使用模拟播放器和宿主。
+
 ## 在 Chrome 里看双语字幕
 
 播放视频后，开启 DuetSub，点播放器里的 **语言**。选单只列出当前账号在这部作品中可用、且能确认来源的官方字幕。选两种就能看，想换顺序可以直接交换上下两行。
@@ -120,6 +122,8 @@ npm run store:build
 ```
 
 两个压缩包（含本地开发包 `duetsub-0.6.0-chrome.zip` 与商店上传包 `duetsub-0.6.0-chrome-web-store.zip`）都会写入 `.output/`。
+
+运行 `npm run plugin:package`，在 `.output/` 下分别生成 Antigravity 和 Codex 的桌面插件 ZIP。运行 `npm run verify:desktop -- --portable`，用 Google Chrome 中的模拟播放器和宿主测试两个压缩包。加上 `--reverse` 可让 Codex 先启动。
 
 ## 仓库边界
 

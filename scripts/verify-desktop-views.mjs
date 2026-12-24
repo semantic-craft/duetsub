@@ -3,7 +3,8 @@ import { createHash } from 'node:crypto';
 import { chromium } from 'playwright-core';
 import { createRequire } from 'node:module';
 import { join, resolve } from 'node:path';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { once } from 'node:events';
 import pkg from '../package.json' with { type: 'json' };
@@ -33,16 +34,38 @@ let browser,
   commands = 0;
 try {
   const isInstalled = process.argv.includes('--installed');
+  const portable = process.argv.includes('--portable');
   async function make(codex) {
-    const bundle = isInstalled
+    const client = codex ? 'codex' : 'antigravity';
+    const dir = isInstalled
       ? join(
           homedir(),
           codex
-            ? '.codex/plugins/cache/duetsub-local/duetsub/' + pkg.version + '/dist/server.cjs'
-            : '.gemini/config/plugins/duetsub-companion/dist/server.cjs',
+            ? '.codex/plugins/cache/duetsub-local/duetsub/' + pkg.version
+            : '.gemini/config/plugins/duetsub-companion',
         )
-      : resolve(codex ? 'codex-plugin/dist/server.cjs' : 'antigravity-plugin/dist/server.cjs');
-    const relay = codex && process.platform === 'darwin';
+      : portable ? join(root, client) : resolve(client + '-plugin');
+    const bundle = join(dir, 'dist/server.cjs');
+    let launch;
+    if (portable) {
+      if (!isInstalled) {
+        execFileSync('unzip', ['-q', `.output/duetsub-${pkg.version}-${client}.zip`, '-d', dir]);
+      }
+      const config = readFileSync(join(dir, codex ? 'mcp.json' : 'mcp_config.json'), 'utf8');
+      const { command, args, cwd } = JSON.parse(config).mcpServers.duetsub;
+      assert.equal(command, 'node');
+      assert.deepEqual(args, ['${PLUGIN_ROOT}/dist/server.cjs']);
+      if (codex) assert.equal(cwd, '${PLUGIN_ROOT}');
+      launch = { command, args: [bundle], cwd: codex ? dir : root };
+    } else {
+      const relay = codex && process.platform === 'darwin';
+      launch = {
+        command: relay ? join(bundle, '../duetsub-stdio') : process.execPath,
+        args: relay
+          ? [process.execPath, bundle, createHash('sha256').update(root).digest('hex').slice(0, 24)]
+          : [bundle],
+      };
+    }
     let cl = new Client(
       { name: 'fixture', version: '1' },
       { capabilities: { extensions: { 'io.modelcontextprotocol/ui': {} } } },
@@ -50,10 +73,7 @@ try {
     clients.push(cl);
     await cl.connect(
       new StdioClientTransport({
-        command: relay ? join(bundle, '../duetsub-stdio') : process.execPath,
-        args: relay
-          ? [process.execPath, bundle, createHash('sha256').update(root).digest('hex').slice(0, 24)]
-          : [bundle],
+        ...launch,
         env: {
           HOME: root,
           DUETSUB_SESSION_FILE: join(root, 'session.json'),
@@ -285,7 +305,7 @@ try {
   }
   console.log(
     'PASS', locale,
-    isInstalled ? 'installed' : 'build',
+    isInstalled ? 'installed' : 'build', portable ? 'portable' : 'local',
     reverse ? 'Codex first' : 'AGY first',
     '4 saved, 3 cited, 1 seek, 1 separate discussion, 2 offline reads',
   );
