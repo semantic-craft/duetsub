@@ -76,10 +76,17 @@ export interface TabSummary {
 export interface SessionSnapshotMessage {
   readonly version: typeof COMPANION_PROTOCOL_VERSION;
   readonly type: 'session-snapshot';
+  /** Extension-to-hub only. Never restored from a routed tab ID. */
+  readonly browserSessionId?: string;
+  readonly browserPinned?: boolean;
   readonly tabId: number;
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -137,6 +144,18 @@ export type CompanionCommandAction =
 export interface CommandEpisodeExpectation {
   readonly expectedEpisodeKey?: string;
   readonly expectedContentGeneration?: number;
+  readonly expectedSelectionGeneration?: number;
+}
+
+export function matchesPlaybackSource(
+  command: CommandEpisodeExpectation,
+  snapshot: Pick<SessionSnapshotMessage, 'selectionGuard' | 'episodeKey' | 'generation'> | undefined,
+): boolean {
+  return snapshot?.selectionGuard === true &&
+    snapshot.episodeKey.length > 0 &&
+    command.expectedEpisodeKey === snapshot.episodeKey &&
+    command.expectedContentGeneration === snapshot.generation.contentGeneration &&
+    command.expectedSelectionGeneration === snapshot.generation.selectionGeneration;
 }
 
 export type CompanionCommandMessage =
@@ -224,6 +243,10 @@ export interface ContentSnapshotPortMessage {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -348,12 +371,19 @@ function parseSessionSnapshotMessage(
   raw: Record<string, unknown>,
 ): SessionSnapshotMessage | undefined {
   if (!isNonNegativeInteger(raw.tabId)) return undefined;
+  if (
+    (raw.browserSessionId !== undefined &&
+      (!isNonEmptyString(raw.browserSessionId) || raw.browserSessionId.length > 64)) ||
+    (raw.browserPinned !== undefined && typeof raw.browserPinned !== 'boolean')
+  ) return undefined;
   const content = parseSnapshotPayload(raw);
   if (content === undefined) return undefined;
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'session-snapshot',
     tabId: raw.tabId,
+    ...(raw.browserSessionId === undefined ? {} : { browserSessionId: raw.browserSessionId }),
+    ...(raw.browserPinned === undefined ? {} : { browserPinned: raw.browserPinned }),
     ...content,
   };
 }
@@ -374,6 +404,10 @@ interface SnapshotPayload {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  /** Stable site video identity, never a title or generic page URL. */
+  readonly episodeVerified?: boolean;
+  /** Content script enforces selection-bound commands. Absent on legacy peers. */
+  readonly selectionGuard?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -387,6 +421,8 @@ function parseSnapshotPayload(
     !isSiteId(raw.siteId) ||
     typeof raw.title !== 'string' ||
     typeof raw.episodeKey !== 'string' ||
+    (raw.episodeVerified !== undefined && typeof raw.episodeVerified !== 'boolean') ||
+    (raw.selectionGuard !== undefined && typeof raw.selectionGuard !== 'boolean') ||
     typeof raw.topLang !== 'string' ||
     typeof raw.bottomLang !== 'string'
   ) {
@@ -399,6 +435,8 @@ function parseSnapshotPayload(
     siteId: raw.siteId,
     title: raw.title,
     episodeKey: raw.episodeKey,
+    ...(raw.episodeVerified === undefined ? {} : { episodeVerified: raw.episodeVerified }),
+    ...(raw.selectionGuard === undefined ? {} : { selectionGuard: raw.selectionGuard }),
     generation,
     topLang: raw.topLang,
     bottomLang: raw.bottomLang,
@@ -502,13 +540,13 @@ function parseTabClosedMessage(
 function parseCommandEpisodeExpectation(
   raw: Record<string, unknown>,
 ): CommandEpisodeExpectation | undefined {
-  const { expectedEpisodeKey, expectedContentGeneration } = raw;
+  const { expectedEpisodeKey, expectedContentGeneration, expectedSelectionGeneration } = raw;
   if (expectedEpisodeKey !== undefined && !isNonEmptyString(expectedEpisodeKey)) {
     return undefined;
   }
   if (
-    expectedContentGeneration !== undefined &&
-    !isNonNegativeInteger(expectedContentGeneration)
+    (expectedContentGeneration !== undefined && !isNonNegativeInteger(expectedContentGeneration)) ||
+    (expectedSelectionGeneration !== undefined && !isNonNegativeInteger(expectedSelectionGeneration))
   ) {
     return undefined;
   }
@@ -517,6 +555,9 @@ function parseCommandEpisodeExpectation(
     ...(expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration }),
+    ...(expectedSelectionGeneration === undefined
+      ? {}
+      : { expectedSelectionGeneration }),
   };
 }
 

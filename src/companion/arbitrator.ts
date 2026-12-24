@@ -15,6 +15,8 @@ export interface ArbitratedTab {
   readonly siteId: SiteId;
   readonly title: string;
   readonly episodeKey: string;
+  readonly selectionGuard?: boolean;
+  readonly episodeVerified?: boolean;
   readonly generation: CompanionGeneration;
   readonly topLang: string;
   readonly bottomLang: string;
@@ -143,6 +145,8 @@ function handleSnapshot(
     siteId: message.siteId,
     title: message.title,
     episodeKey: message.episodeKey,
+    selectionGuard: message.selectionGuard,
+    episodeVerified: message.episodeVerified,
     generation: message.generation,
     topLang: message.topLang,
     bottomLang: message.bottomLang,

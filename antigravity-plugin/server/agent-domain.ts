@@ -392,6 +392,15 @@ export function buildAgentSnapshot(
   };
 }
 
+export function matchesSubtitle(
+  cue: Pick<PairedSubtitleLine, 'topText' | 'bottomText'>,
+  needle: string,
+  field: SubtitleSearchField = 'both',
+): boolean {
+  return ((field === 'top' || field === 'both') && cue.topText.toLowerCase().includes(needle)) ||
+    ((field === 'bottom' || field === 'both') && cue.bottomText.toLowerCase().includes(needle));
+}
+
 export function querySubtitles(
   state: AgentRuntimeState,
   query: SubtitleQuery,
@@ -516,13 +525,7 @@ export function querySubtitles(
     if (needle.length > 0) {
       for (let i = 0; i < lines.length; i += 1) {
         const cue = sanitizeSubtitleCue(lines[i], i);
-        const hitTop =
-          (field === 'top' || field === 'both') &&
-          cue.topText.toLowerCase().includes(needle);
-        const hitBottom =
-          (field === 'bottom' || field === 'both') &&
-          cue.bottomText.toLowerCase().includes(needle);
-        if (hitTop || hitBottom) {
+        if (matchesSubtitle(cue, needle, field)) {
           matched.push(cue);
         }
       }
@@ -578,6 +581,9 @@ export function parseAgentActionInput(
     ...(input.expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration: input.expectedContentGeneration }),
+    ...(input.expectedSelectionGeneration === undefined
+      ? {}
+      : { expectedSelectionGeneration: input.expectedSelectionGeneration }),
     ...(input.dryRun === undefined ? {} : { dryRun: input.dryRun }),
   };
 
@@ -716,6 +722,12 @@ export function evaluateActionPolicy(
       'INVALID_ARGS',
       'expectedContentGeneration must be a non-negative integer.',
     );
+  }
+  if (
+    action.expectedSelectionGeneration !== undefined &&
+    !isNonNegativeSafeInteger(action.expectedSelectionGeneration)
+  ) {
+    return deny('INVALID_ARGS', 'expectedSelectionGeneration must be a non-negative integer.');
   }
 
   switch (action.action) {
@@ -876,8 +888,17 @@ export function evaluateActionPolicy(
   }
 }
 
-export function toHubDispatch(action: AgentAction): AgentHubDispatch {
+export function toHubDispatch(action: AgentAction, state?: AgentRuntimeState): AgentHubDispatch {
+  const snapshot = state?.activeSnapshot;
   const target: CommandEpisodeExpectation & { readonly targetTabId?: number } = {
+    ...(snapshot && action.action !== 'pin-tab' && action.action !== 'focus-tab'
+      ? {
+          targetTabId: snapshot.tabId,
+          expectedEpisodeKey: snapshot.episodeKey,
+          expectedContentGeneration: snapshot.generation.contentGeneration,
+          expectedSelectionGeneration: snapshot.generation.selectionGeneration,
+        }
+      : {}),
     ...(action.targetTabId === undefined
       ? {}
       : { targetTabId: action.targetTabId }),
@@ -887,6 +908,9 @@ export function toHubDispatch(action: AgentAction): AgentHubDispatch {
     ...(action.expectedContentGeneration === undefined
       ? {}
       : { expectedContentGeneration: action.expectedContentGeneration }),
+    ...(action.expectedSelectionGeneration === undefined
+      ? {}
+      : { expectedSelectionGeneration: action.expectedSelectionGeneration }),
   };
 
   switch (action.action) {
@@ -1109,7 +1133,7 @@ function listAvailableActions(
 }
 
 function validateTabScopedPreconditions(
-  action: AgentActionCommon,
+  action: AgentAction,
   state: AgentRuntimeState,
   explicitTabId: number | undefined,
 ): ActionPolicyDecision {
@@ -1121,6 +1145,16 @@ function validateTabScopedPreconditions(
   if (tab === undefined) {
     return deny('UNKNOWN_TAB', `Tab ${resolvedTabId} is not tracked.`);
   }
+  if (action.action !== 'focus-tab') {
+    const snapshot = state.activeSnapshot;
+    if (state.tabList.activeTabId !== tab.tabId || snapshot?.tabId !== tab.tabId ||
+        snapshot.episodeKey !== tab.episodeKey) {
+      return deny('STALE_EPISODE', 'Pin the target tab and refresh before controlling playback.');
+    }
+    if (!snapshot.selectionGuard || !snapshot.episodeKey) {
+      return deny('ACTION_NOT_ALLOWED', 'Update DuetSub and reload the video to enable playback controls.');
+    }
+  }
   return validateEpisodeForTab(action, state, tab.tabId, tab.episodeKey);
 }
 
@@ -1131,7 +1165,8 @@ function validateOptionalEpisodeExpectation(
 ): ActionPolicyDecision {
   if (
     action.expectedEpisodeKey === undefined &&
-    action.expectedContentGeneration === undefined
+    action.expectedContentGeneration === undefined &&
+    action.expectedSelectionGeneration === undefined
   ) {
     return { allowed: true };
   }
@@ -1160,17 +1195,16 @@ function validateEpisodeForTab(
       `Active episode key mismatch for tab ${tabId}.`,
     );
   }
+  const generation = state.activeSnapshot?.tabId === tabId
+    ? state.activeSnapshot.generation
+    : undefined;
   if (
-    action.expectedContentGeneration !== undefined &&
-    state.activeSnapshot !== null &&
-    state.activeSnapshot.tabId === tabId &&
-    state.activeSnapshot.generation.contentGeneration !==
-      action.expectedContentGeneration
+    (action.expectedContentGeneration !== undefined &&
+      generation?.contentGeneration !== action.expectedContentGeneration) ||
+    (action.expectedSelectionGeneration !== undefined &&
+      generation?.selectionGeneration !== action.expectedSelectionGeneration)
   ) {
-    return deny(
-      'STALE_EPISODE',
-      `Active contentGeneration mismatch for tab ${tabId}.`,
-    );
+    return deny('STALE_EPISODE', `Playback generation mismatch for tab ${tabId}.`);
   }
   return { allowed: true };
 }

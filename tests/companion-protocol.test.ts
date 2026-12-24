@@ -130,7 +130,7 @@ describe('episode-bound companion commands', () => {
   it.each(parsers)('round-trips optional episode expectations for $type', ({ parse, type }) => {
     const legacy = { version: 1, type, cmdId: 'command', action: 'toggle-play' };
     expect(parse(legacy)).toEqual(legacy);
-    const bound = { ...legacy, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 0 };
+    const bound = { ...legacy, expectedEpisodeKey: 'ep-2', expectedContentGeneration: 0, expectedSelectionGeneration: 1 };
     expect(parse(bound)).toEqual(bound);
     expect(parse({ ...legacy, expectedEpisodeKey: 'ep-2' })).toEqual({
       ...legacy, expectedEpisodeKey: 'ep-2',
@@ -147,6 +147,7 @@ describe('episode-bound companion commands', () => {
     }
     for (const expectedContentGeneration of [null, '2', -1, 1.5, Infinity, Number.MAX_SAFE_INTEGER + 1]) {
       expect(parse({ ...base, expectedContentGeneration })).toBeUndefined();
+      expect(parse({ ...base, expectedSelectionGeneration: expectedContentGeneration })).toBeUndefined();
     }
   });
 });

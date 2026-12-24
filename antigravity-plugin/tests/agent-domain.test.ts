@@ -44,6 +44,7 @@ function makeSnapshot(
   return {
     version: COMPANION_PROTOCOL_VERSION,
     type: 'session-snapshot',
+    selectionGuard: true,
     tabId: 10,
     siteId: 'netflix',
     title: 'Severance S02E01',
@@ -523,6 +524,24 @@ describe('agent-domain', () => {
           state,
         ),
       ).toMatchObject({ allowed: false, code: 'STALE_EPISODE' });
+    });
+
+    it('binds dispatch to the validated source and denies old extensions and selections', () => {
+      const state = makeRuntimeState();
+      const action = { action: 'toggle-play' } as const;
+      expect(toHubDispatch(action, state)).toMatchObject({ target: {
+        targetTabId: 10, expectedEpisodeKey: 'ep-s02e01',
+        expectedContentGeneration: 3, expectedSelectionGeneration: 1,
+      } });
+      expect(evaluateActionPolicy(action, makeRuntimeState({
+        activeSnapshot: makeSnapshot({ selectionGuard: undefined }),
+      }))).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
+      const parsed = parseAgentActionInput({ ...action, expectedSelectionGeneration: 0 });
+      expect(parsed.ok && evaluateActionPolicy(parsed.action, state)).toMatchObject({
+        allowed: false, code: 'STALE_EPISODE',
+      });
+      expect(evaluateActionPolicy({ ...action, expectedSelectionGeneration: -1 }, state))
+        .toMatchObject({ allowed: false, code: 'INVALID_ARGS' });
     });
 
     it('parses raw action inputs strictly and maps actions to hub dispatches', () => {
