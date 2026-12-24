@@ -4,6 +4,7 @@ import DuetSubOverlayCore
 
 // Hold the AX objects, not a title or a geometrically similar window.
 struct WindowBinding {
+    let host: DockMessage.Host
     let marker: String
     let claim: Int
     let pid: pid_t
@@ -36,9 +37,8 @@ struct WindowBinding {
     static func capture(_ request: DockMessage, fixturePID: pid_t?) -> WindowBinding? {
         guard let host = request.host, let claim = request.claim,
               let app = NSWorkspace.shared.frontmostApplication else { return nil }
-        let expected = host == .codex ? "com.openai.codex" : "com.google.antigravity"
         let pid = app.processIdentifier
-        guard fixturePID.map({ $0 == pid }) ?? (app.bundleIdentifier?.lowercased() == expected),
+        guard fixturePID.map({ $0 == pid }) ?? (app.bundleIdentifier?.lowercased() == host.bundleID),
               let window = element(AXUIElementCreateApplication(pid), kAXFocusedWindowAttribute) else { return nil }
 
         // Breadth first. Do this only on explicit capture, never on playback ticks.
@@ -49,7 +49,7 @@ struct WindowBinding {
             let node = queue[index]
             index += 1
             if matches(node, request.marker) {
-                let target = WindowBinding(marker: request.marker, claim: claim, pid: pid,
+                let target = WindowBinding(host: host, marker: request.marker, claim: claim, pid: pid,
                                            window: window, slot: node, expiresAt: deadline)
                 guard NSWorkspace.shared.frontmostApplication?.processIdentifier == pid,
                       target.isFocused else { return nil }

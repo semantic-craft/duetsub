@@ -31,7 +31,7 @@ struct OverlayOptions {
         }
     }
 
-    static let usage = "Usage: DuetSubOverlay [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock] [--hidden]"
+    static let usage = "Usage: DuetSubOverlay --check-docking-access | [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock] [--hidden]"
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -189,6 +189,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         dockItem.action = #selector(toggleDock)
         dockItem.target = self
         menu.addItem(dockItem)
+        addMenuItem("打开吸附权限设置…", action: #selector(openDockSettings), to: menu)
 
         pipCaptionsItem.action = #selector(togglePipCaptions)
         pipCaptionsItem.target = self
@@ -479,6 +480,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         syncRefreshTimer()
         refresh()
         broadcastOverlayStateIfNeeded()
+    }
+
+    // Reveal the running bundle, including non-default install locations.
+    @objc private func openDockSettings() {
+        let workspace = NSWorkspace.shared
+        workspace.activateFileViewerSelecting([Bundle.main.bundleURL])
+        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
+            workspace.open(url)
+        }
     }
 
     @objc private func quit() { NSApplication.shared.terminate(nil) }

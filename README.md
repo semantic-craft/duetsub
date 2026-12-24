@@ -66,7 +66,13 @@ npm run overlay:install
 
 Codex uses the dedicated `duetsub-local` marketplace. If the current desktop window has stale server discovery after CLI installation, disconnect and reconnect DuetSub from plugin details. Allow the local device connection. In Antigravity, restart the plugin's duetsub server from the MCP tab after upgrades. A project exclusion overrides global enablement.
 
-Close and reopen the DuetSub tab to apply new preferences. Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. If macOS Accessibility is unavailable, position the window manually or grant access to the signed helper and retry. Guarded commands require a compatible extension.
+Close and reopen the DuetSub tab to apply new preferences. Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. Guarded commands require a compatible extension.
+
+#### First dock
+
+Existing full access remains valid. When you first dock in the foreground, the helper checks access. On macOS 27.3 or newer with the current SDK, it requests only Google Chrome and the active client. Use Choose Apps to allow those two, then retry from the panel. Switching clients may require adding the other client. Subtitles, excerpts and manual positioning work without this grant.
+
+If no prompt appears, click **DS → 打开吸附权限设置…** in the menu bar. The helper selects itself in Finder and opens System Settings. Add DuetSubOverlay under System & App Protection Override (Accessibility on older versions). Complete any system confirmation or Touch ID yourself.
 
 Use the excerpt drawer to search offline, delete or confirm clearing the collection. Both agents can read saved excerpts on request. Each selection is limited to 50 cues, 64 KiB and less than an entire episode. Opening a link reads the selected lines. Replay requires an explicit click and verified matching episode, languages and timing. See [privacy and deletion](PRIVACY.md).
 

@@ -1,9 +1,17 @@
 import AppKit
 import Darwin
+import DuetSubOverlayCore
 
 let arguments = Array(CommandLine.arguments.dropFirst())
 if arguments == ["--help"] || arguments == ["-h"] {
     print(OverlayOptions.usage)
+    exit(0)
+}
+if arguments == ["--check-docking-access"] {
+    let access = DockingAccess()
+    for host in [DockMessage.Host.antigravity, .codex] {
+        print("\(host.rawValue) + Chrome: \(access.allowed(for: host) ? "allowed" : "not granted")")
+    }
     exit(0)
 }
 guard let options = OverlayOptions(arguments: arguments) else {
