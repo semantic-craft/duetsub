@@ -99,7 +99,7 @@ const entries = execFileSync('unzip', ['-Z1', archivePath], {
   encoding: 'utf8',
 }).trim().split('\n');
 assert(entries.includes('manifest.json'), `${archiveName} has no manifest.json`);
-for (const locale of ['en', 'zh_CN', 'zh_TW']) {
+for (const locale of ['en', 'zh_CN', 'zh_TW', 'ja', 'ko']) {
   assert(
     entries.includes(`_locales/${locale}/messages.json`),
     `${archiveName} has no ${locale} localization`,
