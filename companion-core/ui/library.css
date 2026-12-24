@@ -1,3 +1,18 @@
+.ds-language {
+  flex: none;
+  height: 28px;
+  border: 1px solid var(--ds-border, #8884);
+  border-radius: 7px;
+  padding-inline: 5px;
+  font: 12px system-ui;
+  background: var(--ds-surface, transparent);
+  color: var(--ds-text-secondary, inherit);
+  cursor: pointer;
+}
+.ds-card .ds-language {
+  display: block;
+  margin-inline-start: auto;
+}
 .ds-tools,
 .ds-note,
 .ds-drawer {

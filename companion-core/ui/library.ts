@@ -1,26 +1,42 @@
 import type { App } from '@modelcontextprotocol/ext-apps';
 import type { SessionSnapshotMessage as Snapshot } from '../../src/companion/protocol';
 import type { Excerpt, SavedSearchItem } from '../server/excerpts';
+import { translate, type MessageKey, type UiLocale, type UiText } from './locale';
 import { formatTimestampMs } from './state';
 
 export interface HostView {
-  label: string;
+  label: MessageKey;
   available: () => boolean;
   question?: boolean;
-  unavailable?: string;
+  unavailable?: MessageKey;
   connected?: () => Promise<
     { mode: string; dockEnabled: boolean; topLanguage: string; bottomLanguage: string } | undefined
   >;
   changed?: () => void;
   reset?: () => void;
-  submit: (record: Excerpt, question: string) => Promise<string>;
+  submit: (record: Excerpt, question: string) => Promise<UiText>;
 }
 export interface ViewEvents {
+  locale: UiLocale;
   navigate: (id: string, lines: string[]) => void;
   remove: (lines: string[]) => void;
-  notice: (message: string) => void;
+  notice: (message: UiText) => void;
 }
 export type ViewFactory = (app: App, events: ViewEvents) => HostView;
+// The original server string is stable across host locales and older servers.
+const failures = new Map<string, MessageKey>([
+  ['Desktop view required', 'unsupported'],
+  ['读取失败', 'libraryError'],
+  ['本机没有这条摘录', 'deleted'],
+  ...(['changed', 'incomplete', 'expired', 'original', 'stale', 'checkSelection'] as const)
+    .map((key) => [translate(key), key] as const),
+]);
+export class UiError extends Error {
+  constructor(readonly key: MessageKey) { super(translate(key)); }
+}
+export function failureKey(error: unknown): MessageKey {
+  return error instanceof UiError ? error.key : 'retry';
+}
 export async function library<T>(app: App, request: Record<string, unknown>): Promise<T> {
   const result = await app.callServerTool({
     name: 'duetsub_library',
@@ -28,7 +44,8 @@ export async function library<T>(app: App, request: Record<string, unknown>): Pr
   });
   if (result.isError || !result._meta?.duetsub) {
     const block = result.content[0];
-    throw Error(block?.type === 'text' ? block.text : '无法访问本机摘录');
+    const text = result._meta?.duetsubError ?? (block?.type === 'text' ? block.text : '');
+    throw new UiError((typeof text === 'string' ? failures.get(text) : undefined) ?? 'libraryError');
   }
   return result._meta.duetsub as T;
 }
@@ -62,8 +79,10 @@ export function mountLibrary(
   app: App,
   factory: ViewFactory,
   root: HTMLElement,
+  locale: UiLocale,
   retry: () => Promise<boolean>,
 ) {
+  const { t } = locale;
   const bar = node('div'),
     panel = node('section'),
     status = node('div'),
@@ -81,27 +100,32 @@ export function mountLibrary(
     question = '',
     busy = false;
   let prefs: Awaited<ReturnType<NonNullable<HostView['connected']>>>;
-  const notice = (message: string) => {
-    status.textContent = message;
+  let lastNotice: UiText | undefined;
+  let refreshPanel: (() => void) | undefined;
+  const notice = (message: UiText) => {
+    lastNotice = message;
+    status.textContent = t(message);
   };
   const close = () => {
     revision++;
     panel.hidden = true;
+    refreshPanel = undefined;
     panel.replaceChildren();
   };
   function run(fn: () => Promise<void>) {
     if (busy) return;
     busy = true;
     void fn()
-      .catch((e) => notice(e instanceof Error ? e.message : '未完成，请重试'))
+      .catch((e) => notice(failureKey(e)))
       .finally(() => {
         busy = false;
       });
   }
   const host = factory(app, {
+    locale,
     notice,
     navigate: (id, lines) => {
-      void show(id, lines).catch((e) => notice(e.message));
+      void show(id, lines).catch((e) => notice(failureKey(e)));
     },
     remove: (ids) => {
       if (!picking) return;
@@ -113,30 +137,40 @@ export function mountLibrary(
       }
     },
   });
-  const select = button('选句', () => {
+  const select = button('', () => {
     picking = !picking;
     selected.clear();
     close();
     render();
   });
-  const save = button('保存', () =>
+  const save = button('', () =>
     run(async () => {
       await persist();
-      notice('已保存到本机');
+      notice('saved');
     }),
   );
-  const attach = button(host.label, () => run(preview));
-  const open = button('摘录', () => run(() => list()));
-  const connect = button('重连', () =>
+  const attach = button('', () => run(preview));
+  const open = button('', () => run(() => list()));
+  const connect = button('', () =>
     run(async () => {
       connect.hidden = await retry();
-      notice(connect.hidden ? '已连接' : '请允许本机连接，然后重试。仍可查阅摘录。');
+      notice(connect.hidden ? 'connected' : 'allowConnection');
     }),
   );
   connect.hidden = true;
   bar.append(select, save, attach, open, connect, hint);
+  function localize() {
+    select.textContent = picking ? t(['cancel', selected.size]) : t('pick');
+    save.textContent = t('save');
+    attach.textContent = t(host.label);
+    open.textContent = t('library');
+    connect.textContent = t('connect');
+    if (lastNotice) status.textContent = t(lastNotice);
+    refreshPanel?.();
+    refreshHint();
+  }
   function render() {
-    select.textContent = picking ? '取消 · ' + selected.size : '选句';
+    select.textContent = picking ? t(['cancel', selected.size]) : t('pick');
     save.hidden = attach.hidden = !picking;
     save.disabled = attach.disabled = !selected.size;
     for (const row of root.querySelectorAll<HTMLElement>('.lyric-line')) {
@@ -154,14 +188,14 @@ export function mountLibrary(
       const id = row.dataset.lineId!;
       if (!selected.delete(id)) {
         if (selected.size >= 50) {
-          notice('一次最多选择 50 句');
+          notice('limit');
           return;
         }
         selected.add(id);
       }
       close();
       row.classList.toggle('ds-selected', selected.has(id));
-      select.textContent = '取消 · ' + selected.size;
+      select.textContent = t(['cancel', selected.size]);
       save.disabled = attach.disabled = !selected.size;
     },
     true,
@@ -169,7 +203,7 @@ export function mountLibrary(
   function request(op: string) {
     const s = current;
     if (!s || !selected.size || selected.size >= s.lines.length)
-      throw Error('请选择 1–50 句，不能保存整集字幕。');
+      throw new UiError('range');
     return {
       op,
       lines: [...selected],
@@ -180,29 +214,44 @@ export function mountLibrary(
     };
   }
   const persist = () => library<Excerpt>(app, request('save'));
-  function display(...children: HTMLElement[]) {
-    panel.replaceChildren(...children, button('关闭', close));
+  // Keep form nodes and selection intact when a host changes languages.
+  type Label = { element: HTMLElement; label: UiText };
+  function action(label: MessageKey, click: () => void): Label {
+    return { element: button('', click), label };
+  }
+  function display(...children: (HTMLElement | Label)[]) {
+    children.push(action('close', close));
+    const labels = children.filter((child): child is Label => 'element' in child);
+    refreshPanel = () => {
+      for (const { element, label } of labels) {
+        if ('placeholder' in element) {
+          element.placeholder = t(label);
+          element.setAttribute('aria-label', t(label));
+        } else element.textContent = t(label);
+      }
+    };
+    refreshPanel();
+    panel.replaceChildren(...children.map((child) => 'element' in child ? child.element : child));
     panel.hidden = false;
     panel.scrollTop = 0;
   }
   async function preview() {
     if (!host.available()) {
-      notice(host.unavailable ?? '请在支持此操作的会话面板中使用。仍可单独保存。');
+      notice(host.unavailable ?? 'unsupported');
       return;
     }
     const ticket = ++revision;
     const item = await library<Excerpt>(app, request('preview'));
     if (ticket !== revision) return;
     const input = node('textarea');
-    input.placeholder = '对这几句有什么疑问？';
     input.value = question;
     input.oninput = () => {
       question = input.value;
     };
-    const confirm = button(host.question ? '确认并新建对话' : '保存并附到草稿', () =>
+    const confirm = action(host.question ? 'confirmDiscussion' : 'confirmDraft', () =>
       run(async () => {
         if (ticket !== revision) return;
-        if (host.question && !question.trim()) throw Error('请填写问题。');
+        if (host.question && !question.trim()) throw new UiError('enterQuestion');
         const record = host.question ? item : await persist();
         if (ticket !== revision) return;
         try {
@@ -215,15 +264,15 @@ export function mountLibrary(
           question = '';
           if (ticket === revision) close();
         } catch {
-          notice(
-            host.question
-              ? '新对话未获确认，已保留问题。'
-              : '已保存到本机，附加未获确认，请检查草稿。',
-          );
+          notice(host.question ? 'discussionFailed' : 'draftFailed');
         }
       }),
     );
-    display(node('pre', excerptText(item)), ...(host.question ? [input] : []), confirm);
+    display(
+      node('pre', excerptText(item)),
+      ...(host.question ? [{ element: input, label: 'question' } as const] : []),
+      confirm,
+    );
   }
   async function show(id: string, lines?: string[]) {
     const ticket = ++revision;
@@ -232,20 +281,20 @@ export function mountLibrary(
     if (ticket !== revision) return;
     display(
       node('pre', excerptText(item)),
-      button('回放', () =>
+      action('replay', () =>
         run(async () => {
           await library(app, { op: 'replay', id, lines });
-          notice('已跳至摘录');
+          notice('jumped');
           close();
         }),
       ),
-      button('删除本机原件', () => confirmDelete(id)),
+      action('deleteOriginal', () => confirmDelete(id)),
     );
   }
   function confirmDelete(id?: string) {
     display(
-      node('p', id ? '从本机删除整条摘录？聊天记录会保留。' : '清空本机所有摘录？此操作无法撤销。'),
-      button('确认删除', () =>
+      { element: node('p'), label: id ? 'deletePrompt' : 'clearPrompt' },
+      action('confirmDelete', () =>
         run(async () => {
           await library(app, { op: id ? 'delete' : 'clear', id, confirmed: true });
           await list();
@@ -262,7 +311,6 @@ export function mountLibrary(
     });
     if (ticket !== revision) return;
     const filter = node('input');
-    filter.placeholder = '搜索双语台词';
     filter.value = text;
     filter.maxLength = 500;
     const search = () => run(() => list(filter.value));
@@ -270,9 +318,9 @@ export function mountLibrary(
       if (e.key === 'Enter' && !e.isComposing) search();
     };
     display(
-      filter,
-      button('搜索', search),
-      node('p', '本机摘录 · ' + data.matchedCount),
+      { element: filter, label: 'searchHint' },
+      action('search', search),
+      { element: node('p'), label: ['matches', data.matchedCount] },
       ...data.items.map((item) => {
         const b = button(
           item.title +
@@ -285,23 +333,38 @@ export function mountLibrary(
         b.className = 'ds-result';
         return b;
       }),
-      ...(offset ? [button('上一页', () => run(() => list(text, Math.max(0, offset - 20))))] : []),
+      ...(offset ? [action('prev', () => run(() => list(text, Math.max(0, offset - 20))))] : []),
       ...(offset + data.items.length < data.matchedCount
-        ? [button('下一页', () => run(() => list(text, offset + data.items.length)))]
+        ? [action('next', () => run(() => list(text, offset + data.items.length)))]
         : []),
-      button('清空', () => confirmDelete()),
+      action('clear', () => confirmDelete()),
     );
   }
+  function refreshHint() {
+    if (!current) {
+      hint.textContent = '';
+      return;
+    }
+    const { topLang, bottomLang } = current;
+    const order = trackOrder(topLang, bottomLang, prefs?.topLanguage ?? '', prefs?.bottomLanguage ?? '');
+    root.classList.toggle('ds-reverse', order === 'reverse');
+    hint.textContent =
+      (order === 'missing' ? t('missing') + ' · ' : '') +
+      (order === 'reverse' ? [bottomLang, topLang] : [topLang, bottomLang]).join(' / ');
+  }
+  localize();
   render();
   return {
     host,
+    localize,
     async connected() {
       prefs = await host.connected?.();
+      refreshHint();
       return prefs;
     },
     disconnected() {
       connect.hidden = false;
-      notice('实时连接不可用，请允许本机连接或重试。');
+      notice('unavailable');
     },
     update(snapshot: Snapshot | null) {
       if (
@@ -313,7 +376,7 @@ export function mountLibrary(
       ) {
         if (picking) {
           close();
-          notice('字幕已切换，已取消选区。');
+          notice('reset');
         }
         host.reset?.();
         selected.clear();
@@ -321,14 +384,7 @@ export function mountLibrary(
         question = '';
       }
       current = snapshot;
-      if (snapshot) {
-        const { topLang: t, bottomLang: b } = snapshot;
-        const order = trackOrder(t, b, prefs?.topLanguage ?? '', prefs?.bottomLanguage ?? '');
-        root.classList.toggle('ds-reverse', order === 'reverse');
-        hint.textContent =
-          (order === 'missing' ? '偏好不可用 · ' : '') +
-          (order === 'reverse' ? [b, t] : [t, b]).join(' / ');
-      } else hint.textContent = '';
+      refreshHint();
       render();
     },
   };

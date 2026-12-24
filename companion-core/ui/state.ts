@@ -1,3 +1,4 @@
+import { translate, type Language } from './locale';
 import type { SiteId } from '../../src/core/contracts';
 import {
   parseCompanionWireMessage,
@@ -91,19 +92,8 @@ export function selectSubtitleDisplayMode(
   return SUBTITLE_DISPLAY_MODES.find((mode) => mode === requested) ?? current;
 }
 
-export function subtitleDisplayModeLabel(mode: SubtitleDisplayMode): string {
-  switch (mode) {
-    case 'bilingual':
-      return '双语';
-    case 'top-only':
-      return '仅原文';
-    case 'bottom-only':
-      return '仅译文';
-    default: {
-      const exhaustive: never = mode;
-      return exhaustive;
-    }
-  }
+export function subtitleDisplayModeLabel(mode: SubtitleDisplayMode, language?: Language): string {
+  return translate(mode, language);
 }
 
 export function createScrollGuardState(): ScrollGuardState {

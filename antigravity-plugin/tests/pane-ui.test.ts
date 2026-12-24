@@ -94,6 +94,7 @@ function makeSnapshot(
     title: 'Dark S01E01',
     episodeKey: 'nf-80100172',
     generation: baseGen,
+    selectionGuard: true,
     topLang: 'de',
     bottomLang: 'zh-Hans',
     lines: [
@@ -861,6 +862,7 @@ function collectDomElements(root: FakeElement): FakeElement[] {
 }
 
 function installFakePaneDom() {
+  vi.stubGlobal('navigator', { languages: ['zh-CN'] });
   const createdTags: string[] = [];
   const createdElements: FakeElement[] = [];
   const resizeCallbacks: Array<{
@@ -925,6 +927,76 @@ describe('DuetSubPaneController watch mode UI', () => {
     delete (globalThis as Record<string, unknown>).__DUETSUB_STANDALONE_BOOTSTRAP__;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it('warns on missing playback guards, blocks PiP and restores it on an otherwise identical snapshot', async () => {
+    const { root, createdElements } = installFakePaneDom();
+    const ws = new FakeWebSocket('ws://localhost');
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap({
+      activeSnapshot: makeSnapshot({ selectionGuard: undefined }),
+    });
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: () => ws,
+    });
+    await controller.start();
+    ws.emitOpen();
+    const banner = createdElements.find((el) => el.id === 'video-dock-banner')!;
+    const text = createdElements.find((el) => el.className === 'video-dock-banner-text')!;
+    const pip = createdElements.find((el) => el.dataset.action === 'pip')!;
+    const locale = createdElements.find((el) => el.className === 'ds-language')!;
+    const before = ws.sentFrames.length;
+    expect(banner.hidden).toBe(false);
+    expect(text.textContent).toContain('更新 Chrome 中的 DuetSub');
+    expect(pip.disabled).toBe(true);
+    pip.dispatchEvent('click', { isTrusted: true });
+    const agent = window.__DUETSUB_PANE_AGENT__!;
+    expect(agent.snapshot().allowedActions).not.toContain('prompt-pip');
+    expect((await agent.act({ type: 'prompt-pip' })).ok).toBe(false);
+    locale.value = 'ja';
+    locale.dispatchEvent('change');
+    expect(text.textContent).toContain('再読み込み');
+    locale.value = 'ko';
+    locale.dispatchEvent('change');
+    expect(text.textContent).toContain('새로고침');
+    expect(ws.sentFrames).toHaveLength(before);
+    ws.emitJson(makeSnapshot());
+    expect(banner.hidden).toBe(true);
+    expect(pip.disabled).toBe(false);
+    expect(agent.snapshot().allowedActions).toContain('prompt-pip');
+    pip.dispatchEvent('click', { isTrusted: true });
+    expect(JSON.parse(ws.sentFrames.at(-1)!)).toMatchObject({ docking: { kind: 'request' } });
+    controller.dispose();
+  });
+
+  it('changes UI labels in place and preserves the active subtitle, mode and connection', async () => {
+    const { root, createdElements } = installFakePaneDom();
+    vi.stubGlobal('navigator', { languages: ['en-US', 'ja-JP'] });
+    const ws = new FakeWebSocket('ws://localhost');
+    globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__ = makeBootstrap();
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: () => ws,
+    });
+    await controller.start();
+    ws.emitOpen();
+    const locale = createdElements.find((el) => el.className === 'ds-language')!;
+    const mode = createdElements.find((el) => el.dataset.displayMode === 'top-only')!;
+    const line = createdElements.find((el) => el.dataset.lineId)!;
+    const status = createdElements.find((el) => el.className === 'status-dot')!;
+    expect(document.documentElement.lang).toBe('ja');
+    expect(mode.textContent).toBe('原文のみ');
+    expect(status.title).toBe('接続済み');
+    mode.click();
+    const before = ws.sentFrames.length;
+    locale.value = 'ko';
+    locale.dispatchEvent('change');
+    expect(document.documentElement.lang).toBe('ko');
+    expect(mode.getAttribute('aria-label')).toBe('원문만');
+    expect(status.title).toBe('연결됨');
+    expect(collectDomElements(root).find((el) => el.dataset.lineId)).toBe(line);
+    expect(window.__DUETSUB_PANE_AGENT__!.snapshot().displayMode).toBe('top-only');
+    expect(ws.sentFrames).toHaveLength(before);
+    expect(ws.closeCalls).toBe(0);
+    controller.dispose();
   });
 
   it('renders zero video/canvas/iframe elements, sizes/collapses dock slot, shows narrow/undocked banners, and dispatches watch controls', async () => {

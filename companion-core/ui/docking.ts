@@ -1,15 +1,16 @@
 import {
   DOCK_RENEW_MS, type DockStatus, type OverlayControlMessage,
 } from '../../src/companion/protocol';
+import type { MessageKey } from './locale';
 
-const messages: Record<string, string> = {
-  permission: '请允许 DuetSubOverlay 控制 Chrome 和当前客户端，再点吸附。未弹出辅助功能请求时，点菜单栏 DS → 打开吸附权限设置。',
-  host: '此连接不支持窗口吸附，请从桌面插件重新打开。画中画仍可手动移动。',
-  helper: '未连接到新版 DuetSubOverlay，请检查安装后重试。画中画仍可手动移动。',
-  slot: '未找到当前窗口的完整吸附区，请拉宽面板并在前台重试。画中画仍可手动移动。',
-  disabled: '请在 DuetSubOverlay 中允许吸附，或手动移动画中画。',
-  pip: '未能确认 Chrome 画中画窗口，请手动摆放或重试。',
-  disconnected: '吸附助手已断开，画中画仍可手动移动。',
+const messages: Record<string, MessageKey> = {
+  permission: 'dockPermission',
+  host: 'dockHost',
+  helper: 'dockHelper',
+  slot: 'dockSlot',
+  disabled: 'dockDisabled',
+  pip: 'dockPip',
+  disconnected: 'dockDisconnected',
 };
 
 type Send = (control: Omit<OverlayControlMessage, 'version' | 'type'>) => boolean;
@@ -26,7 +27,7 @@ export class DockingController {
   constructor(
     private readonly slot: HTMLElement,
     private readonly send: Send,
-    private readonly changed: (status: DockStatus, reason?: string) => void,
+    private readonly changed: (status: DockStatus, reason?: MessageKey) => void,
   ) {
     slot.setAttribute('role', 'region');
     document.addEventListener?.('visibilitychange', this.visibility);

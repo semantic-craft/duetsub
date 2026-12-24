@@ -1,3 +1,4 @@
+import { UiError } from '../../companion-core/ui/library';
 import type { Excerpt as LocalExcerpt } from '../../companion-core/server/excerpts';
 type Excerpt = LocalExcerpt & { refs?: string[] };
 export function parseReference(path: string) {
@@ -14,6 +15,6 @@ export function parseReference(path: string) {
 }
 export function reference(record: Excerpt) {
   const path = '/excerpt/' + record.id + '/' + record.refs?.join(',');
-  if (!parseReference(path)) throw Error('无法创建引用');
+  if (!parseReference(path)) throw new UiError('referenceFailed');
   return 'codex://plugins/duetsub@duetsub-local/app/duetsub_workspace?path=' + encodeURIComponent(path);
 }
