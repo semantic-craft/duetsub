@@ -121,6 +121,7 @@ export class CompanionPaneWsClient {
   private readonly onSelection?: CompanionPaneWsClientOptions['onSelection'];
 
   sendSelection(message:
+    | { type: 'selection-suspend' }
     | { type: 'selection-ready'; proof?: string }
     | { type: 'selection-confirm' | 'selection-cancel'; challenge: string }
     | { type: 'selection-result'; requestId: string; result: SelectionReply }

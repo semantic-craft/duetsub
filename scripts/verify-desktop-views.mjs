@@ -339,6 +339,14 @@ try {
   await selection(codex, { op: 'append', ref: pending.ref, version: linked.version, indices: [8] });
   await assertPicked(secondView, 8);
   await assertPicked(cx, 1, 3, 4, 5);
+  // A closed Codex tab can leave its iframe and socket in the conversation.
+  const frame = secondView.page.locator('iframe');
+  await frame.evaluate(el => { el.style.width = '0'; el.style.height = '0'; });
+  await secondView.f.locator('body').evaluate(() => innerWidth);
+  await selection(codex, { op: 'read', ref: pending.ref }, 'EXPIRED');
+  await frame.evaluate(el => el.removeAttribute('style'));
+  await assertPicked(secondView, 8);
+  await selection(codex, { op: 'read', ref: pending.ref }, 'EXPIRED');
   await secondView.page.close();
   await selection(codex, { op: 'read', ref: pending.ref }, 'EXPIRED');
   const inline = await view(codex, 'card');

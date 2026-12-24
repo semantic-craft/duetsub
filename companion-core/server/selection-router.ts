@@ -31,6 +31,7 @@ const reply = z.object({
   lineCount: z.int().nonnegative().optional(),
 });
 const paneFrame = z.discriminatedUnion('type', [
+  z.object({ type: z.literal('selection-suspend') }),
   z.object({ type: z.literal('selection-ready'), proof: z.uuid().optional() }),
   z.object({ type: z.literal('selection-confirm'), challenge }),
   z.object({ type: z.literal('selection-cancel'), challenge }),
@@ -88,6 +89,7 @@ export class SelectionRouter {
     const frame = paneFrame.safeParse(raw);
     if (!frame.success) return;
     const message = frame.data;
+    if (message.type === 'selection-suspend') return this.disconnect(socket);
     const pane = this.panes.get(socket);
     if (message.type === 'selection-ready') {
       if (pane) pane.proof = message.proof;

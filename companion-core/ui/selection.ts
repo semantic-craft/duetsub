@@ -58,12 +58,30 @@ export function connectSelection(
     allow.textContent = locale.t('pairAllow');
     cancel.textContent = locale.t('pairCancel');
   }
+  // Codex can keep a closed panel alive as a zero-sized iframe in the transcript.
+  // Revoke just the selection binding. Playback uses the same socket.
+  const collapsed = () => window.innerWidth === 0 || window.innerHeight === 0;
+  let suspended = collapsed();
+  function layout() {
+    if (suspended === collapsed()) return;
+    suspended = !suspended;
+    if (!suspended) return ready();
+    proof = undefined;
+    show(null);
+    socket.sendSelection({ type: 'selection-suspend' });
+  }
   function ready() {
-    if (socket.getStatus() !== 'connected') return;
+    if (suspended || socket.getStatus() !== 'connected') return;
     socket.sendSelection({ type: 'selection-ready', proof });
     proof = undefined;
   }
+  window.addEventListener('resize', layout);
+  document.addEventListener('visibilitychange', layout);
   return {
+    dispose() {
+      window.removeEventListener('resize', layout);
+      document.removeEventListener('visibilitychange', layout);
+    },
     localize: () => show(challenge),
     open(value: unknown) {
       if (typeof value !== 'string') return;
@@ -75,6 +93,8 @@ export function connectSelection(
       else show(null);
     },
     async receive(message: SelectionPaneMessage) {
+      layout();
+      if (suspended) return;
       if (message.type === 'selection-prompt') return show(message.challenge);
       const { requestId, request } = message;
       const result = await applySelection(request, library, current()).catch(() => ({ code: 'FAILED' }));
