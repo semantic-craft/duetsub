@@ -1,4 +1,4 @@
-import { expect, it, onTestFinished } from 'vitest';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CompanionHub } from '../../companion-core/server/hub';
@@ -7,7 +7,8 @@ import {
   PANE_RESOURCE_URI,
 } from '../../companion-core/server/mcp-server';
 import { codex } from '../server/host';
-import { temporaryLibrary } from '../../companion-core/tests/excerpt-fixture';
+import { cite, excerptDirectory, readCitation, saveExcerpt } from '../../companion-core/server/excerpts';
+import { episode, temporaryLibrary } from '../../companion-core/tests/excerpt-fixture';
 import { registerSettings } from '../server/settings';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 async function connect(server: McpServer) {
@@ -65,6 +66,60 @@ it('advertises independent Codex entrypoints, loopback only for live views and n
     expect(JSON.stringify(boot)).not.toContain(hub.getBootstrapPayload().sessionToken);
   }
 });
+it('shows only cited lines and grants the card view only cited replay', async () => {
+  const home = await temporaryLibrary();
+  vi.stubEnv('HOME', home);
+  onTestFinished(() => { vi.unstubAllEnvs(); });
+  const dir = excerptDirectory(home);
+  expect(excerptDirectory()).toBe(dir);
+  const { id, refs } = cite(await saveExcerpt(episode, ['cue-0', 'cue-2'], dir));
+  const hub = new CompanionHub({ sessionFilePath: null });
+  vi.spyOn(hub, 'getAgentHubState').mockReturnValue({
+    ...hub.getAgentHubState(), activeSnapshot: episode,
+  });
+  const dispatch = vi.spyOn(hub, 'dispatchLocalCommand').mockResolvedValue({
+    version: 1, type: 'command-ack', cmdId: 'seek', ok: true, handledAtEpochMs: 1,
+  });
+  const client = await connect(createCompanionMcpServer({
+    hub, adapter: codex, loadPaneHtml: async () => '<html lang="en"></html>',
+  }));
+  const uri = 'ui://duetsub-companion/card.html';
+  const { tools } = await client.listTools();
+  expect(tools.find((tool) => tool.name === 'duetsub_card')?._meta).toMatchObject({
+    ui: { resourceUri: uri },
+  });
+  const card = (lines?: string[]) => client.callTool({ name: 'duetsub_card', arguments: { id, lines } });
+  expect((await card()).isError).toBe(true);
+  expect((await card([refs[1], refs[0]])).isError).toBe(true);
+  expect((await card([refs[1]]))._meta?.duetsub).toMatchObject({
+    id, refs: [refs[1]], lines: [{ id: 'cue-2' }],
+  });
+
+  const { contents: [page] } = await client.readResource({ uri });
+  const view = /data-view="([^"]+)"/.exec('text' in page ? page.text : '')?.[1];
+  const library = (request: object) => client.callTool({
+    name: 'duetsub_library', arguments: { view, request },
+  });
+  for (const request of [{ op: 'list' }, { op: 'delete', id, confirmed: true }]) {
+    expect(await library(request)).toMatchObject({
+      isError: true, _meta: { duetsubError: 'Desktop view required' },
+    });
+  }
+  expect(await library({ op: 'replay', id })).toMatchObject({
+    isError: true, _meta: { duetsubError: '引用不完整' },
+  });
+  expect(await library({ op: 'replay', id, lines: ['cue-2'] })).toMatchObject({
+    isError: true, _meta: { duetsubError: '引用已失效' },
+  });
+  expect(dispatch).not.toHaveBeenCalled();
+  expect(await library({ op: 'replay', id, lines: [refs[1]] })).toMatchObject({
+    _meta: { duetsub: { played: true } },
+  });
+  expect(dispatch).toHaveBeenCalledExactlyOnceWith(
+    { action: 'seek-to', timeMs: 2000 }, expect.objectContaining({ targetTabId: episode.tabId }),
+  );
+});
+
 it('round trips only validated display choices through a separate instance', async () => {
   const file = await temporaryLibrary();
   async function create() {
@@ -85,8 +140,6 @@ it('round trips only validated display choices through a separate instance', asy
     (await (await create()).callTool({ name: 'settings.read', arguments: {} })).structuredContent,
   ).toMatchObject({ values: set });
 });
-import { cite, readCitation, saveExcerpt } from '../../companion-core/server/excerpts';
-import { episode } from '../../companion-core/tests/excerpt-fixture';
 it('cannot expand an attached subset using a guessed cue ID, original UUID or reordered references', async () => {
   const dir = await temporaryLibrary();
   const original = cite(await saveExcerpt(episode, ['cue-0', 'cue-1', 'cue-2', 'cue-3'], dir));
