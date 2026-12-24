@@ -121,6 +121,8 @@ npm run store:build
 
 两个压缩包（含本地开发包 `duetsub-0.6.0-chrome.zip` 与商店上传包 `duetsub-0.6.0-chrome-web-store.zip`）都会写入 `.output/`。
 
+运行 `npm run plugin:package`，在 `.output/` 下分别生成 Antigravity 和 Codex 的桌面插件 ZIP。运行 `npm run verify:desktop -- --portable`，用 Google Chrome 中的模拟播放器和宿主测试两个压缩包。加上 `--reverse` 可让 Codex 先启动。
+
 ## 仓库边界
 
 - `src/` 和 `entrypoints/` 包含 Chrome 扩展运行时代码与共享伴侣协议。

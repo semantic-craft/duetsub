@@ -121,6 +121,8 @@ npm run store:build
 
 Both archives (`duetsub-0.6.0-chrome.zip` for local development and `duetsub-0.6.0-chrome-web-store.zip` for Store upload) are written under `.output/`.
 
+Run `npm run plugin:package` to build separate portable Antigravity and Codex ZIPs in `.output/`. Run `npm run verify:desktop -- --portable` to exercise both archives with a synthetic player and host in Google Chrome. Add `--reverse` to start Codex first.
+
 ## Repository boundaries
 
 - `src/` and `entrypoints/` contain the Chrome extension runtime and shared companion protocol.

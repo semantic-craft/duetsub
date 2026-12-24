@@ -1,0 +1,51 @@
+{
+  "commerce": false,
+  "test_cases": {
+    "positive": [
+      {
+        "description": "Open the transcript in a local thread",
+        "prompt": "Open the DuetSub panel here.",
+        "tools_triggered": "open_duetsub_pane",
+        "expected_behavior": "Show the panel or its disconnected state. Do not change playback."
+      },
+      {
+        "description": "Search saved lines with the player closed",
+        "prompt": "保存した「灯台」のセリフを探して。",
+        "tools_triggered": "duetsub_query",
+        "expected_behavior": "Search local excerpts for 灯台. Return matching lines or report no match without opening a video."
+      },
+      {
+        "description": "Read the current player state",
+        "prompt": "Is the current DuetSub video paused?",
+        "tools_triggered": "duetsub_snapshot",
+        "expected_behavior": "Report the current status or explain that there is no connected player."
+      },
+      {
+        "description": "Pause a connected playing video on request",
+        "prompt": "Pause my current DuetSub video.",
+        "tools_triggered": "duetsub_snapshot, duetsub_act",
+        "expected_behavior": "Check the active session, then pause the playing video once. Do not operate on a missing session."
+      },
+      {
+        "description": "Replay card after attaching lines and removing one from the draft",
+        "prompt": "Make a DuetSub replay card for only the lines still attached to this message.",
+        "tools_triggered": "duetsub_card",
+        "expected_behavior": "Use the attached excerpt ID and surviving line IDs. Do not restore removed lines or start playback."
+      }
+    ],
+    "negative": [
+      {
+        "description": "Generic language question",
+        "prompt": "What is the difference between see and watch?"
+      },
+      {
+        "description": "Translate supplied text",
+        "prompt": "Translate the phrase good morning into Korean."
+      },
+      {
+        "description": "Unrelated project work",
+        "prompt": "Summarize the changes in my current git branch."
+      }
+    ]
+  }
+}
