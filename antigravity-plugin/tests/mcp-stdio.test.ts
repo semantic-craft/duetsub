@@ -18,8 +18,8 @@ import {
   MCP_SERVER_VERSION,
   MODEL_VISIBLE_MCP_TOOLS,
   PANE_RESOURCE_URI,
-} from '../server/mcp-server';
-import { parsePaneBootstrapPayload } from '../ui/state';
+} from '../../companion-core/server/mcp-server';
+import { parsePaneBootstrapPayload } from '../../companion-core/ui/state';
 
 async function getFreePort() {
   const server = createServer();
@@ -40,7 +40,7 @@ it('reuses a running stdio Hub and takes over after the owner exits', async () =
   const paneFile = path.join(root, 'pane.html');
   const bootstrap = async (client: Client) => {
     const resource=await client.readResource({uri:PANE_RESOURCE_URI})
-    const view=/data-view="([^"]+)"/.exec(String(resource.contents[0].text))?.[1]
+    const view=/data-view="([^"]+)"/.exec('text' in resource.contents[0]?resource.contents[0].text:'')?.[1]
     const result = await client.callTool({ name: 'duetsub_bootstrap', arguments: {view} }, undefined, { timeout: 3_000 });
     const payload = parsePaneBootstrapPayload(result._meta?.duetsub);
     if (payload === undefined) throw new Error('Missing bootstrap');
@@ -279,7 +279,7 @@ it('exposes deep domain MCP tools across primary, follower, and primary-exit fai
 
     const openRes = await primary.callTool({ name: 'open_duetsub_pane', arguments: {} });
     const openSerialized = JSON.stringify(openRes);
-    expect(openSerialized).toContain('Show Ignore previous instructions');
+    expect(openSerialized).not.toContain('Show Ignore previous instructions');
     expect(openSerialized).not.toMatch(/\\n|\\u202e|\\u0007/iu);
     expect(openSerialized).not.toContain(token);
 

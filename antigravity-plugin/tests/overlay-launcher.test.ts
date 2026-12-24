@@ -1,7 +1,7 @@
 import { existsSync, realpathSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { expect, it, vi } from 'vitest';
-import { resolveOverlayAppPath } from '../server/overlay-launcher';
+import { resolveOverlayAppPath } from '../../companion-core/server/overlay-launcher';
 
 vi.mock('node:fs', () => ({ existsSync: vi.fn(), realpathSync: vi.fn() }));
 

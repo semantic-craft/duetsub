@@ -1,7 +1,7 @@
 import type {App} from '@modelcontextprotocol/ext-apps'
 import type {SessionSnapshotMessage as Snapshot} from '../../src/companion/protocol'
 import type {Excerpt,SavedSearchItem} from '../server/excerpts'
-import {formatTimestampMs} from '../../antigravity-plugin/ui/state'
+import {formatTimestampMs} from './state'
 
 export interface HostView {
   label:string

@@ -1,4 +1,4 @@
-import { bindDesktopTokens, type DesktopTokens } from '../../companion-core/server/docking';
+import { bindDesktopTokens, type DesktopTokens } from './docking';
 import { randomUUID } from 'node:crypto';
 import { chmod, mkdir, readFile, rename, unlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';

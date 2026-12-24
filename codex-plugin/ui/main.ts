@@ -1,3 +1,3 @@
-import {startPane} from '../../antigravity-plugin/ui/main'
+import {startPane} from '../../companion-core/ui/main'
 import {context} from './context'
 startPane(context)

@@ -62,8 +62,8 @@ async function buildCli() {
 async function buildPaneHtml() {
   const uiDir = path.join(pluginRoot, 'ui');
   const mainEntry = path.join(uiDir, 'entry.ts');
-  const stylesPath = path.join(uiDir, 'styles.css');
-  const templatePath = path.join(uiDir, 'template.html');
+  const stylesPath = path.resolve(pluginRoot,'../companion-core/ui/styles.css');
+  const templatePath = path.resolve(pluginRoot,'../companion-core/ui/template.html');
 
   await assertFilesExist([mainEntry, stylesPath, templatePath]);
 

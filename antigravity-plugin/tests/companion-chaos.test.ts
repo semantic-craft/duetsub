@@ -13,8 +13,8 @@ import {
   dispatchCompanionCommand,
   dispatchCompanionOverlayControl,
   fetchCompanionRuntimeState,
-} from '../server/companion-client';
-import { CompanionHub, type CompanionHubOptions } from '../server/hub';
+} from '../../companion-core/server/companion-client';
+import { CompanionHub, type CompanionHubOptions } from '../../companion-core/server/hub';
 
 const VERSION = COMPANION_PROTOCOL_VERSION;
 const ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;

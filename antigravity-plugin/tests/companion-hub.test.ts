@@ -1,3 +1,4 @@
+import {antigravity} from '../server/host'
 import { issueDesktopBootstrap } from '../../companion-core/server/docking';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
@@ -27,23 +28,23 @@ import {
   extractOutermostAppBundlePath,
   parseLsofPeerPid,
   type BrowserFocusRequest,
-} from '../server/browser-focus';
-import { parsePaneBootstrapPayload } from '../ui/state';
+} from '../../companion-core/server/browser-focus';
+import { parsePaneBootstrapPayload } from '../../companion-core/ui/state';
 import {
   CompanionClientError,
   dispatchCompanionCommand,
   dispatchCompanionOverlayControl,
   fetchCompanionRuntimeState,
-} from '../server/companion-client';
+} from '../../companion-core/server/companion-client';
 import {
   CompanionHub,
   type CompanionHubOptions,
-} from '../server/hub';
-import { probeCompanionSession, resolveDefaultSessionFilePath } from '../server/session-file';
+} from '../../companion-core/server/hub';
+import { probeCompanionSession, resolveDefaultSessionFilePath } from '../../companion-core/server/session-file';
 import {
   PANE_RESOURCE_URI,
   createCompanionMcpServer,
-} from '../server/mcp-server';
+} from '../../companion-core/server/mcp-server';
 
 const VALID_EXTENSION_ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;
 
@@ -1095,6 +1096,7 @@ describe('CompanionHub and MCP App server', () => {
 
     const paneHtml = '<!doctype html><html><body><div id="app"></div></body></html>';
     const mcpServer = createCompanionMcpServer({
+      adapter:antigravity,
       hub,
       loadPaneHtml: async () => paneHtml,
     });
@@ -1165,7 +1167,7 @@ describe('CompanionHub and MCP App server', () => {
     expect(JSON.stringify(openResult.structuredContent).includes(sessionToken)).toBe(false);
 
     const openContentText = JSON.stringify(openResult.content);
-    expect(openContentText).toContain('Andor S02E03');
+    expect(openContentText).not.toContain('Andor S02E03');
     expect(openContentText.includes(sessionToken)).toBe(false);
     expect(openContentText).not.toContain('Hello world');
 
@@ -1173,9 +1175,9 @@ describe('CompanionHub and MCP App server', () => {
       name: 'duetsub_bootstrap',
       arguments: {},
     });
-    expect(bootstrapResult.structuredContent).toEqual(hub.getBootstrapPayload());
+    expect(bootstrapResult.isError).toBe(true);
     expect(parsePaneBootstrapPayload(openResult.structuredContent)).toBeUndefined();
-    expect(parsePaneBootstrapPayload(bootstrapResult.structuredContent)).toEqual(hub.getBootstrapPayload());
+    expect(bootstrapResult._meta?.duetsub).toBeUndefined();
     expect(JSON.stringify(bootstrapResult.content)).not.toContain(sessionToken);
   });
 

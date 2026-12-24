@@ -15,7 +15,7 @@ import {
 import {
   DuetSubPaneController,
   computeVideoDockSlotHeight,
-} from '../ui/main';
+} from '../../companion-core/ui/main';
 import {
   PANE_QUERY_DEFAULT_LIMIT,
   PANE_QUERY_MAX_LIMIT,
@@ -26,7 +26,7 @@ import {
   queryPaneLines,
   type PaneActionPolicyState,
   type PaneAgentAction,
-} from '../ui/selectors';
+} from '../../companion-core/ui/selectors';
 import {
   SCROLL_GUARD_PAUSE_MS,
   buildPaneWsUrl,
@@ -42,7 +42,7 @@ import {
   siteDisplayLabel,
   subtitleDisplayModeLabel,
   type PaneBootstrapPayload,
-} from '../ui/state';
+} from '../../companion-core/ui/state';
 import {
   CompanionPaneWsClient,
   PANE_RECONNECT_DELAYS_MS,
@@ -53,7 +53,7 @@ import {
   type WebSocketCloseEventLike,
   type WebSocketLike,
   type WebSocketMessageEventLike,
-} from '../ui/ws-client';
+} from '../../companion-core/ui/ws-client';
 
 const baseGen: CompanionGeneration = {
   contentGeneration: 1,

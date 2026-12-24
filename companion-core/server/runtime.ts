@@ -55,7 +55,7 @@ function toEndpointCredentials(
   };
 }
 
-export async function runCompanion(adapter: import('../../companion-core/server/surfaces').HostIntegration): Promise<void> {
+export async function runCompanion(adapter: import('./surfaces').HostIntegration): Promise<void> {
   const sessionFilePath = resolveDefaultSessionFilePath();
   const hub = new CompanionHub({
     sessionFilePath,

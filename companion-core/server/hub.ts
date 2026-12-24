@@ -1,6 +1,6 @@
 import {
   bindDesktopTokens, createDesktopTokens, DockOwnership, type DesktopTokens,
-} from '../../companion-core/server/docking';
+} from './docking';
 import { randomBytes, timingSafeEqual } from 'node:crypto';
 import {
   createServer,

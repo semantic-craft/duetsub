@@ -31,6 +31,7 @@ export class DockingController {
     slot.setAttribute('role', 'region');
     document.addEventListener?.('visibilitychange', this.visibility);
     window.addEventListener('pagehide', this.release);
+    window.addEventListener('blur', this.cancelCapture);
     if (typeof IntersectionObserver === 'function') {
       this.observer = new IntersectionObserver((entries) => {
         if (this.active && entries.at(-1)?.isIntersecting === false) this.release();
@@ -51,6 +52,12 @@ export class DockingController {
   }
 
   get active() { return this.pending !== undefined || this.claim !== undefined; }
+
+  // Losing focus before capture cancels the gesture. Once committed,
+  // Chrome is allowed to take temporary focus while opening PiP.
+  private cancelCapture = () => {
+    if (this.pending) this.release();
+  };
 
   private visibility = () => {
     if (document.visibilityState === 'hidden') this.release();
@@ -125,5 +132,6 @@ export class DockingController {
     this.release();
     document.removeEventListener?.('visibilitychange', this.visibility);
     window.removeEventListener('pagehide', this.release);
+    window.removeEventListener('blur', this.cancelCapture);
   }
 }

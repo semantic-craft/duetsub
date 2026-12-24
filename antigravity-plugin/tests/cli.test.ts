@@ -34,9 +34,9 @@ import {
   type CliCompanionClient,
   type CliEnvelope,
 } from '../cli/index';
-import type { AgentErrorCode, AgentRuntimeState } from '../server/agent-domain';
-import { CompanionClientError } from '../server/companion-client';
-import { CompanionHub } from '../server/hub';
+import type { AgentErrorCode, AgentRuntimeState } from '../../companion-core/server/agent-domain';
+import { CompanionClientError } from '../../companion-core/server/companion-client';
+import { CompanionHub } from '../../companion-core/server/hub';
 import { excerptDirectory, querySaved, saveExcerpt } from '../../companion-core/server/excerpts';
 
 const execFileAsync = promisify(execFile);

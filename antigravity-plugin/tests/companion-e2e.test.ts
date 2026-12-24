@@ -20,12 +20,12 @@ import {
   type CompanionContentPortLike,
   type CompanionVideoLike,
 } from '../../src/content/companion-bridge';
-import { CompanionHub } from '../server/hub';
+import { CompanionHub } from '../../companion-core/server/hub';
 import {
   CompanionPaneWsClient,
   type PaneConnectionStatus,
   type WebSocketLike,
-} from '../ui/ws-client';
+} from '../../companion-core/ui/ws-client';
 
 const EXTENSION_ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;
 

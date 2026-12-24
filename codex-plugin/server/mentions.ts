@@ -1,7 +1,7 @@
 import {createHash} from 'node:crypto'
 import {OpenAIMentionSearchResultSchema,OpenAIMentionSearchParamsSchema} from '@openai/mcp-extensions'
-import {querySubtitles,sanitizeUntrustedText,type AgentRuntimeState} from '../../antigravity-plugin/server/agent-domain'
-import type {AgentBackend} from '../../antigravity-plugin/server/mcp-server'
+import {querySubtitles,sanitizeUntrustedText,type AgentRuntimeState} from '../../companion-core/server/agent-domain'
+import type {AgentBackend} from '../../companion-core/server/mcp-server'
 import type {McpServer} from '@modelcontextprotocol/sdk/server/mcp.js'
 export function searchMentions(state:AgentRuntimeState,query:string){
   const snap=state.activeSnapshot

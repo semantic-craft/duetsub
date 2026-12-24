@@ -5,8 +5,20 @@ import {z} from 'zod'
 import {issueDesktopBootstrap} from './docking'
 import {clearExcerpts,deleteExcerpt,querySaved,readExcerpt,previewExcerpt,saveExcerpt} from './excerpts'
 import {resolveReplay} from './replay'
-import type {AgentBackend} from '../../antigravity-plugin/server/mcp-server'
-import type {PaneBootstrapPayload} from '../../antigravity-plugin/server/hub'
+import type {CommandAckMessage,CompanionCommandAction} from '../../src/companion/protocol'
+import type {LocalCommandTarget} from './hub'
+import type {AgentRuntimeState,HubOverlayControlPayload} from './agent-domain'
+export interface AgentBackend {
+  getState(): Promise<AgentRuntimeState> | AgentRuntimeState;
+  dispatchCommand(
+    action: CompanionCommandAction,
+    target?: LocalCommandTarget,
+  ): Promise<CommandAckMessage>;
+  dispatchOverlayControl(control: HubOverlayControlPayload): Promise<void> | void;
+}
+
+
+import type {PaneBootstrapPayload} from './hub'
 
 export type DesktopHost = 'codex'|'antigravity'
 export interface HostIntegration {

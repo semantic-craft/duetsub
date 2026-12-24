@@ -16,7 +16,7 @@ import {
   MAX_TITLE_LENGTH,
   matchesSubtitle,
   sanitizeUntrustedText,
-} from '../../antigravity-plugin/server/agent-domain';
+} from './agent-domain';
 
 export const MAX_EXCERPT_BYTES = 64 * 1024;
 const idPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/u;
@@ -167,12 +167,14 @@ export function previewExcerpt(
   const label = normalized(snapshot.title);
   const title = privateData.test(label) || (snapshot.episodeKey && label.includes(snapshot.episodeKey))
     ? snapshot.siteId : sanitizeUntrustedText(label, MAX_TITLE_LENGTH);
-  const record=excerptSchema.parse({
+  const parsed=excerptSchema.safeParse({
     version: 1, id: randomUUID(), createdAtMs: Date.now(),
     siteId: snapshot.siteId, title, topLang: snapshot.topLang, bottomLang: snapshot.bottomLang,
     episodeDigest: episodeDigest(snapshot), cueFingerprint: fingerprint(lines), lines,
   });
-  if(Buffer.byteLength(JSON.stringify(record))>MAX_EXCERPT_BYTES)throw Error("Too large")
+  if(!parsed.success)throw Error("Excerpt contains invalid or private data.")
+  const record=parsed.data
+  if(Buffer.byteLength(JSON.stringify(record))>MAX_EXCERPT_BYTES)throw Error("Excerpt exceeds 64 KiB.")
   return record
 }
 

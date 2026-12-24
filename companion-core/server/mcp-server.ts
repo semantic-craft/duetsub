@@ -1,6 +1,5 @@
-import {mountDesktop, type HostIntegration} from '../../companion-core/server/surfaces'
-import {querySaved} from '../../companion-core/server/excerpts'
-import {antigravity} from './host'
+import {mountDesktop, type HostIntegration} from './surfaces'
+import {querySaved} from './excerpts'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 
@@ -34,7 +33,7 @@ import type {
   PaneBootstrapPayload,
 } from './hub';
 
-export { PANE_RESOURCE_URI } from '../../companion-core/server/surfaces';
+export { PANE_RESOURCE_URI } from './surfaces';
 export const MCP_SERVER_VERSION = pluginPackage.version;
 export const MODEL_VISIBLE_MCP_TOOLS = [
   'open_duetsub_pane',
@@ -43,18 +42,11 @@ export const MODEL_VISIBLE_MCP_TOOLS = [
   'duetsub_act',
 ] as const;
 
-export interface AgentBackend {
-  getState(): Promise<AgentRuntimeState> | AgentRuntimeState;
-  dispatchCommand(
-    action: CompanionCommandAction,
-    target?: LocalCommandTarget,
-  ): Promise<CommandAckMessage>;
-  dispatchOverlayControl(control: HubOverlayControlPayload): Promise<void> | void;
-}
-
+import type {AgentBackend} from './surfaces'
+export type {AgentBackend} from './surfaces'
 export interface CreateCompanionMcpServerOptions {
   readonly hub: CompanionHub;
-  readonly adapter?: HostIntegration;
+  readonly adapter: HostIntegration;
   readonly loadPaneHtml: (file?: string) => Promise<string>;
   readonly getBootstrapPayload?: () =>
     | Promise<PaneBootstrapPayload>
@@ -260,7 +252,7 @@ export function createCompanionMcpServer(
     version: MCP_SERVER_VERSION,
   });
 
-  mountDesktop(server, options.adapter ?? antigravity, agentBackend, loadPaneHtml, getBootstrapPayload, hub.getBootstrapPayload().port);
+  mountDesktop(server, options.adapter, agentBackend, loadPaneHtml, getBootstrapPayload, hub.getBootstrapPayload().port);
 
   server.registerTool(
     'duetsub_snapshot',

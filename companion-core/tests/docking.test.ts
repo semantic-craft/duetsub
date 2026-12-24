@@ -88,12 +88,18 @@ describe('desktop ownership', () => {
       if (docking) sent.push(docking);
       return true;
     }, changed);
+    const cancelled = ui.request();
+    window.dispatchEvent(new Event('blur'));
+    expect(await cancelled).toBe(false);
+    expect(sent.map((m) => m.kind)).toEqual(['request', 'cancel']);
+    sent.length = 0;
     const request = ui.request();
     const marker = sent[0].marker;
     const frame = { version: 1, type: 'overlay-control' } as const;
     expect(slot.setAttribute).toHaveBeenCalledWith('aria-label', marker);
     ui.receive({ ...frame, docking: { kind: 'accepted', marker, claim: 1 } });
     expect(await request).toBe(true);
+    window.dispatchEvent(new Event('blur'));
     vi.advanceTimersByTime(4000);
     doc.visibilityState = 'hidden';
     doc.dispatchEvent(new Event('visibilitychange'));

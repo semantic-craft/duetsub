@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { evaluateActionPolicy, type AgentRuntimeState } from '../../antigravity-plugin/server/agent-domain';
+import { evaluateActionPolicy, type AgentRuntimeState } from '../server/agent-domain';
 import { deleteExcerpt, saveExcerpt } from '../server/excerpts';
 import { resolveReplay } from '../server/replay';
 import { episode, temporaryLibrary } from './excerpt-fixture';

@@ -20,7 +20,7 @@ import {
   toHubDispatch,
   type AgentAction,
   type AgentRuntimeState,
-} from '../server/agent-domain';
+} from '../../companion-core/server/agent-domain';
 
 function makeLines(count: number): PairedSubtitleLine[] {
   const lines: PairedSubtitleLine[] = [];
@@ -236,7 +236,7 @@ describe('agent-domain', () => {
         locked: false,
         browserPid: 4242,
       });
-      expect(snapshot.availableActions).toEqual(AGENT_ACTION_NAMES);
+      expect(snapshot.availableActions).toEqual(AGENT_ACTION_NAMES.filter(a=>a!=='overlay-dock'&&a!=='overlay-redock'));
 
       const serialized = JSON.stringify(snapshot);
       expect(serialized).not.toContain('sessionToken');
@@ -287,7 +287,6 @@ describe('agent-domain', () => {
         'overlay-show',
         'overlay-hide',
         'overlay-toggle',
-        'overlay-dock',
         'overlay-mode',
         'overlay-lock',
       ]);
@@ -454,7 +453,7 @@ describe('agent-domain', () => {
       ).toMatchObject({ allowed: false, code: 'ACTION_NOT_ALLOWED' });
       expect(
         evaluateActionPolicy({ action: 'overlay-redock' }, pipOnState),
-      ).toEqual({ allowed: true });
+      ).toMatchObject({ allowed: false,code:'ACTION_NOT_ALLOWED' });
 
       expect(
         evaluateActionPolicy({ action: 'pin-tab', tabId: 10 }, pipOffState),
@@ -487,7 +486,6 @@ describe('agent-domain', () => {
         { action: 'overlay-show' },
         { action: 'overlay-hide' },
         { action: 'overlay-toggle' },
-        { action: 'overlay-dock', dockEnabled: false },
         { action: 'overlay-mode', displayMode: 'top-only' },
         { action: 'overlay-lock', locked: true },
       ];

@@ -35,7 +35,7 @@ import {
   type SubtitleQuery,
   type SubtitleQueryData,
   type SubtitleSearchField,
-} from '../server/agent-domain';
+} from '../../companion-core/server/agent-domain';
 import {
   CompanionClientError,
   dispatchCompanionCommand,
@@ -44,11 +44,11 @@ import {
   type CompanionClientOptions,
   type CompanionCommandInput,
   type CompanionEndpointCredentials,
-} from '../server/companion-client';
+} from '../../companion-core/server/companion-client';
 import {
   COMPANION_SESSION_FILE_VERSION,
   resolveDefaultSessionFilePath,
-} from '../server/session-file';
+} from '../../companion-core/server/session-file';
 import type {
   CommandAckMessage,
   SubtitleDisplayMode,

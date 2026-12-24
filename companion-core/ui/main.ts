@@ -1,6 +1,6 @@
-import {mountLibrary,type ViewFactory} from '../../companion-core/ui/library'
+import {mountLibrary,type ViewFactory} from './library'
 import {version} from '../package.json'
-import { DockingController } from '../../companion-core/ui/docking';
+import { DockingController } from './docking';
 import {
   App,
   applyDocumentTheme,
