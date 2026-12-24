@@ -47,44 +47,39 @@ The dedicated **Language** button opens a menu where you can:
 
 The menu is generated from the current title instead of a static all-language catalog. If DuetSub cannot verify ownership or timing, it fails closed and leaves the native subtitles intact.
 
-## Chrome Web Store vs. Antigravity companion features
+## Choose a desktop companion
 
-Install DuetSub from the Chrome Web Store for standalone in-player bilingual subtitles, then optionally pair that same Store install with the open-source companion apps in this repository.
+Chrome owns playback, track selection and translation. The extension works independently. Each companion can run alone or join the same local session. Views share the pinned source, clock and PiP window while keeping scroll position, line selection and language presentation local.
 
-| Capability | Chrome Web Store (standalone in browser) | With Antigravity + GitHub companion (`antigravity-plugin/` + `macos-overlay/`) |
+| Client | Where to open | What to try |
 | --- | --- | --- |
-| Official dual-subtitle pairing on Netflix, Prime Video, Max, Disney+, and YouTube | Included out of the box | Included |
-| Site-tailored in-player controls (`[=] ▾` split button and right-edge floating dock) | Included out of the box | Included |
-| Optional user-configured AI fallback and bottom-line retranslation | Included out of the box | Included |
-| Native browser Picture-in-Picture toggle (video only by browser default) | Included out of the box | Included |
-| Antigravity live bilingual side pane (large active line, click-to-seek, `-5s`, play/pause, tab pin) | Not active until companion is installed | Unlocked via `npm run plugin:install` |
-| Watch-While-Coding DRM PiP auto-docking into Antigravity side pane + 400 ms IDE focus return | Not active until companion is installed | Unlocked on macOS via `antigravity-plugin/` + `DuetSubOverlay.app` |
-| Transparent click-through bilingual captions inside Chrome PiP + outside-frame hover control strip | Not active until companion is installed | Unlocked on macOS via `DuetSubOverlay.app` |
-| Standalone macOS desktop subtitle bar (`⌃⌥D` hide/show, `⌃⌥L` click-through lock) | Not active until companion is installed | Unlocked on macOS via `DuetSubOverlay.app` |
+| Antigravity App | Plugins → DuetSub in the conversation side panel, or DuetSub · 观影 in the sidebar | In an existing project conversation, select lines, preview a question and confirm a separate discussion. Sending leaves the original draft intact and saves no excerpt by itself. |
+| Codex desktop | More tools in a new tab → DuetSub, or Open plugin in the plugin details | Search active dialogue with @, or select lines and attach them to the draft. Confirmation saves the original locally. Remove individual lines before sending and ask for a replay card for the remaining selection. |
 
-### Unlock Antigravity and macOS companion features
-
-Keep your Chrome Web Store extension installed. Clone this repository and install the local companion components:
+Run `npm ci` in the checkout. Choose the installers you need. Use Node.js 22 or later, the corresponding client CLI, macOS command line developer tools and Python 3 for atomic upgrades.
 
 ```bash
-git clone https://github.com/semantic-craft/duetsub.git
-cd duetsub
-npm ci
 npm run plugin:install
-# On macOS 13+ (enables PiP auto-docking, in-PiP transparent bilingual captions, and hover control strip):
+npm run codex:install
 npm run overlay:install
 ```
 
-The local Companion Hub (`127.0.0.1:47821`) authenticates your Store extension automatically and launches `DuetSubOverlay.app --hidden` on demand whenever you open the side pane or enter Picture-in-Picture. When no local companion is running, the extension operates standalone inside the browser player.
+Codex uses the dedicated `duetsub-local` marketplace. If the current desktop window has stale server discovery after CLI installation, disconnect and reconnect DuetSub from plugin details. Allow the local device connection. In Antigravity, restart the plugin's duetsub server from the MCP tab after upgrades. A project exclusion overrides global enablement.
+
+Codex settings order existing language tracks (for example `zh` and `en`) and choose which lines to show. Missing languages are reported. Preferences never request translation or take dock ownership. Only an explicit dock gesture in a visible view can move PiP. If macOS Accessibility is unavailable, position the window manually or grant access to the signed helper and retry. Guarded commands require a compatible extension.
+
+Use the excerpt drawer to search offline, delete or confirm clearing the collection. Both agents can read saved excerpts on request. Each selection is limited to 50 cues, 64 KiB and less than an entire episode. Opening a link reads the selected lines. Replay requires an explicit click and verified matching episode, languages and timing. See [privacy and deletion](PRIVACY.md).
 
 ### Agent control: MCP tools, CLI, and macOS Accessibility
 
 `npm run plugin:install` copies the Antigravity MCP plugin and the `~/.local/bin/duetsub` CLI. Both run independently of the checkout. Use `npm run plugin:install -- --no-cli` to install only the plugin. On macOS, `npm run overlay:install` installs the signed app in `~/Applications`. Replacing an existing plugin or app uses Python 3 for the atomic swap.
 
-- **MCP tools (4 model-visible):** `open_duetsub_pane` (open side pane), `duetsub_snapshot` (sanitized tabs, playback clock, 3-cue window, overlay state, allowed actions), `duetsub_query` (`window`, `search`, or `range` subtitle queries capped at 50 cues), and `duetsub_act` (policy-checked playback, tab, and overlay actions with `dryRun` and episode staleness guards).
+- **Shared MCP tools (Codex also has duetsub_card):** `open_duetsub_pane` (open side pane), `duetsub_snapshot` (sanitized tabs, playback clock, 3-cue window, overlay state, allowed actions), `duetsub_query` (`window`, `search`, or `range` subtitle queries capped at 50 cues), and `duetsub_act` (policy-checked playback, tab, and overlay actions with `dryRun` and episode staleness guards).
 - **Unified CLI (`duetsub`):** `status`, `snapshot`, `query`, and `act` share the same domain engine and loopback client as MCP. Passing `--json` emits `{ ok, code, data, error }` with deterministic exit codes (`0` OK, `2` invalid args, `3` policy denied, `4` Hub unreachable, `5` runtime/command error) and never outputs `sessionToken` or `wsUrl`.
 
 ```bash
+duetsub query --mode saved-search --search harbor --json
+duetsub query --mode saved-get --id "$EXCERPT_ID" --json
 duetsub status --json
 duetsub snapshot --json
 duetsub query --search "harbor" --limit 10 --json
@@ -152,7 +147,9 @@ Both archives (`duetsub-0.5.0-chrome.zip` for local development and `duetsub-0.5
 ## Repository boundaries
 
 - `src/` and `entrypoints/` contain the Chrome extension runtime and shared companion protocol.
-- `antigravity-plugin/` contains the Antigravity MCP side-pane app and loopback WebSocket Hub.
+- `antigravity-plugin/` contains Antigravity integration and the CLI.
+- `codex-plugin/` contains native Codex extensions and packaging.
+- `companion-core/` contains the shared loopback hub, transcript controller and local excerpt storage.
 - `macos-overlay/` contains the standalone SwiftPM macOS `NSPanel` subtitle overlay.
 - `tests/` contains synthetic or minimized fixtures and behavior tests.
 - `research/upstream/` contains selected reference files under their original licenses and recorded provenance.

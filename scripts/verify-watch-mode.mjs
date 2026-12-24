@@ -502,7 +502,10 @@ app.run()
 
     paneWs.send(JSON.stringify({ version: 1, type: 'overlay-control', visible: false }));
     await waitForDiagnostics(diagnosticsFile, (d) => d.isVisible === false);
-    const hiddenSample = await sampleProcess(overlayProc.pid, 600, 2500);
+    // macOS ps reports CPU time in 10 ms ticks. A single tick in 2.5 s
+    // reads as 0.4%, four times the idle budget. Sample two heartbeat
+    // intervals for 0.05 percentage point resolution at the same limit.
+    const hiddenSample = await sampleProcess(overlayProc.pid, 600, 20000);
     const hubSample = await sampleProcess(hubProc.pid, 200, 1500);
     const receivedHiddenAck = paneConn.inbox.some((m) => m.type === 'overlay-control' && m.overlayVisible === false);
     if (!receivedHiddenAck) {

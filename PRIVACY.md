@@ -23,9 +23,15 @@ The manual Official Pair menu contains only machine-verifiable official subtitle
 
 ## Optional local companion sync
 
-When a supported player tab is active, DuetSub probes a local loopback WebSocket (`ws://127.0.0.1:47821`) to pair with an optional open-source DuetSub companion view running on the same computer, such as the Antigravity side pane or the macOS desktop subtitle overlay. When a local companion is connected, the extension exchanges only the active site identifier, content identity, title, selected top and bottom language codes, paired subtitle lines, playback clock and Picture-in-Picture state, and user-initiated playback or tab-focus commands.
+When a supported player tab is active, DuetSub probes a local loopback WebSocket (`ws://127.0.0.1:47821`) to pair with an optional open-source DuetSub companion view running on the same computer, such as Codex, the Antigravity side pane or the macOS desktop subtitle overlay. When a local companion is connected, the extension exchanges only the active site identifier, content identity, title, selected top and bottom language codes, paired subtitle lines, playback clock and Picture-in-Picture state, and user-initiated playback or tab-focus commands.
 
-No companion traffic leaves `127.0.0.1` or reaches any external server. When no local companion process is running on the user's computer, no companion data is transmitted.
+The playback WebSocket is restricted to loopback. On macOS, Codex plugin processes share a per-user local socket. When no local companion process is running on the user's computer, no companion data is transmitted.
+
+## Desktop excerpts and chat
+
+Viewing and previewing lines do not create a history. Saving a selection or confirming “save and attach” writes a private JSON record under `~/Library/Application Support/DuetSub/excerpts/`. It includes a source label, site, languages, times, selected text, creation time, a random ID and matching digests. The record has no chat question, raw episode key, browser address or API key. Files are readable by the local account and are not encrypted by DuetSub. Codex display preferences are stored separately in `~/.duetsub/codex-preferences.json`.
+
+Both agents can read saved excerpts using search and ID lookup, even without a browser. A live query or mention may return current subtitles. Invoking an agent or sending an attachment or discussion makes the selected information available to the host and its model provider under their policies. Removing a draft attachment leaves its local original intact. A rejected attachment after saving can also leave the local copy. Delete an item or confirm clearing the collection in the excerpt drawer. This affects future reads and replay, and does not erase chat history. Browser or plugin uninstallation leaves these desktop files in place.
 
 ## Optional machine translation
 
