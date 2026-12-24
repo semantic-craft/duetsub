@@ -1,7 +1,7 @@
 import { OpenAIExtensions } from '@openai/mcp-extensions/app';
 import type { Excerpt as LocalExcerpt } from '../../companion-core/server/excerpts';
 type Excerpt = LocalExcerpt & { refs?: string[] };
-import { UiError, type ViewFactory } from '../../companion-core/ui/library';
+import { library, UiError, type ViewFactory } from '../../companion-core/ui/library';
 import { parseReference } from './replay';
 import { formatTimestampMs } from '../../companion-core/ui/state';
 
@@ -101,21 +101,34 @@ export const context: ViewFactory = (app, events) => {
       }
     },
     changed,
-    async submit(record) {
-      if (!ext.modelContext) throw new UiError('noDraft');
-      const result = await ext.modelContext.update({ content: blocks(record) });
-      attached = result
-        ? {
-            record,
-            updateId: result.updateId,
-            surviving: new Set(record.lines.map((line) => line.id)),
-          }
-        : undefined;
-      if (!result) {
-        events.remove(record.lines.map((l) => l.id));
-        return 'checkDraft';
-      }
-      return ['attached', record.lines.length] as const;
+    confirm: 'confirmDraft',
+    prepareSubmission({ save, active }) {
+      // A retry belongs to this preview only. Re-read the cited original so deletion wins.
+      let original: { id: string; lines?: string[] } | undefined;
+      return async () => {
+        if (!ext.modelContext) throw new UiError('noDraft');
+        const record: Excerpt = original
+          ? await library(app, { op: 'get', ...original })
+          : await save();
+        if (!active()) return;
+        original ??= { id: record.id, lines: record.refs };
+        const result = await ext.modelContext.update({ content: blocks(record) }).catch(() => {
+          throw new UiError('draftFailed');
+        });
+        if (!active()) return;
+        if (!result) {
+          attached = undefined;
+          events.remove(record.lines.map((l) => l.id));
+          events.notice('checkDraft');
+          return;
+        }
+        attached = {
+          record,
+          updateId: result.updateId,
+          surviving: new Set(record.lines.map((line) => line.id)),
+        };
+        return ['attached', record.lines.length] as const;
+      };
     },
   };
 };

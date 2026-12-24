@@ -14,7 +14,12 @@ export interface HostView {
   >;
   changed?: () => void;
   reset?: () => void;
-  submit: (record: Excerpt, question: string) => Promise<UiText>;
+  confirm: MessageKey;
+  prepareSubmission: (preview: {
+    item: Excerpt;
+    save: () => Promise<Excerpt>;
+    active: () => boolean;
+  }) => (question: string) => Promise<UiText | undefined>;
 }
 export interface ViewEvents {
   locale: UiLocale;
@@ -248,23 +253,19 @@ export function mountLibrary(
     input.oninput = () => {
       question = input.value;
     };
-    const confirm = action(host.question ? 'confirmDiscussion' : 'confirmDraft', () =>
+    const active = () => ticket === revision;
+    const submit = host.prepareSubmission({ item, save: persist, active });
+    const confirm = action(host.confirm, () =>
       run(async () => {
-        if (ticket !== revision) return;
-        if (host.question && !question.trim()) throw new UiError('enterQuestion');
-        const record = host.question ? item : await persist();
-        if (ticket !== revision) return;
+        if (!active()) return;
         try {
-          const status = await host.submit(record, question);
-          if (ticket !== revision) {
-            host.reset?.();
-            return;
-          }
+          const status = await submit(question);
+          if (!active() || !status) return;
           notice(status);
           question = '';
-          if (ticket === revision) close();
-        } catch {
-          notice(host.question ? 'discussionFailed' : 'draftFailed');
+          close();
+        } catch (error) {
+          if (active()) notice(failureKey(error));
         }
       }),
     );
