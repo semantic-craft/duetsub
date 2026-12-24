@@ -66,13 +66,15 @@ import {
 import { scheduleTranslationBatches } from '../mt/scheduling';
 import {
   CompanionContentBridge,
-  isElementInPictureInPicture,
   readCompanionTitle,
-  readVideoPipState,
   resolveCompanionEpisodeKey,
-  toggleNativePictureInPicture,
 } from './companion-bridge';
 import { NativeCaptionVisibility } from './native-captions';
+import {
+  isElementInPictureInPicture,
+  readVideoPipState,
+  toggleNativePictureInPicture,
+} from './native-pip';
 import { createOverlayView, type OverlayView } from './overlay-view';
 import { showPipPrompt, type PipPromptHandle } from './pip-prompt';
 import { resolvePlaybackTimeMs } from './playback-clock';

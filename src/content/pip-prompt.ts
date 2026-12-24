@@ -1,5 +1,5 @@
 import { translate, type UiLanguage } from '../i18n';
-import { toggleNativePictureInPicture } from './companion-bridge';
+import { toggleNativePictureInPicture } from './native-pip';
 
 export const PIP_PROMPT_TIMEOUT_MS = 15_000;
 
