@@ -1,4 +1,5 @@
 {
+  "demo_recording_url": "https://raw.githubusercontent.com/semantic-craft/duetsub/main/store-assets/codex-walkthrough.mp4",
   "commerce": false,
   "test_cases": {
     "positive": [
