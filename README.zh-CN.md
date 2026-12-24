@@ -1,6 +1,6 @@
 # DuetSub · 双语同幕
 
-[English](README.md) | 简体中文
+[English](README.md) | 简体中文 | [日本語（インストール・更新）](docs/releases/v0.6.1.md#日本語) | [한국어(설치 및 업데이트)](docs/releases/v0.6.1.md#한국어)
 
 ## 让 Agent 继续跑，你接着看
 
