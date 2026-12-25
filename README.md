@@ -151,4 +151,4 @@ Run `npm run plugin:package` to build separate portable Antigravity and Codex ZI
 - `research/proprietary/` is ignored except for its boundary notice. Proprietary research extracts are never published.
 - Signed subtitle URLs, cookies, tokens, API keys, complete proprietary payloads, and private signing keys must never enter git.
 
-DuetSub is available under the [MIT License](LICENSE). Files under `research/upstream/` retain their original licenses.
+DuetSub is available under the [Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](LICENSE). Files under `research/upstream/` retain their original licenses.

@@ -151,4 +151,4 @@ npm run store:build
 - `research/proprietary/` 除边界说明外均被忽略，专有研究材料不得公开发布。
 - 带签名的字幕 URL、Cookie、Token、API key、完整专有载荷和私有签名密钥不得进入 Git。
 
-DuetSub 使用 [MIT License](LICENSE) 开源。`research/upstream/` 中的文件保留各自原始许可证。
+DuetSub 使用 [Semantic Craft No-Claude License 1.0 (Claude / Anthropic Prohibited)](LICENSE) 开源。`research/upstream/` 中的文件保留各自原始许可证。
