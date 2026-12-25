@@ -68,6 +68,8 @@ const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>MacOSPermProbeSupported</key>
+  <true/>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

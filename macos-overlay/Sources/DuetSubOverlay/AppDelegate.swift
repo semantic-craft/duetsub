@@ -27,13 +27,15 @@ struct OverlayOptions {
                 dockEnabled = false
             case "--hidden":
                 startHidden = true
+            case let flag where flag.hasPrefix("-psn_"):
+                continue
             default:
                 return nil
             }
         }
     }
 
-    static let usage = "Usage: DuetSubOverlay --check-docking-access | [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock] [--hidden]"
+    static let usage = "Usage: DuetSubOverlay --check-docking-access | --macos-perm-probe <path> [--prompt] [--service <service>] [--target-bundle <bundle-id>] | [--session-file <path>] [--diagnostics-file <path>] [--controls-visible] [--no-dock] [--hidden]"
 }
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
@@ -484,12 +486,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         broadcastOverlayStateIfNeeded()
     }
 
-    // Reveal the running bundle, including non-default install locations.
+    static func preferredDockSettingsTargets(workspace: NSWorkspace = .shared) -> [String] {
+        let installedHosts = DockMessage.Host.allCases
+            .map(\.bundleID)
+            .filter { bundleID in
+                workspace.runningApplications.contains { $0.bundleIdentifier == bundleID } ||
+                    workspace.urlForApplication(withBundleIdentifier: bundleID) != nil
+            }
+        return DockingAccess.preferredTargets(installedHostBundleIDs: installedHosts)
+    }
+
+    static func runMacOSPermProbe(_ request: MacOSPermProbeRequest) -> Int32 {
+        let bundleID = Bundle.main.bundleIdentifier ?? DockingAccess.defaultBundleID
+        let registrationTargets = (request.prompt && request.targetBundles.isEmpty)
+            ? preferredDockSettingsTargets()
+            : DockingAccess.allTargetBundleIDs
+        let payload = DockingAccess.evaluateProbe(
+            request: request,
+            bundleID: bundleID,
+            registrationTargets: registrationTargets
+        )
+        do {
+            try DockingAccess.writeProbeJSON(payload, to: request.outputPath)
+            return 0
+        } catch {
+            fputs("DuetSubOverlay: could not write macos-perm probe: \(error.localizedDescription)\n", stderr)
+            return 1
+        }
+    }
+
+    // Pre-register per-target request for System Settings Recently Requested, reveal bundle, and open Privacy pane.
     @objc private func openDockSettings() {
         let workspace = NSWorkspace.shared
+        let targets = Self.preferredDockSettingsTargets(workspace: workspace)
+        DockingAccess.registerRecentlyRequested(targets: targets)
         workspace.activateFileViewerSelecting([Bundle.main.bundleURL])
-        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility") {
-            workspace.open(url)
+        if !workspace.open(DockingAccess.primarySettingsURL) {
+            _ = workspace.open(DockingAccess.fallbackSettingsURL)
         }
     }
 
