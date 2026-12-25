@@ -2,7 +2,7 @@ import AppKit
 import Darwin
 import DuetSubOverlayCore
 
-let arguments = Array(CommandLine.arguments.dropFirst())
+let arguments = Array(CommandLine.arguments.dropFirst()).filter { !$0.hasPrefix("-psn_") }
 if arguments == ["--help"] || arguments == ["-h"] {
     print(OverlayOptions.usage)
     exit(0)
@@ -13,6 +13,15 @@ if arguments == ["--check-docking-access"] {
         print("\(host.rawValue) + Chrome: \(access.allowed(for: host) ? "allowed" : "not granted")")
     }
     exit(0)
+}
+switch MacOSPermProbeRequest.parse(arguments: arguments) {
+case .success(let probeRequest?):
+    exit(AppDelegate.runMacOSPermProbe(probeRequest))
+case .failure:
+    fputs(OverlayOptions.usage + "\n", stderr)
+    exit(2)
+case .success(nil):
+    break
 }
 guard let options = OverlayOptions(arguments: arguments) else {
     fputs(OverlayOptions.usage + "\n", stderr)
