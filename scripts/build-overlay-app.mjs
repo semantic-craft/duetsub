@@ -68,8 +68,16 @@ const infoPlist = `<?xml version="1.0" encoding="UTF-8"?>
   <string>13.0</string>
   <key>LSUIElement</key>
   <true/>
+  <key>MacOSPermDefaultService</key>
+  <string>ax-target</string>
   <key>MacOSPermProbeSupported</key>
   <true/>
+  <key>MacOSPermTargetBundles</key>
+  <array>
+    <string>com.google.Chrome</string>
+    <string>com.google.antigravity</string>
+    <string>com.openai.codex</string>
+  </array>
   <key>NSHighResolutionCapable</key>
   <true/>
 </dict>

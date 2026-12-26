@@ -138,7 +138,7 @@ public struct MacOSPermProbePayload: Codable, Equatable, Sendable {
 public struct MacOSPermProbeSystemEnvironment {
     public var osVersion: OperatingSystemVersion
     public var processTrusted: () -> Bool
-    public var checkAllApps: (Bool) -> Bool
+    public var checkAllApps: () -> Bool
     public var checkTargets: ([String], Bool) -> Bool
     public var postEventTrusted: () -> Bool
     public var screenRecordingTrusted: () -> Bool
@@ -147,7 +147,7 @@ public struct MacOSPermProbeSystemEnvironment {
     public init(
         osVersion: OperatingSystemVersion = DockingAccess.currentOSVersion(),
         processTrusted: @escaping () -> Bool = { AXIsProcessTrusted() },
-        checkAllApps: ((Bool) -> Bool)? = nil,
+        checkAllApps: (() -> Bool)? = nil,
         checkTargets: (([String], Bool) -> Bool)? = nil,
         postEventTrusted: @escaping () -> Bool = { CGPreflightPostEventAccess() },
         screenRecordingTrusted: @escaping () -> Bool = { CGPreflightScreenCaptureAccess() },
@@ -155,8 +155,8 @@ public struct MacOSPermProbeSystemEnvironment {
     ) {
         self.osVersion = osVersion
         self.processTrusted = processTrusted
-        self.checkAllApps = checkAllApps ?? { prompt in
-            let options = DockingAccess.buildAllApplicationsCheckOptions(prompt: prompt, osVersion: osVersion)
+        self.checkAllApps = checkAllApps ?? {
+            let options = DockingAccess.buildReadOnlyAllApplicationsCheckOptions(osVersion: osVersion)
             return AXIsProcessTrustedWithOptions(options as CFDictionary)
         }
         self.checkTargets = checkTargets ?? { targets, prompt in
@@ -279,12 +279,12 @@ public struct DockingAccess {
         return options
     }
 
-    public static func buildAllApplicationsCheckOptions(
-        prompt: Bool,
+    /// Read-only diagnostic query for `all_apps_trusted` in probe JSON; never prompts for global override (0 red OKs).
+    public static func buildReadOnlyAllApplicationsCheckOptions(
         osVersion: OperatingSystemVersion = currentOSVersion()
     ) -> [String: Any] {
         var options: [String: Any] = [
-            promptOptionKey: prompt
+            promptOptionKey: false
         ]
         if isMacOS273OrLater(osVersion) {
             options[targetBundleIdentifierOptionKey] = targetAllApplicationsValue
@@ -317,19 +317,16 @@ public struct DockingAccess {
         let is273 = isMacOS273OrLater(osVersion)
 
         if request.prompt {
-            if request.service == "ax-all" {
-                _ = environment.checkAllApps(true)
-            } else {
-                let promptTargets = request.targetBundles.isEmpty ? registrationTargets : request.targetBundles
-                _ = environment.checkTargets(promptTargets, true)
-            }
+            // Strictly narrow per-app authorization (0 red OKs): never prompt for global '*' override.
+            let promptTargets = request.targetBundles.isEmpty ? registrationTargets : request.targetBundles
+            _ = environment.checkTargets(promptTargets, true)
         }
 
         let access = DockingAccess(check: environment.checkTargets)
         let antigravityTrusted = access.allowed(for: .antigravity)
         let codexTrusted = access.allowed(for: .codex)
         let procTrusted = environment.processTrusted()
-        let allAppsTrusted = is273 ? environment.checkAllApps(false) : procTrusted
+        let allAppsTrusted = is273 ? environment.checkAllApps() : procTrusted
         let postEventTrusted = environment.postEventTrusted()
         let screenRecording = environment.screenRecordingTrusted()
         let inputMonitoring = environment.inputMonitoringTrusted()
@@ -345,32 +342,16 @@ public struct DockingAccess {
         }
 
         let axState: String
-        if request.service == "ax-all" {
-            if !procTrusted {
-                axState = "denied"
-            } else if is273 {
-                if !allAppsTrusted {
-                    axState = "limited"
-                } else if !postEventTrusted {
-                    axState = "needs_restart"
-                } else {
-                    axState = "granted"
-                }
-            } else {
+        if is273 {
+            if targetTrusted {
                 axState = "granted"
+            } else if procTrusted {
+                axState = "limited"
+            } else {
+                axState = "denied"
             }
         } else {
-            if is273 {
-                if targetTrusted {
-                    axState = "granted"
-                } else if procTrusted {
-                    axState = "limited"
-                } else {
-                    axState = "denied"
-                }
-            } else {
-                axState = procTrusted ? "granted" : "denied"
-            }
+            axState = procTrusted ? "granted" : "denied"
         }
 
         return MacOSPermProbePayload(

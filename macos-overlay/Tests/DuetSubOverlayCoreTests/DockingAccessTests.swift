@@ -121,7 +121,7 @@ final class DockingAccessTests: XCTestCase {
             ["com.google.Chrome", "com.openai.codex"]
         )
 
-        let allApps273 = DockingAccess.buildAllApplicationsCheckOptions(prompt: false, osVersion: macOS273)
+        let allApps273 = DockingAccess.buildReadOnlyAllApplicationsCheckOptions(osVersion: macOS273)
         XCTAssertEqual(allApps273["AXTrustedCheckOptionPrompt"] as? Bool, false)
         XCTAssertEqual(allApps273["AXTrustedCheckOptionTargetBundleIdentifier"] as? String, "*")
     }
@@ -198,7 +198,7 @@ final class DockingAccessTests: XCTestCase {
         let envGrantedAntigravity = MacOSPermProbeSystemEnvironment(
             osVersion: macOS2731,
             processTrusted: { true },
-            checkAllApps: { _ in false },
+            checkAllApps: { false },
             checkTargets: { ids, prompt in
                 if prompt { promptedTargets.append(ids) }
                 return Set(ids).isSubset(of: grantedTargets)
@@ -265,7 +265,7 @@ final class DockingAccessTests: XCTestCase {
         let envDenied = MacOSPermProbeSystemEnvironment(
             osVersion: macOS2731,
             processTrusted: { false },
-            checkAllApps: { _ in false },
+            checkAllApps: { false },
             checkTargets: { _, _ in false },
             postEventTrusted: { false },
             screenRecordingTrusted: { false },
@@ -279,25 +279,19 @@ final class DockingAccessTests: XCTestCase {
         XCTAssertEqual(deniedPayload.ax_state, "denied")
         XCTAssertFalse(deniedPayload.target_trusted)
 
-        // Explicit ax-all service evaluates 4-state including needs_restart.
-        let envNeedsRestart = MacOSPermProbeSystemEnvironment(
-            osVersion: macOS2731,
-            processTrusted: { true },
-            checkAllApps: { _ in true },
-            checkTargets: { _, _ in true },
-            postEventTrusted: { false },
-            screenRecordingTrusted: { true },
-            inputMonitoringTrusted: { true }
-        )
-        let needsRestartPayload = DockingAccess.evaluateProbe(
-            request: MacOSPermProbeRequest(outputPath: probeFile.path, service: "ax-all"),
+        // Even if a caller passes --service ax-all --prompt, DuetSubOverlay strictly stays on narrow per-target
+        // registration (0 red OKs) and evaluates narrow target scope without global PostEvent restart gates.
+        promptedTargets.removeAll()
+        let narrowEvenUnderAxAll = DockingAccess.evaluateProbe(
+            request: MacOSPermProbeRequest(outputPath: probeFile.path, prompt: true, service: "ax-all"),
             bundleID: "com.duetsub.overlay",
-            environment: envNeedsRestart
+            registrationTargets: ["com.google.Chrome", "com.google.antigravity"],
+            environment: envGrantedAntigravity
         )
-        XCTAssertEqual(needsRestartPayload.ax_state, "needs_restart")
-        XCTAssertTrue(needsRestartPayload.all_apps_trusted)
-        XCTAssertTrue(needsRestartPayload.screen_recording)
-        XCTAssertTrue(needsRestartPayload.input_monitoring)
+        XCTAssertEqual(promptedTargets, [["com.google.Chrome", "com.google.antigravity"]])
+        XCTAssertEqual(narrowEvenUnderAxAll.ax_state, "granted")
+        XCTAssertFalse(narrowEvenUnderAxAll.all_apps_trusted)
+        XCTAssertTrue(narrowEvenUnderAxAll.target_trusted)
     }
 
     func testCompiledCLIProbeWritesValidJSONAndRejectsMalformedArgs() throws {
