@@ -774,4 +774,37 @@ describe('scripts/install-chrome.mjs', () => {
     expect(readFileSync(path.join(unmanagedTarget, 'keep.txt'), 'utf8')).toBe('precious\n');
     expect(findStageLeftovers(work)).toEqual([]);
   });
+
+  it('allows --force migration when target is a symlink pointing directly to source, and blocks source-nested symlink targets', () => {
+    const work = makeTempDir();
+    const source = path.join(work, 'source-chrome');
+    const elsewhere = path.join(work, 'elsewhere');
+    createValidExtensionDir(source, { version: '0.7.0', backgroundCode: 'console.log("src");\n' });
+    mkdirSync(elsewhere, { recursive: true });
+
+    // Case 1: target is an external symlink pointing to source (legacy link migration)
+    const linkToSource = path.join(work, 'Chrome');
+    symlinkSync(source, linkToSource);
+
+    // Without --force: reports symlink target refusal (not misleading path overlap)
+    const refused = runInstaller(['--source', source, '--target', linkToSource]);
+    expect(refused.status).not.toBe(0);
+    expect(refused.stderr).toMatch(/symlink/i);
+    expect(refused.stderr).not.toMatch(/cannot be inside/i);
+    expect(lstatSync(linkToSource).isSymbolicLink()).toBe(true);
+
+    // With --force: atomically replaces symlink with independent real copy without damaging source
+    const migrated = runInstaller(['--source', source, '--target', linkToSource, '--force']);
+    expect(migrated.status, migrated.stderr).toBe(0);
+    expect(lstatSync(linkToSource).isSymbolicLink()).toBe(false);
+    expect(lstatSync(linkToSource).isDirectory()).toBe(true);
+    expect(readFileSync(path.join(linkToSource, 'background.js'), 'utf8')).toBe('console.log("src");\n');
+    expect(readFileSync(path.join(source, 'background.js'), 'utf8')).toBe('console.log("src");\n');
+    expect(findStageLeftovers(work)).toEqual([]);
+
+    // Case 2: target is a symlink nested inside source pointing elsewhere — assertNoPathOverlap must throw
+    const nestedLink = path.join(source, 'link-out');
+    symlinkSync(elsewhere, nestedLink);
+    expect(() => installer.assertNoPathOverlap(source, nestedLink)).toThrow(/cannot be inside source/i);
+  });
 });

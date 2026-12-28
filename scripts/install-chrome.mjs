@@ -29,9 +29,15 @@ function canonicalizePath(p) {
   }
 }
 
+function canonicalTargetEntry(p) {
+  const abs = path.resolve(p);
+  const parent = path.dirname(abs);
+  return parent === abs ? abs : path.join(canonicalizePath(parent), path.basename(abs));
+}
+
 export function assertNoPathOverlap(sourceDir, targetDir) {
   const inside = (a, b, r = path.relative(a, b)) => r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
-  const [realSrc, realDst] = [canonicalizePath(sourceDir), canonicalizePath(targetDir)];
+  const [realSrc, realDst] = [canonicalizePath(sourceDir), canonicalTargetEntry(targetDir)];
   if (inside(realSrc, realDst)) throw new Error(`Target ${targetDir} cannot be inside source ${sourceDir}`);
   if (inside(realDst, realSrc)) throw new Error(`Source ${sourceDir} cannot be inside target ${targetDir}`);
 }
