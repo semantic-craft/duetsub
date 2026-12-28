@@ -14,6 +14,7 @@
     "check": "tsc --noEmit && tsc -p antigravity-plugin/tsconfig.json --noEmit && tsc -p codex-plugin/tsconfig.json --noEmit",
     "plugin:build": "node antigravity-plugin/scripts/build.mjs && node codex-plugin/scripts/build.mjs",
     "plugin:install": "node antigravity-plugin/scripts/install-local.mjs",
+    "chrome:install": "node scripts/install-chrome.mjs",
     "overlay:build-app": "node scripts/build-overlay-app.mjs",
     "overlay:install": "node scripts/build-overlay-app.mjs --install",
     "verify:agent-e2e": "node scripts/verify-agent-e2e.mjs",
