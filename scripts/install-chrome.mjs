@@ -1,466 +1,239 @@
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import {
-  copyFileSync,
-  lstatSync,
-  mkdirSync,
-  mkdtempSync,
-  readdirSync,
-  readFileSync,
-  readlinkSync,
-  realpathSync,
-  rmSync,
-} from 'node:fs';
+import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
 import { publishStaged } from './publish-staged.mjs';
 
 export const EXPECTED_EXTENSION_ID = 'nopbidmmkeonplhniidecfeibhnanmig';
 
-const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(scriptDir, '..');
-const realRepoRoot = safeRealpath(repoRoot);
+const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const realRepoRoot = canonicalizePath(repoRoot);
+const TEXT_EXTS = new Set(['.json', '.js', '.mjs', '.cjs', '.html', '.css']);
+const WXT_DIRS = new Set(['_locales', '_metadata', 'assets', 'chunks', 'content-scripts', 'icon', 'icons']);
+const FORBIDDEN_MARKERS = new Set(['.git', 'package.json', 'excerpts']);
+const isForbidden = (rel) => /\.(?:map|pem|key)$/iu.test(rel) || /(^|\/)\.env(?:\.|$)/iu.test(rel);
+const isPlainObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+const assertList = (v, msg) => { if (!Array.isArray(v)) throw new Error(msg); return v; };
+const hasPathLeak = (text) =>
+  text.includes(repoRoot) || (realRepoRoot !== repoRoot && text.includes(realRepoRoot)) || /\/Volumes\/[^/\s]+/u.test(text);
 
-const TEXT_EXTENSIONS = new Set(['.json', '.js', '.mjs', '.cjs', '.html', '.css']);
-const ALLOWED_TOP_LEVEL_DIRS = new Set([
-  '_locales',
-  '_metadata',
-  'assets',
-  'chunks',
-  'content-scripts',
-  'icons',
-]);
-const ALLOWED_TOP_LEVEL_FILE_RE =
-  /^(?:manifest\.json|\.DS_Store|[^./\\][^/\\]*\.(?:html|js|mjs|cjs|css))$/u;
-
-function safeRealpath(targetPath) {
-  try {
-    return realpathSync(targetPath);
-  } catch {
-    return targetPath;
+function canonicalizePath(p) {
+  const tail = [];
+  for (let cur = path.resolve(p); ; cur = path.dirname(cur)) {
+    try { return path.join(fs.realpathSync(cur), ...tail.reverse()); } catch {}
+    if (path.dirname(cur) === cur) return path.join(cur, ...tail.reverse());
+    tail.push(path.basename(cur));
   }
 }
 
-export function defaultChromeDir(
-  platform = process.platform,
-  env = process.env,
-  homeDir = os.homedir(),
-) {
-  const p = platform === 'win32' ? path.win32 : path.posix;
-  if (platform === 'darwin') {
-    return p.join(homeDir, 'Library', 'Application Support', 'DuetSub', 'Chrome');
-  }
-  if (platform === 'win32') {
-    const base = env.LOCALAPPDATA?.trim() || p.join(homeDir, 'AppData', 'Local');
-    return p.join(base, 'DuetSub', 'Chrome');
-  }
-  const base = env.XDG_DATA_HOME?.trim() || p.join(homeDir, '.local', 'share');
-  return p.join(base, 'duetsub', 'chrome-mv3');
+export function assertNoPathOverlap(sourceDir, targetDir) {
+  const inside = (a, b, r = path.relative(a, b)) => r === '' || (r !== '..' && !r.startsWith(`..${path.sep}`) && !path.isAbsolute(r));
+  const [realSrc, realDst] = [canonicalizePath(sourceDir), canonicalizePath(targetDir)];
+  if (inside(realSrc, realDst)) throw new Error(`Target ${targetDir} cannot be inside source ${sourceDir}`);
+  if (inside(realDst, realSrc)) throw new Error(`Source ${sourceDir} cannot be inside target ${targetDir}`);
+}
+
+export function defaultChromeDir(platform = process.platform, env = process.env, homeDir = os.homedir()) {
+  if (platform === 'darwin') return path.posix.join(homeDir, 'Library', 'Application Support', 'DuetSub', 'Chrome');
+  if (platform === 'linux') return path.posix.join(env.XDG_DATA_HOME?.trim() || path.posix.join(homeDir, '.local', 'share'), 'duetsub', 'chrome-mv3');
+  throw new Error(`Unsupported platform "${platform}": install-chrome supports macOS (darwin) and Linux only`);
 }
 
 export function extensionId(publicKey) {
-  return createHash('sha256')
-    .update(Buffer.from(publicKey, 'base64'))
-    .digest('hex')
-    .slice(0, 32)
-    .replace(/[0-9a-f]/gu, (digit) =>
-      String.fromCharCode('a'.charCodeAt(0) + Number.parseInt(digit, 16)),
-    );
+  return createHash('sha256').update(Buffer.from(publicKey, 'base64')).digest('hex').slice(0, 32)
+    .replace(/[0-9a-f]/gu, (d) => String.fromCharCode(97 + Number.parseInt(d, 16)));
 }
 
-function parseArgs(argv) {
-  const opts = {
-    installOnly: false,
-    dryRun: false,
-    force: false,
-    target: null,
-    source: null,
-    help: false,
+export function parseCliArgs(argv) {
+  const { values } = parseArgs({
+    args: argv, strict: true, allowPositionals: false,
+    options: {
+      'install-only': { type: 'boolean', default: false }, 'dry-run': { type: 'boolean', default: false },
+      force: { type: 'boolean', default: false }, help: { type: 'boolean', short: 'h', default: false },
+      target: { type: 'string' }, source: { type: 'string' },
+    },
+  });
+  const dir = (name, val) => {
+    if (val === undefined) return null;
+    const t = val.trim();
+    if (!t || t.startsWith('-')) throw new Error(`--${name} requires a non-empty directory path`);
+    return t;
   };
-
-  for (let i = 0; i < argv.length; i += 1) {
-    const arg = argv[i];
-    if (arg === '--install-only') {
-      opts.installOnly = true;
-    } else if (arg === '--dry-run') {
-      opts.dryRun = true;
-    } else if (arg === '--force') {
-      opts.force = true;
-    } else if (arg === '--help' || arg === '-h') {
-      opts.help = true;
-    } else if (arg === '--target' || arg.startsWith('--target=')) {
-      const val = arg === '--target' ? argv[++i] : arg.slice('--target='.length);
-      if (!val || !val.trim() || (arg === '--target' && val.startsWith('-'))) {
-        throw new Error('--target requires a non-empty directory path');
-      }
-      opts.target = val.trim();
-    } else if (arg === '--source' || arg.startsWith('--source=')) {
-      const val = arg === '--source' ? argv[++i] : arg.slice('--source='.length);
-      if (!val || !val.trim() || (arg === '--source' && val.startsWith('-'))) {
-        throw new Error('--source requires a non-empty directory path');
-      }
-      opts.source = val.trim();
-    } else {
-      throw new Error(`Unknown argument: ${arg}`);
-    }
-  }
-
-  return opts;
-}
-
-function isDarwinRootSystemSymlink(candidatePath) {
-  if (process.platform !== 'darwin') return false;
-  if (candidatePath !== '/tmp' && candidatePath !== '/var' && candidatePath !== '/etc') {
-    return false;
-  }
-  try {
-    return readlinkSync(candidatePath) === `private${candidatePath}`;
-  } catch {
-    return false;
-  }
+  return { installOnly: values['install-only'], dryRun: values['dry-run'], force: values.force, help: values.help, target: dir('target', values.target), source: dir('source', values.source) };
 }
 
 function assertNoSymlinkAncestors(targetPath) {
   const parentDir = path.dirname(targetPath);
-  if (parentDir === targetPath) {
-    throw new Error(`Refusing to install at filesystem root: ${targetPath}`);
-  }
-
-  const parsed = path.parse(parentDir);
-  const rest = parentDir.slice(parsed.root.length);
-  const segments = rest.split(path.sep).filter(Boolean);
-
-  let current = parsed.root;
-  for (let i = 0; i < segments.length; i += 1) {
-    current = path.join(current, segments[i]);
-    const stat = lstatSync(current, { throwIfNoEntry: false });
-    if (!stat) break;
-    if (stat.isSymbolicLink()) {
-      if (i === 0 && isDarwinRootSystemSymlink(current)) {
-        continue;
-      }
-      throw new Error(`Refusing to install through symlink parent: ${current}`);
+  if (parentDir === targetPath) throw new Error(`Refusing to install at filesystem root: ${targetPath}`);
+  const { root } = path.parse(parentDir);
+  let cur = root;
+  for (const [i, seg] of parentDir.slice(root.length).split(path.sep).filter(Boolean).entries()) {
+    const st = fs.lstatSync((cur = path.join(cur, seg)), { throwIfNoEntry: false });
+    if (!st) break;
+    if (st.isSymbolicLink()) {
+      if (i === 0 && process.platform === 'darwin' && /^\/(?:tmp|var|etc)$/.test(cur) && fs.readlinkSync(cur) === `private${cur}`) continue;
+      throw new Error(`Refusing to install through symlink parent: ${cur}`);
     }
-    if (!stat.isDirectory()) {
-      throw new Error(`Target parent is not a directory: ${current}`);
-    }
+    if (!st.isDirectory()) throw new Error(`Target parent is not a directory: ${cur}`);
   }
 }
 
-function assertNoPathOverlap(sourceDir, targetDir) {
-  const relTarget = path.relative(sourceDir, targetDir);
-  if (relTarget === '' || (!relTarget.startsWith('..') && !path.isAbsolute(relTarget))) {
-    throw new Error(`Target ${targetDir} cannot be inside source ${sourceDir}`);
-  }
-  const relSource = path.relative(targetDir, sourceDir);
-  if (relSource === '' || (!relSource.startsWith('..') && !path.isAbsolute(relSource))) {
-    throw new Error(`Source ${sourceDir} cannot be inside target ${targetDir}`);
-  }
+function normalizeManifestPath(raw, field) {
+  const bad = typeof raw !== 'string' || !raw || raw.trim() !== raw || raw.endsWith('/') ||
+    /[\\\0]/u.test(raw) || path.posix.isAbsolute(raw) || /^[A-Za-z]:/u.test(raw) || raw.split('/').includes('..');
+  const norm = bad ? '' : path.posix.normalize(raw);
+  if (bad || !norm || norm === '.' || norm === '..' || norm.startsWith('../')) throw new Error(`Invalid or unsafe manifest path for ${field}: ${String(raw)}`);
+  return norm;
 }
 
-function isForbiddenRelPath(relPosixPath) {
-  return (
-    /\.(?:map|pem|key)$/iu.test(relPosixPath) ||
-    /(^|\/)\.env(?:\.|$)/iu.test(relPosixPath)
-  );
-}
-
-function isAllowedManagedEntry(relPosixPath, isDirectory) {
-  if (isForbiddenRelPath(relPosixPath)) return false;
-
-  const segments = relPosixPath.split('/');
-  const [top, ...rest] = segments;
-
-  if (rest.length === 0) {
-    return isDirectory ? ALLOWED_TOP_LEVEL_DIRS.has(top) : ALLOWED_TOP_LEVEL_FILE_RE.test(top);
+function extractDeclaredPaths(m) {
+  const paths = new Set();
+  const add = (raw, field) => paths.add(normalizeManifestPath(raw, field));
+  add(m.background?.service_worker, 'background.service_worker');
+  add(m.options_ui?.page, 'options_ui.page');
+  if (m.action?.default_popup !== undefined) add(m.action.default_popup, 'action.default_popup');
+  if (m.icons !== undefined) {
+    if (!isPlainObj(m.icons)) throw new Error('Invalid manifest icons');
+    Object.values(m.icons).forEach((p) => add(p, 'icons'));
   }
-
-  if (!ALLOWED_TOP_LEVEL_DIRS.has(top)) return false;
-
-  const leaf = rest[rest.length - 1];
-  for (let i = 0; i < rest.length; i += 1) {
-    const seg = rest[i];
-    if (seg.startsWith('.') && !(i === rest.length - 1 && !isDirectory && seg === '.DS_Store')) {
-      return false;
-    }
+  for (const cs of m.content_scripts === undefined ? [] : assertList(m.content_scripts, 'Invalid content_scripts')) {
+    if (!isPlainObj(cs)) throw new Error('Invalid content_scripts entry');
+    for (const k of ['js', 'css']) if (cs[k] !== undefined) assertList(cs[k], `Invalid content_scripts.${k}`).forEach((p) => add(p, `content_scripts.${k}`));
   }
-
-  if (isDirectory) {
-    if (top === '_locales') {
-      return rest.length === 1 && /^[A-Za-z0-9_-]+$/u.test(rest[0]);
-    }
-    return true;
+  if (m.default_locale !== undefined) {
+    if (typeof m.default_locale !== 'string' || !/^[A-Za-z0-9_-]+$/u.test(m.default_locale)) throw new Error('Invalid manifest default_locale');
+    add(`_locales/${m.default_locale}/messages.json`, 'default_locale');
   }
-
-  if (leaf === '.DS_Store') return true;
-
-  switch (top) {
-    case '_locales':
-      return rest.length === 2 && leaf === 'messages.json';
-    case '_metadata':
-      return /\.json$/iu.test(leaf);
-    case 'chunks':
-    case 'content-scripts':
-      return /\.(?:js|mjs|css)$/iu.test(leaf);
-    case 'icons':
-      return /\.(?:png|svg|webp|ico)$/iu.test(leaf);
-    case 'assets':
-      return /\.(?:js|mjs|css|png|svg|webp|ico|woff2?|wasm)$/iu.test(leaf);
-    default:
-      return false;
-  }
+  return paths;
 }
 
 export function validateManifest(dirPath, { expectedVersion } = {}) {
   const manifestPath = path.join(dirPath, 'manifest.json');
-  const manifestStat = lstatSync(manifestPath, { throwIfNoEntry: false });
-  if (!manifestStat || !manifestStat.isFile()) {
-    throw new Error(`Missing regular manifest.json in ${dirPath}`);
+  if (!fs.lstatSync(manifestPath, { throwIfNoEntry: false })?.isFile()) throw new Error(`Missing regular manifest.json in ${dirPath}`);
+  const m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+  if (!isPlainObj(m)) throw new Error('manifest.json must be a JSON object');
+  if (m.manifest_version !== 3) throw new Error(`manifest_version must be 3, got ${String(m.manifest_version)}`);
+  if (typeof m.key !== 'string' || !m.key.trim()) throw new Error('manifest.json is missing required stable manifest.key (do not install a store build)');
+  const id = extensionId(m.key);
+  if (id !== EXPECTED_EXTENSION_ID) throw new Error(`manifest.key resolves to ${id}, expected ${EXPECTED_EXTENSION_ID}`);
+  if (typeof m.version !== 'string' || !m.version.trim()) throw new Error('manifest.json is missing version');
+  if (expectedVersion !== undefined && m.version !== expectedVersion) throw new Error(`manifest.json version (${m.version}) does not match package.json version (${expectedVersion})`);
+  const declaredFiles = extractDeclaredPaths(m);
+  for (const rel of declaredFiles) {
+    let cur = dirPath;
+    const parts = rel.split('/');
+    for (const [i, part] of parts.entries()) {
+      const st = fs.lstatSync((cur = path.join(cur, part)), { throwIfNoEntry: false });
+      if (!st || st.isSymbolicLink() || (i < parts.length - 1 ? !st.isDirectory() : !st.isFile())) throw new Error(`Manifest declared file missing or invalid: ${rel}`);
+    }
   }
-
-  let manifest;
-  try {
-    manifest = JSON.parse(readFileSync(manifestPath, 'utf8'));
-  } catch (err) {
-    throw new Error(`Invalid manifest.json in ${dirPath}: ${err instanceof Error ? err.message : String(err)}`);
-  }
-
-  if (!manifest || typeof manifest !== 'object' || Array.isArray(manifest)) {
-    throw new Error('manifest.json must be a JSON object');
-  }
-  if (manifest.manifest_version !== 3) {
-    throw new Error(`manifest_version must be 3, got ${String(manifest.manifest_version)}`);
-  }
-  if (typeof manifest.key !== 'string' || manifest.key.trim().length === 0) {
-    throw new Error('manifest.json is missing required stable manifest.key (do not install a store build)');
-  }
-
-  const id = extensionId(manifest.key);
-  if (id !== EXPECTED_EXTENSION_ID) {
-    throw new Error(
-      `manifest.key resolves to extension ID ${id}, expected ${EXPECTED_EXTENSION_ID}`,
-    );
-  }
-
-  if (typeof manifest.version !== 'string' || manifest.version.trim().length === 0) {
-    throw new Error('manifest.json is missing a non-empty version');
-  }
-
-  if (expectedVersion !== undefined && manifest.version !== expectedVersion) {
-    throw new Error(
-      `manifest.json version (${manifest.version}) does not match package.json version (${expectedVersion})`,
-    );
-  }
-
-  return { version: manifest.version, id };
+  return { version: m.version, id, declaredFiles };
 }
 
-export function isManagedChromeInstall(targetDir) {
+export function isManagedChromeInstall(targetDir, stageFiles = null) {
   try {
-    validateManifest(targetDir);
-
-    const walk = (currentDir) => {
-      for (const name of readdirSync(currentDir)) {
-        const fullPath = path.join(currentDir, name);
-        const stat = lstatSync(fullPath);
-        if (stat.isSymbolicLink()) return false;
-        if (!stat.isFile() && !stat.isDirectory()) return false;
-
-        const relPosix = path.relative(targetDir, fullPath).replaceAll('\\', '/');
-        if (!isAllowedManagedEntry(relPosix, stat.isDirectory())) {
-          return false;
-        }
-        if (stat.isDirectory() && !walk(fullPath)) {
-          return false;
-        }
+    const root = fs.lstatSync(targetDir, { throwIfNoEntry: false });
+    if (!root || root.isSymbolicLink() || !root.isDirectory()) return false;
+    const allowedFiles = new Set(['manifest.json', ...validateManifest(targetDir).declaredFiles, ...(stageFiles ?? [])]);
+    const allowedDirs = new Set();
+    for (const rel of allowedFiles) for (let d = path.posix.dirname(rel); d && d !== '.'; d = path.posix.dirname(d)) allowedDirs.add(d);
+    const walk = (dir) => {
+      for (const name of fs.readdirSync(dir)) {
+        const full = path.join(dir, name);
+        const st = fs.lstatSync(full);
+        const rel = path.relative(targetDir, full).replaceAll('\\', '/');
+        const dsStore = st.isFile() && name === '.DS_Store';
+        if (st.isSymbolicLink() || (!st.isFile() && !st.isDirectory()) || FORBIDDEN_MARKERS.has(name)) return false;
+        if (isForbidden(rel) || (name.startsWith('.') && !dsStore)) return false;
+        const top = rel.split('/')[0];
+        if (st.isDirectory()) { if ((!WXT_DIRS.has(top) && !allowedDirs.has(rel)) || !walk(full)) return false; }
+        else if (!dsStore && !allowedFiles.has(rel) && !(rel.includes('/') && WXT_DIRS.has(top))) return false;
       }
       return true;
     };
-
     return walk(targetDir);
-  } catch {
-    return false;
-  }
+  } catch { return false; }
 }
 
-function checkDestination(targetDir, force) {
+function checkDestination(targetDir, force, stageFiles = null, preBuild = false) {
   assertNoSymlinkAncestors(targetDir);
-
-  const existing = lstatSync(targetDir, { throwIfNoEntry: false });
+  const existing = fs.lstatSync(targetDir, { throwIfNoEntry: false });
   if (!existing || force) return;
-
-  if (existing.isSymbolicLink()) {
-    throw new Error(
-      `Refusing to overwrite symlink target ${targetDir}; re-run with --force to replace it.`,
-    );
-  }
-  if (!existing.isDirectory() || !isManagedChromeInstall(targetDir)) {
-    throw new Error(
-      `Refusing to overwrite unmanaged destination ${targetDir}; re-run with --force to replace it.`,
-    );
-  }
+  if (existing.isSymbolicLink()) throw new Error(`Refusing to overwrite symlink target ${targetDir}; re-run with --force to replace it.`);
+  const unmanaged = () => new Error(`Refusing to overwrite unmanaged destination ${targetDir}; re-run with --force to replace it.`);
+  if (!existing.isDirectory()) throw unmanaged();
+  if (preBuild) { try { validateManifest(targetDir); return; } catch { throw unmanaged(); } }
+  if (!isManagedChromeInstall(targetDir, stageFiles)) throw unmanaged();
 }
 
 function copyAndValidateSource(sourceDir, stageDir) {
-  const sourceStat = lstatSync(sourceDir, { throwIfNoEntry: false });
-  if (!sourceStat) {
-    throw new Error(`Source directory does not exist: ${sourceDir}`);
-  }
-  if (sourceStat.isSymbolicLink()) {
-    throw new Error(`Refusing symlink source directory: ${sourceDir}`);
-  }
-  if (!sourceStat.isDirectory()) {
-    throw new Error(`Source path is not a directory: ${sourceDir}`);
-  }
-
-  mkdirSync(stageDir, { recursive: true });
-
-  const copyTree = (currentSrc, currentDest) => {
-    for (const name of readdirSync(currentSrc)) {
-      const srcPath = path.join(currentSrc, name);
-      const destPath = path.join(currentDest, name);
-      const relPosix = path.relative(sourceDir, srcPath).replaceAll('\\', '/');
-      const stat = lstatSync(srcPath);
-
-      if (stat.isSymbolicLink()) {
-        throw new Error(`Symlink in source extension: ${relPosix}`);
-      }
-      if (isForbiddenRelPath(relPosix)) {
-        throw new Error(`Forbidden file in extension source: ${relPosix}`);
-      }
-      if (stat.isDirectory()) {
-        mkdirSync(destPath, { recursive: true });
-        copyTree(srcPath, destPath);
-      } else if (stat.isFile()) {
-        copyFileSync(srcPath, destPath);
-      } else {
-        throw new Error(`Unsupported file type in extension source: ${relPosix}`);
-      }
+  const st0 = fs.lstatSync(sourceDir, { throwIfNoEntry: false });
+  if (!st0) throw new Error(`Source directory does not exist: ${sourceDir}`);
+  if (st0.isSymbolicLink()) throw new Error(`Refusing symlink source directory: ${sourceDir}`);
+  if (!st0.isDirectory()) throw new Error(`Source path is not a directory: ${sourceDir}`);
+  if (stageDir) fs.mkdirSync(stageDir, { recursive: true });
+  const files = new Set();
+  const walk = (srcDir, destDir) => {
+    for (const name of fs.readdirSync(srcDir)) {
+      const srcPath = path.join(srcDir, name);
+      const destPath = destDir ? path.join(destDir, name) : null;
+      const rel = path.relative(sourceDir, srcPath).replaceAll('\\', '/');
+      const st = fs.lstatSync(srcPath);
+      if (st.isSymbolicLink()) throw new Error(`Symlink in extension source: ${rel}`);
+      if (st.isFile() && name === '.DS_Store') continue;
+      if (isForbidden(rel)) throw new Error(`Forbidden file in extension source: ${rel}`);
+      if (st.isDirectory()) { if (destPath) fs.mkdirSync(destPath, { recursive: true }); walk(srcPath, destPath); continue; }
+      if (!st.isFile()) throw new Error(`Unsupported file type in extension source: ${rel}`);
+      if (TEXT_EXTS.has(path.extname(name).toLowerCase())) {
+        const buf = fs.readFileSync(srcPath);
+        if (hasPathLeak(buf.toString('utf8'))) throw new Error(`Checkout path leak in extension source: ${rel}`);
+        if (destPath) fs.writeFileSync(destPath, buf);
+      } else if (destPath) fs.copyFileSync(srcPath, destPath);
+      files.add(rel);
     }
   };
-
-  copyTree(sourceDir, stageDir);
-
-  // Post-stage audit for symlinks, forbidden files, and checkout path leaks.
-  const auditTree = (currentDir) => {
-    for (const name of readdirSync(currentDir)) {
-      const fullPath = path.join(currentDir, name);
-      const relPosix = path.relative(stageDir, fullPath).replaceAll('\\', '/');
-      const stat = lstatSync(fullPath);
-
-      if (stat.isSymbolicLink()) {
-        throw new Error(`Symlink in staged extension: ${relPosix}`);
-      }
-      if (isForbiddenRelPath(relPosix)) {
-        throw new Error(`Forbidden file in staged extension: ${relPosix}`);
-      }
-      if (stat.isDirectory()) {
-        auditTree(fullPath);
-      } else if (stat.isFile()) {
-        const ext = path.extname(name).toLowerCase();
-        if (TEXT_EXTENSIONS.has(ext)) {
-          const text = readFileSync(fullPath, 'utf8');
-          if (
-            text.includes(repoRoot) ||
-            (realRepoRoot !== repoRoot && text.includes(realRepoRoot)) ||
-            /\/Volumes\/[^/\s]+/u.test(text)
-          ) {
-            throw new Error(`Checkout path leak in staged extension: ${relPosix}`);
-          }
-        }
-      }
-    }
-  };
-
-  auditTree(stageDir);
-}
-
-function buildChromeExtension() {
-  const npxBin = process.platform === 'win32' ? 'npx.cmd' : 'npx';
-  execFileSync(npxBin, ['--no-install', 'wxt', 'build', '-b', 'chrome'], {
-    cwd: repoRoot,
-    stdio: 'inherit',
-  });
+  walk(sourceDir, stageDir);
+  return files;
 }
 
 function main() {
-  const opts = parseArgs(process.argv.slice(2));
-  if (opts.help) {
-    console.log(
-      'Usage: node scripts/install-chrome.mjs [--install-only] [--dry-run] [--force] [--target <dir>] [--source <dir>]',
-    );
-    return;
-  }
-
-  const target = path.resolve(
-    opts.target ?? (process.env.DUETSUB_CHROME_DIR?.trim() || defaultChromeDir()),
-  );
+  const opts = parseCliArgs(process.argv.slice(2));
+  if (opts.help) return console.log('Usage: node scripts/install-chrome.mjs [--install-only] [--dry-run] [--force] [--target <dir>] [--source <dir>]');
+  if (process.platform !== 'darwin' && process.platform !== 'linux') defaultChromeDir(process.platform);
+  const target = path.resolve(opts.target ?? (process.env.DUETSUB_CHROME_DIR?.trim() || defaultChromeDir()));
   const hasExplicitSource = opts.source !== null;
-  const source = hasExplicitSource
-    ? path.resolve(opts.source)
-    : path.join(repoRoot, '.output', 'chrome-mv3');
-
+  const source = hasExplicitSource ? path.resolve(opts.source) : path.join(repoRoot, '.output', 'chrome-mv3');
   assertNoPathOverlap(source, target);
-  checkDestination(target, opts.force);
-
-  if (!opts.installOnly && !hasExplicitSource) {
-    buildChromeExtension();
+  if (!opts.installOnly && !opts.dryRun && !hasExplicitSource) {
+    checkDestination(target, opts.force, null, true);
+    execFileSync(process.execPath, [path.join(repoRoot, 'node_modules/wxt/bin/wxt.mjs'), 'build', '-b', 'chrome'], { cwd: repoRoot, stdio: 'inherit' });
   }
-
-  const expectedVersion = hasExplicitSource
-    ? undefined
-    : JSON.parse(readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
-
+  const expectedVersion = hasExplicitSource ? undefined : JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf8')).version;
+  const validate = (dir) => {
+    const files = copyAndValidateSource(source, dir);
+    const meta = validateManifest(dir ?? source, { expectedVersion });
+    checkDestination(target, opts.force, files);
+    return meta;
+  };
+  const pre = validate(null);
+  if (opts.dryRun) return console.log(`Dry run validated: ${target} (version ${pre.version}, ID ${pre.id})`);
   const parentDir = path.dirname(target);
-  let tempDir;
-  if (opts.dryRun) {
-    tempDir = mkdtempSync(path.join(os.tmpdir(), '.duetsub-chrome-'));
-  } else {
-    mkdirSync(parentDir, { recursive: true });
-    tempDir = mkdtempSync(path.join(parentDir, '.duetsub-chrome-'));
-  }
+  fs.mkdirSync(parentDir, { recursive: true });
+  const tempDir = fs.mkdtempSync(path.join(parentDir, '.duetsub-chrome-'));
   const stageDir = path.join(tempDir, 'chrome');
-
   try {
-    copyAndValidateSource(source, stageDir);
-    const { version, id } = validateManifest(stageDir, { expectedVersion });
-    checkDestination(target, opts.force);
-
-    if (opts.dryRun) {
-      console.log(`Dry run validated: ${target} (version ${version}, ID ${id})`);
-      return;
-    }
-
+    const staged = validate(stageDir);
     publishStaged(stageDir, target);
-    console.log(`Installed ${target} (version ${version}, ID ${id})`);
-  } finally {
-    rmSync(tempDir, { recursive: true, force: true });
-  }
+    console.log(`Installed ${target} (version ${staged.version}, ID ${staged.id})`);
+  } finally { fs.rmSync(tempDir, { recursive: true, force: true }); }
 }
 
-function isMainModule() {
-  if (typeof import.meta.main === 'boolean') {
-    return import.meta.main;
-  }
-  if (
-    process.execArgv.some(
-      (arg) => arg === '-e' || arg === '--eval' || arg === '-p' || arg === '--print',
-    )
-  ) {
-    return false;
-  }
-  const entry = process.argv[1];
-  if (!entry) return false;
-  return safeRealpath(entry) === safeRealpath(fileURLToPath(import.meta.url));
-}
-
-if (isMainModule()) {
-  try {
-    main();
-  } catch (err) {
-    const message = err instanceof Error ? err.message : String(err);
-    process.stderr.write(`install-chrome failed: ${message}\n`);
+if (import.meta.main) {
+  try { main(); } catch (err) {
+    process.stderr.write(`install-chrome failed: ${err instanceof Error ? err.message : String(err)}\n`);
     process.exitCode = 1;
   }
 }

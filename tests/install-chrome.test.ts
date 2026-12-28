@@ -6,13 +6,43 @@ import {
   mkdtempSync,
   readdirSync,
   readFileSync,
+  realpathSync,
   rmSync,
+  statSync,
   symlinkSync,
   writeFileSync,
 } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+// @ts-expect-error -- ESM CLI script without .d.ts declarations
+import * as rawInstaller from '../scripts/install-chrome.mjs';
+
+interface InstallerModule {
+  EXPECTED_EXTENSION_ID: string;
+  defaultChromeDir(
+    platform?: string,
+    env?: Record<string, string | undefined>,
+    homeDir?: string,
+  ): string;
+  extensionId(publicKey: string): string;
+  parseCliArgs(argv: string[]): {
+    installOnly: boolean;
+    dryRun: boolean;
+    force: boolean;
+    help: boolean;
+    target: string | null;
+    source: string | null;
+  };
+  assertNoPathOverlap(sourceDir: string, targetDir: string): void;
+  validateManifest(
+    dirPath: string,
+    opts?: { expectedVersion?: string },
+  ): { version: string; id: string; declaredFiles?: Set<string> };
+  isManagedChromeInstall(targetDir: string, stageFiles?: Iterable<string> | null): boolean;
+}
+
+const installer = rawInstaller as InstallerModule;
 
 const ROOT = path.resolve(import.meta.dirname, '..');
 const SCRIPT_PATH = path.join(ROOT, 'scripts', 'install-chrome.mjs');
@@ -59,6 +89,7 @@ function createValidExtensionDir(
     manifestVersion?: number;
     chunkName?: string;
     backgroundCode?: string;
+    manifestOverrides?: Record<string, unknown>;
     extraFiles?: Record<string, string>;
   },
 ): void {
@@ -68,8 +99,13 @@ function createValidExtensionDir(
     description: '__MSG_extensionDescription__',
     default_locale: 'en',
     version: options?.version ?? '0.7.0',
+    icons: { '16': 'icons/icon-16.png' },
     background: { service_worker: 'background.js' },
     options_ui: { open_in_tab: true, page: 'options.html' },
+    content_scripts: [
+      { matches: ['https://www.netflix.com/*'], js: ['content-scripts/netflix.js'] },
+    ],
+    ...(options?.manifestOverrides ?? {}),
   };
   if (options?.key !== null) {
     manifest.key = options?.key ?? STABLE_PUBLIC_KEY;
@@ -122,46 +158,34 @@ afterEach(() => {
 });
 
 describe('scripts/install-chrome.mjs', () => {
-  it('wires package.json chrome:install to scripts/install-chrome.mjs', () => {
+  it('wires package.json chrome:install and invokes local wxt.mjs without npx or --mode store', () => {
     const pkg = JSON.parse(readFileSync(path.join(ROOT, 'package.json'), 'utf8')) as {
       scripts?: Record<string, string>;
     };
     expect(pkg.scripts?.['chrome:install']).toBe('node scripts/install-chrome.mjs');
+
+    const scriptSrc = readFileSync(SCRIPT_PATH, 'utf8');
+    expect(scriptSrc).not.toMatch(/\bnpx\b/);
+    expect(scriptSrc).not.toContain('--mode store');
+    expect(scriptSrc).toContain('wxt.mjs');
+    expect(scriptSrc).toContain('import.meta.main');
   });
 
-  it('resolves platform default target directories and env/flag precedence', () => {
-    const res = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `
-        import { pathToFileURL } from 'node:url';
-        const mod = await import(pathToFileURL(process.env.TEST_SCRIPT_PATH).href);
-        const out = {
-          darwin: mod.defaultChromeDir('darwin', {}, '/Users/alice'),
-          linuxDefault: mod.defaultChromeDir('linux', {}, '/home/alice'),
-          linuxXdg: mod.defaultChromeDir('linux', { XDG_DATA_HOME: '/custom/xdg' }, '/home/alice'),
-          winDefault: mod.defaultChromeDir('win32', {}, 'C:\\\\Users\\\\alice'),
-          winLocalAppData: mod.defaultChromeDir('win32', { LOCALAPPDATA: 'C:\\\\LocalData' }, 'C:\\\\Users\\\\alice'),
-        };
-        console.log(JSON.stringify(out));
-        `,
-      ],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, TEST_SCRIPT_PATH: SCRIPT_PATH },
-      },
+  it('resolves darwin/linux defaults, rejects win32, and honors --target over DUETSUB_CHROME_DIR', () => {
+    expect(installer.EXPECTED_EXTENSION_ID).toBe(EXPECTED_ID);
+    expect(installer.defaultChromeDir('darwin', {}, '/Users/alice')).toBe(
+      '/Users/alice/Library/Application Support/DuetSub/Chrome',
     );
-    expect(res.status, res.stderr).toBe(0);
-    const parsed = JSON.parse(res.stdout) as Record<string, string>;
-    expect(parsed.darwin).toBe('/Users/alice/Library/Application Support/DuetSub/Chrome');
-    expect(parsed.linuxDefault).toBe('/home/alice/.local/share/duetsub/chrome-mv3');
-    expect(parsed.linuxXdg).toBe('/custom/xdg/duetsub/chrome-mv3');
-    expect(parsed.winDefault).toBe('C:\\Users\\alice\\AppData\\Local\\DuetSub\\Chrome');
-    expect(parsed.winLocalAppData).toBe('C:\\LocalData\\DuetSub\\Chrome');
+    expect(installer.defaultChromeDir('linux', {}, '/home/alice')).toBe(
+      '/home/alice/.local/share/duetsub/chrome-mv3',
+    );
+    expect(
+      installer.defaultChromeDir('linux', { XDG_DATA_HOME: '/custom/xdg' }, '/home/alice'),
+    ).toBe('/custom/xdg/duetsub/chrome-mv3');
+    expect(() => installer.defaultChromeDir('win32', {}, 'C:\\Users\\alice')).toThrow(
+      /unsupported platform/i,
+    );
 
-    // --target overrides DUETSUB_CHROME_DIR
     const work = makeTempDir();
     const source = path.join(work, 'src');
     const envTarget = path.join(work, 'env-chrome');
@@ -174,6 +198,164 @@ describe('scripts/install-chrome.mjs', () => {
     expect(dry.status, dry.stderr).toBe(0);
     expect(dry.stdout).toContain(flagTarget);
     expect(dry.stdout).not.toContain(envTarget);
+  });
+
+  it('parses valid CLI args and rejects unknown options, missing values, whitespace, and positionals', () => {
+    expect(
+      installer.parseCliArgs([
+        '--install-only',
+        '--dry-run',
+        '--force',
+        '--target',
+        ' /tmp/out ',
+        '--source=/tmp/src',
+      ]),
+    ).toEqual({
+      installOnly: true,
+      dryRun: true,
+      force: true,
+      help: false,
+      target: '/tmp/out',
+      source: '/tmp/src',
+    });
+
+    for (const badArgs of [
+      ['--unknown'],
+      ['--target'],
+      ['--source'],
+      ['--target', '--dry-run'],
+      ['--target='],
+      ['--target', '   '],
+      ['--source', ''],
+      ['extra-positional'],
+    ]) {
+      expect(() => installer.parseCliArgs(badArgs), JSON.stringify(badArgs)).toThrow();
+    }
+
+    const unknownRes = runInstaller(['--unknown']);
+    expect(unknownRes.status).not.toBe(0);
+    expect(unknownRes.stderr).toMatch(/unknown|option/i);
+
+    const missingValRes = runInstaller(['--target']);
+    expect(missingValRes.status).not.toBe(0);
+    expect(missingValRes.stderr).toMatch(/target|argument|missing/i);
+  });
+
+  it('assertNoPathOverlap blocks realpath aliases (/tmp vs /private/tmp) and ..out bypasses', () => {
+    const work = makeTempDir();
+    const src = path.join(work, 'src');
+    mkdirSync(src, { recursive: true });
+
+    // ..out inside source and ..src inside target
+    expect(() => installer.assertNoPathOverlap(src, path.join(src, '..out'))).toThrow(/inside/i);
+    expect(() => installer.assertNoPathOverlap(path.join(src, '..src'), src)).toThrow(/inside/i);
+    expect(() => installer.assertNoPathOverlap(src, src)).toThrow(/inside/i);
+
+    // Disjoint sibling starting with '..' is allowed
+    expect(() => installer.assertNoPathOverlap(src, path.join(work, '..out'))).not.toThrow();
+
+    // Symlink alias overlap (/tmp vs /private/tmp on macOS, plus synthetic symlink alias everywhere)
+    const aliasParent = makeTempDir();
+    const aliasLink = path.join(aliasParent, 'alias');
+    symlinkSync(work, aliasLink);
+    expect(() =>
+      installer.assertNoPathOverlap(path.join(aliasLink, 'src'), path.join(src, 'out')),
+    ).toThrow(/inside/i);
+    expect(() =>
+      installer.assertNoPathOverlap(path.join(src, 'nested'), path.join(aliasLink, 'src')),
+    ).toThrow(/inside/i);
+
+    if (process.platform === 'darwin' && existsSync('/tmp') && realpathSync('/tmp') === '/private/tmp') {
+      const tmpWork = mkdtempSync('/tmp/duetsub-alias-test-');
+      tempDirs.push(tmpWork);
+      const tmpSrc = path.join(tmpWork, 'src');
+      mkdirSync(tmpSrc, { recursive: true });
+      const privateSrc = tmpSrc.replace(/^\/tmp\//, '/private/tmp/');
+      expect(() =>
+        installer.assertNoPathOverlap(privateSrc, path.join(tmpSrc, 'out')),
+      ).toThrow(/inside/i);
+      expect(() =>
+        installer.assertNoPathOverlap(path.join(tmpSrc, 'out'), privateSrc),
+      ).toThrow(/inside/i);
+    }
+
+    // End-to-end CLI check for <source>/..out
+    createValidExtensionDir(src);
+    const cliRes = runInstaller(['--source', src, '--target', path.join(src, '..out')]);
+    expect(cliRes.status).not.toBe(0);
+    expect(cliRes.stderr).toMatch(/inside/i);
+  });
+
+  it('isManagedChromeInstall rejects manifest-only/unrelated top-level files and accepts full + future WXT layouts', () => {
+    const work = makeTempDir();
+
+    // 1. manifest.json-only + unrelated index.html / my-app.js (missing declared background.js) -> REJECT
+    const manifestOnlyDir = path.join(work, 'manifest-only');
+    writeFiles(manifestOnlyDir, {
+      'manifest.json': JSON.stringify({
+        manifest_version: 3,
+        version: '0.7.0',
+        key: STABLE_PUBLIC_KEY,
+        background: { service_worker: 'background.js' },
+        options_ui: { page: 'options.html' },
+      }),
+      'index.html': '<html>user app</html>\n',
+      'my-app.js': 'console.log("user app");\n',
+    });
+    expect(installer.isManagedChromeInstall(manifestOnlyDir)).toBe(false);
+
+    // 2. Valid declared files PLUS arbitrary top-level index.html / my-app.js -> REJECT
+    const pollutedJsDir = path.join(work, 'polluted-js');
+    createValidExtensionDir(pollutedJsDir, {
+      extraFiles: { 'index.html': '<html>user</html>', 'my-app.js': 'alert(1)' },
+    });
+    expect(installer.isManagedChromeInstall(pollutedJsDir)).toBe(false);
+
+    // 3. Manifest traversal (..) or absolute path -> REJECT
+    const traversalDir = path.join(work, 'traversal');
+    createValidExtensionDir(traversalDir, {
+      manifestOverrides: { background: { service_worker: '../escape.js' } },
+    });
+    expect(installer.isManagedChromeInstall(traversalDir)).toBe(false);
+
+    const absPathDir = path.join(work, 'abs-path');
+    createValidExtensionDir(absPathDir, {
+      manifestOverrides: { options_ui: { page: '/etc/passwd' } },
+    });
+    expect(installer.isManagedChromeInstall(absPathDir)).toBe(false);
+
+    // 4. Full manifest-declared layout + future WXT icon/ & assets/ & _metadata/ & .DS_Store -> ACCEPT
+    const fullFutureDir = path.join(work, 'full-future');
+    createValidExtensionDir(fullFutureDir, {
+      manifestOverrides: {
+        action: { default_popup: 'popup.html' },
+        icons: { '16': 'icons/icon-16.png', '32': 'icon/icon-32.png' },
+        content_scripts: [
+          {
+            matches: ['https://www.netflix.com/*'],
+            js: ['content-scripts/netflix.js'],
+            css: ['content-scripts/netflix.css'],
+          },
+        ],
+      },
+      extraFiles: {
+        'popup.html': '<!doctype html><html>popup</html>\n',
+        'icon/icon-32.png': 'png-32',
+        'content-scripts/netflix.css': 'body {}\n',
+        'assets/font.woff2': 'woff2',
+        '_metadata/verified_contents.json': '{}',
+        '.DS_Store': 'junk',
+      },
+    });
+    expect(installer.isManagedChromeInstall(fullFutureDir)).toBe(true);
+
+    // 5. Non-declared top-level file accepted ONLY when present in new stage layout
+    const stagedExtraDir = path.join(work, 'staged-extra');
+    createValidExtensionDir(stagedExtraDir, {
+      extraFiles: { 'offscreen.html': '<!doctype html><html>offscreen</html>\n' },
+    });
+    expect(installer.isManagedChromeInstall(stagedExtraDir)).toBe(false);
+    expect(installer.isManagedChromeInstall(stagedExtraDir, new Set(['offscreen.html']))).toBe(true);
   });
 
   it('performs fresh install and atomic in-place upgrade over managed Chrome dir with zero leftovers', () => {
@@ -194,7 +376,6 @@ describe('scripts/install-chrome.mjs', () => {
       backgroundCode: 'console.log("v2");\n',
     });
 
-    // Fresh install via DUETSUB_CHROME_DIR env var
     const first = runInstaller(['--source', sourceV1], { DUETSUB_CHROME_DIR: target });
     expect(first.status, first.stderr).toBe(0);
     expect(first.stdout).toContain(target);
@@ -204,7 +385,6 @@ describe('scripts/install-chrome.mjs', () => {
     expect(readFileSync(path.join(target, 'background.js'), 'utf8')).toBe('console.log("v1");\n');
     expect(findStageLeftovers(parent)).toEqual([]);
 
-    // Atomic in-place upgrade via --target (no --force needed)
     const upgrade = runInstaller(['--source', sourceV2, '--target', target]);
     expect(upgrade.status, upgrade.stderr).toBe(0);
     expect(upgrade.stdout).toContain(target);
@@ -217,17 +397,38 @@ describe('scripts/install-chrome.mjs', () => {
     expect(findStageLeftovers(parent)).toEqual([]);
   });
 
-  it('rejects store manifest missing manifest.key', () => {
+  it('skips .DS_Store files inside source during install', () => {
+    const work = makeTempDir();
+    const source = path.join(work, 'src-ds');
+    const target = path.join(work, 'Chrome');
+    createValidExtensionDir(source, {
+      extraFiles: {
+        '.DS_Store': 'finder-metadata',
+        'icons/.DS_Store': 'finder-nested',
+      },
+    });
+
+    const res = runInstaller(['--source', source, '--target', target]);
+    expect(res.status, res.stderr).toBe(0);
+    const installed = listFiles(target);
+    expect(installed).not.toContain('.DS_Store');
+    expect(installed).not.toContain('icons/.DS_Store');
+    expect(installed).toContain('manifest.json');
+    expect(installed).toContain('background.js');
+  });
+
+  it('rejects store manifest missing manifest.key without creating empty parentDir', () => {
     const work = makeTempDir();
     const source = path.join(work, 'store-src');
-    const target = path.join(work, 'Chrome');
+    const missingParent = path.join(work, 'uncreated-parent');
+    const target = path.join(missingParent, 'Chrome');
     createValidExtensionDir(source, { key: null });
 
     const res = runInstaller(['--source', source, '--target', target]);
     expect(res.status).not.toBe(0);
     expect(res.stderr).toMatch(/key/i);
     expect(existsSync(target)).toBe(false);
-    expect(findStageLeftovers(work)).toEqual([]);
+    expect(existsSync(missingParent)).toBe(false);
   });
 
   it('rejects manifest with wrong public key (wrong extension ID)', () => {
@@ -243,35 +444,51 @@ describe('scripts/install-chrome.mjs', () => {
     expect(findStageLeftovers(work)).toEqual([]);
   });
 
-  it('rejects package.json version mismatch when validating default build without --source', () => {
+  it('rejects package.json version mismatch via validateManifest', () => {
     const work = makeTempDir();
     const source = path.join(work, 'stale-version');
     createValidExtensionDir(source, { version: '0.0.1' });
 
-    const res = spawnSync(
-      process.execPath,
-      [
-        '--input-type=module',
-        '-e',
-        `
-        import { pathToFileURL } from 'node:url';
-        const mod = await import(pathToFileURL(process.env.TEST_SCRIPT_PATH).href);
-        mod.validateManifest(process.env.TEST_SOURCE_DIR, { expectedVersion: '0.7.0' });
-        `,
-      ],
-      {
-        encoding: 'utf8',
-        env: { ...process.env, TEST_SCRIPT_PATH: SCRIPT_PATH, TEST_SOURCE_DIR: source },
-      },
+    expect(() => installer.validateManifest(source, { expectedVersion: '0.7.0' })).toThrow(
+      /does not match package\.json version/i,
     );
-    expect(res.status).not.toBe(0);
-    expect(res.stderr).toMatch(/does not match package\.json version/i);
+  });
+
+  it('rejects missing --source and symlink --source without creating empty parentDir', () => {
+    const work = makeTempDir();
+    const missingParent = path.join(work, 'never-created-missing');
+    const missingRes = runInstaller([
+      '--source',
+      path.join(work, 'does-not-exist'),
+      '--target',
+      path.join(missingParent, 'Chrome'),
+    ]);
+    expect(missingRes.status).not.toBe(0);
+    expect(missingRes.stderr).toMatch(/does not exist/i);
+    expect(existsSync(missingParent)).toBe(false);
+
+    const realSrc = path.join(work, 'real-src');
+    const linkSrc = path.join(work, 'link-src');
+    const symlinkParent = path.join(work, 'never-created-symlink');
+    createValidExtensionDir(realSrc);
+    symlinkSync(realSrc, linkSrc);
+
+    const linkRes = runInstaller([
+      '--source',
+      linkSrc,
+      '--target',
+      path.join(symlinkParent, 'Chrome'),
+    ]);
+    expect(linkRes.status).not.toBe(0);
+    expect(linkRes.stderr).toMatch(/symlink/i);
+    expect(existsSync(symlinkParent)).toBe(false);
   });
 
   it('rejects symlinks inside the source tree', () => {
     const work = makeTempDir();
     const source = path.join(work, 'symlink-src');
-    const target = path.join(work, 'Chrome');
+    const missingParent = path.join(work, 'parent-for-symlink-src');
+    const target = path.join(missingParent, 'Chrome');
     const outside = path.join(work, 'outside.js');
     writeFileSync(outside, 'console.log("outside");\n', 'utf8');
     createValidExtensionDir(source);
@@ -281,7 +498,7 @@ describe('scripts/install-chrome.mjs', () => {
     expect(res.status).not.toBe(0);
     expect(res.stderr).toMatch(/symlink/i);
     expect(existsSync(target)).toBe(false);
-    expect(findStageLeftovers(work)).toEqual([]);
+    expect(existsSync(missingParent)).toBe(false);
   });
 
   it.each([
@@ -320,6 +537,22 @@ describe('scripts/install-chrome.mjs', () => {
   });
 
   it.each([
+    [
+      'manifest-only dir with unrelated index.html and my-app.js',
+      (dir: string) => {
+        writeFiles(dir, {
+          'manifest.json': JSON.stringify({
+            manifest_version: 3,
+            version: '0.7.0',
+            key: STABLE_PUBLIC_KEY,
+            background: { service_worker: 'background.js' },
+            options_ui: { page: 'options.html' },
+          }),
+          'index.html': '<html>keep me</html>\n',
+          'my-app.js': 'console.log("keep me");\n',
+        });
+      },
+    ],
     [
       'random user file',
       (dir: string) => {
@@ -390,6 +623,26 @@ describe('scripts/install-chrome.mjs', () => {
     },
   );
 
+  it('refuses regular file target without --force and replaces it cleanly with --force', () => {
+    const work = makeTempDir();
+    const source = path.join(work, 'src');
+    const target = path.join(work, 'Chrome');
+    createValidExtensionDir(source, { version: '0.7.0' });
+    writeFileSync(target, 'important-file-contents\n', 'utf8');
+
+    const blocked = runInstaller(['--source', source, '--target', target]);
+    expect(blocked.status).not.toBe(0);
+    expect(blocked.stderr).toMatch(/--force|refusing/i);
+    expect(lstatSync(target).isFile()).toBe(true);
+    expect(readFileSync(target, 'utf8')).toBe('important-file-contents\n');
+
+    const forced = runInstaller(['--source', source, '--target', target, '--force']);
+    expect(forced.status, forced.stderr).toBe(0);
+    expect(lstatSync(target).isDirectory()).toBe(true);
+    expect(listFiles(target)).toEqual(listFiles(source));
+    expect(findStageLeftovers(work)).toEqual([]);
+  });
+
   it('refuses symlink target without --force and replaces symlink cleanly with --force', () => {
     const work = makeTempDir();
     const source = path.join(work, 'src');
@@ -432,7 +685,7 @@ describe('scripts/install-chrome.mjs', () => {
     }
   });
 
-  it('--dry-run validates everything and makes zero filesystem mutations at target', () => {
+  it('--dry-run and --install-only leave zero empty parentDir on failure and --dry-run never mutates repo or target', () => {
     const work = makeTempDir();
     const source = path.join(work, 'src');
     const missingParent = path.join(work, 'does-not-exist-yet');
@@ -446,6 +699,47 @@ describe('scripts/install-chrome.mjs', () => {
     expect(freshDry.stdout).toContain(EXPECTED_ID);
     expect(existsSync(missingTarget)).toBe(false);
     expect(existsSync(missingParent)).toBe(false);
+
+    // --install-only with failing source leaves zero empty parentDir
+    const failInstallOnlyParent = path.join(work, 'install-only-parent');
+    const badSource = path.join(work, 'bad-src');
+    createValidExtensionDir(badSource, { key: null });
+    const failInstallOnly = runInstaller([
+      '--install-only',
+      '--source',
+      badSource,
+      '--target',
+      path.join(failInstallOnlyParent, 'Chrome'),
+    ]);
+    expect(failInstallOnly.status).not.toBe(0);
+    expect(existsSync(failInstallOnlyParent)).toBe(false);
+
+    // --dry-run with failing source leaves zero empty parentDir
+    const failDryParent = path.join(work, 'dry-fail-parent');
+    const failDry = runInstaller([
+      '--dry-run',
+      '--source',
+      badSource,
+      '--target',
+      path.join(failDryParent, 'Chrome'),
+    ]);
+    expect(failDry.status).not.toBe(0);
+    expect(existsSync(failDryParent)).toBe(false);
+
+    // --dry-run without --source/--install-only skips WXT build (does not mutate existing .output/chrome-mv3)
+    const defaultOutputManifest = path.join(ROOT, '.output', 'chrome-mv3', 'manifest.json');
+    if (existsSync(defaultOutputManifest)) {
+      const mtimeBefore = statSync(defaultOutputManifest).mtimeMs;
+      const defaultDryParent = path.join(work, 'default-dry-parent');
+      const defaultDry = runInstaller([
+        '--dry-run',
+        '--target',
+        path.join(defaultDryParent, 'Chrome'),
+      ]);
+      expect(defaultDry.status, defaultDry.stderr).toBe(0);
+      expect(statSync(defaultOutputManifest).mtimeMs).toBe(mtimeBefore);
+      expect(existsSync(defaultDryParent)).toBe(false);
+    }
 
     // Dry-run against existing managed install leaves old files untouched
     const existingTarget = path.join(work, 'existing-chrome');
