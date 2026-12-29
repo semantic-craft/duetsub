@@ -16,13 +16,13 @@ export function parseWebVtt(
 
   const normalized = raw.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
   if (!normalized.startsWith('WEBVTT')) return [];
+  const blocks = normalized.split(/\n{2,}/);
   const timestampOffset = readTimestampOffset(
-    normalized,
+    blocks[0],
     options.presentationAnchor,
   );
   if (timestampOffset === undefined) return [];
 
-  const blocks = normalized.split(/\n{2,}/);
   const topRegions = collectTopRegions(blocks);
   const cues: Cue[] = [];
 
@@ -78,13 +78,13 @@ interface TimingLine {
 const MPEG_TS_WRAP = 2 ** 33;
 
 function readTimestampOffset(
-  raw: string,
+  header: string,
   anchor: WebVttParserOptions['presentationAnchor'],
 ): number | undefined {
-  const line = raw.match(/^X-TIMESTAMP-MAP=(.+)$/m)?.[1];
+  const line = header.match(/^X-TIMESTAMP-MAP=(.*)$/m)?.[1];
   if (line === undefined) return 0;
   const local = line.match(/(?:^|,)LOCAL:([^,]+)/)?.[1];
-  const mpegTs = line.match(/(?:^|,)MPEGTS:(\d+)/)?.[1];
+  const mpegTs = line.match(/(?:^|,)MPEGTS:(\d+)\s*(?:,|$)/)?.[1];
   if (local === undefined || mpegTs === undefined) return undefined;
 
   const localTimeMs = parseTimestamp(local);
@@ -231,7 +231,8 @@ function decodeEntities(value: string): string {
           return entity;
         }
       }
-      return named[name.toLowerCase()] ?? entity;
+      const key = name.toLowerCase();
+      return Object.hasOwn(named, key) ? named[key] : entity;
     },
   );
 }
