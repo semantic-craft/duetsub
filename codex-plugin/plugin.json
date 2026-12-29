@@ -2,7 +2,7 @@
   "name":"duetsub",
   "version":"0.7.0",
   "description":"在 Codex 中跟读 Chrome 双语字幕、查找本机摘录并回看台词。",
-  "license":"MIT",
+  "license":"SEE LICENSE IN LICENSE",
   "extensions":{"com.openai":{"interface":{
     "displayName":"DuetSub",
     "shortDescription":"双语字幕、台词引用与回看",
