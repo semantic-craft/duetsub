@@ -1,4 +1,8 @@
+import { setImmediate } from 'node:timers/promises';
+import { App } from '@modelcontextprotocol/ext-apps';
+import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { context } from '../../codex-plugin/ui/context';
 
 import {
   COMPANION_PROTOCOL_VERSION,
@@ -762,6 +766,7 @@ class FakeElement {
   selected = false;
   disabled = false;
   hidden = false;
+  onclick?: () => void;
   tabIndex = 0;
   textContent = '';
   scrollTop = 0;
@@ -834,6 +839,7 @@ class FakeElement {
 
   click(): void {
     if (this.disabled) return;
+    this.onclick?.();
     this.dispatchEvent('click');
   }
 
@@ -1363,6 +1369,152 @@ describe('DuetSubPaneController semantic contract and agent handle', () => {
     delete (globalThis as Record<string, unknown>).__DUETSUB_STANDALONE_BOOTSTRAP__;
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
+  });
+
+  it.each(['root', 'excerpt'])('refreshes Codex settings without replaying links after %s startup', async (start) => {
+    const { root } = installFakePaneDom();
+    vi.stubGlobal('window', new EventTarget());
+    vi.stubGlobal('document', Object.assign(new EventTarget(), document, { hidden: false }));
+    vi.stubGlobal('innerHeight', 600);
+    Object.assign(document.documentElement.style, { setProperty: vi.fn() });
+    Object.assign(root, {
+      querySelector: (selector: string) => selector === '.pane-header' ? root.children[0].children[0] : null,
+    });
+    const id = '12345678-1234-4123-8123-123456789abc';
+    const line = '0123456789abcdef0123456789abcdef';
+    const link = { url: `/excerpt/${id}/${line}` };
+    const [client, host] = InMemoryTransport.createLinkedPair();
+    host.onmessage = async message => {
+      if (!('method' in message) || message.method !== 'ui/initialize' || !('id' in message)) return;
+      await host.send({ jsonrpc: '2.0', id: message.id, result: {
+        protocolVersion: message.params?.protocolVersion,
+        hostInfo: { name: 'Codex', version: 'test' },
+        hostCapabilities: {},
+        hostContext: { 'openai/deepLink': start === 'root' ? { url: '/' } : link },
+      } });
+    };
+    const navigate = () => host.send({ jsonrpc: '2.0', method: 'openai/notifications/navigate', params: link });
+    let values = { topLanguage: 'de', bottomLanguage: 'zh', mode: 'bilingual', dockEnabled: true };
+    let delay: Promise<void> | undefined;
+    let reads = 0;
+    let excerptReads = 0;
+    vi.spyOn(App.prototype, 'callServerTool').mockImplementation(async ({ name }) => {
+      if (name === 'duetsub_bootstrap') return { content: [], _meta: { duetsub: makeBootstrap() } };
+      if (name === 'duetsub_library') {
+        excerptReads++;
+        return { content: [], _meta: { duetsub: makeSnapshot() } };
+      }
+      if (name !== 'settings.read') throw new Error(name);
+      reads++;
+      const response = { content: [], structuredContent: { values } };
+      if (delay) await delay;
+      return response;
+    });
+    const socket = new FakeWebSocket('ws://localhost');
+    const controller = new DuetSubPaneController(root as unknown as HTMLElement, {
+      createWebSocket: () => socket,
+    });
+    const shell = root.children[0];
+    Object.assign(shell.children[0], {
+      after: (...nodes: FakeElement[]) => shell.children.splice(1, 0, ...nodes),
+    });
+    let pane!: App;
+    const started = controller.start((app, events) => {
+      pane = app;
+      const connect = app.connect.bind(app);
+      app.connect = () => connect(client);
+      return context(app, events);
+    });
+    document.dispatchEvent(new Event('visibilitychange'));
+    pane.onhostcontextchanged!({});
+    expect.soft(reads).toBe(0);
+    await started;
+    expect.soft(reads).toBe(1);
+    socket.emitOpen();
+    const drawer = collectDomElements(root).find(el => el.className === 'ds-drawer')!;
+    if (start === 'root') {
+      expect(excerptReads).toBe(0);
+      await navigate();
+      await setImmediate();
+    }
+    expect(drawer.hidden).toBe(false);
+    expect(excerptReads).toBe(1);
+    drawer.children.at(-1)!.click();
+    expect(drawer.hidden).toBe(true);
+    const row = collectDomElements(root).find(el => el.className.startsWith('lyric-line '))!;
+    expect(row).toBeDefined();
+    expect(root.classList.contains('ds-reverse')).toBe(false);
+    const topOnly = collectDomElements(root).find(
+      el => el.getAttribute('data-testid') === PANE_TEST_IDS.modeTopOnly,
+    )!;
+    topOnly.click();
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('top-only');
+
+    values = { ...values, topLanguage: 'zh', bottomLanguage: 'de', dockEnabled: false };
+    if (start === 'root') {
+      await host.send({
+        jsonrpc: '2.0', method: 'ui/notifications/host-context-changed', params: { 'openai/deepLink': link },
+      });
+    } else window.dispatchEvent(new Event('focus'));
+    await setImmediate();
+    expect(drawer.hidden).toBe(true);
+    expect(excerptReads).toBe(1);
+    expect(root.classList.contains('ds-reverse')).toBe(true);
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('top-only');
+    expect(root.getAttribute(PANE_STATE_ATTRS.dockEnabled)).toBe('false');
+
+    values = { topLanguage: 'de', bottomLanguage: 'zh', mode: 'bottom-only', dockEnabled: true };
+    Object.assign(document, { hidden: true });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await setImmediate();
+    expect(reads).toBe(2);
+    Object.assign(document, { hidden: false });
+    document.dispatchEvent(new Event('visibilitychange'));
+    await setImmediate();
+    expect(root.classList.contains('ds-reverse')).toBe(false);
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('bottom-only');
+    expect(root.getAttribute(PANE_STATE_ATTRS.dockEnabled)).toBe('true');
+    expect(socket.sentFrames.join('')).not.toContain('"docking"');
+
+    values = { ...values, topLanguage: 'zh', bottomLanguage: 'de' };
+    pane.onhostcontextchanged!({});
+    await setImmediate();
+    expect(root.classList.contains('ds-reverse')).toBe(true);
+    topOnly.click();
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await setImmediate();
+    expect(reads).toBe(5);
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('top-only');
+    expect(collectDomElements(root)).toContain(row);
+    expect(drawer.hidden).toBe(true);
+    expect(excerptReads).toBe(1);
+
+    let release!: () => void;
+    delay = new Promise<void>(resolve => { release = resolve; });
+    pane.onhostcontextchanged!({});
+    await setImmediate();
+    expect(reads).toBe(6);
+    values = { topLanguage: 'de', bottomLanguage: 'zh', mode: 'bilingual', dockEnabled: false };
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await navigate();
+    await setImmediate();
+    expect(reads).toBe(6);
+    expect(drawer.hidden).toBe(false);
+    expect(excerptReads).toBe(2);
+    release();
+    await setImmediate();
+    expect(reads).toBe(7);
+    expect(root.classList.contains('ds-reverse')).toBe(false);
+    expect(root.getAttribute(PANE_STATE_ATTRS.displayMode)).toBe('bilingual');
+    expect(root.getAttribute(PANE_STATE_ATTRS.dockEnabled)).toBe('false');
+    controller.dispose();
+    await host.close();
+    window.dispatchEvent(new Event('focus'));
+    document.dispatchEvent(new Event('visibilitychange'));
+    await setImmediate();
+    expect(reads).toBe(7);
   });
 
   it('mounts every PANE_TEST_IDS entry and sets non-empty aria-label on all interactive controls and lyrics list', async () => {

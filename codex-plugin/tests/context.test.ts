@@ -1,9 +1,12 @@
-import { describe, it, expect } from 'vitest';
+import { App } from '@modelcontextprotocol/ext-apps';
+import { describe, it, expect, vi } from 'vitest';
 import { episode } from '../../companion-core/tests/excerpt-fixture';
+import { setup } from '../../companion-core/tests/locale-fixture';
 import { cite, previewExcerpt } from '../../companion-core/server/excerpts';
-import { blocks, remaining } from '../ui/context';
+import { blocks, context, remaining } from '../ui/context';
 import { parseReference, reference } from '../ui/replay';
-import { trackOrder } from '../../companion-core/ui/library';
+import { mountLibrary, trackOrder } from '../../companion-core/ui/library';
+import { UiLocale } from '../../companion-core/ui/locale';
 import { searchMentions } from '../server/mentions';
 import { CompanionHub } from '../../companion-core/server/hub';
 describe('Codex citations', () => {
@@ -33,6 +36,57 @@ describe('Codex citations', () => {
     expect(trackOrder('en', 'zh-Hans', 'zh', 'en')).toBe('reverse');
     expect(trackOrder('en', 'zh-Hans', '', '')).toBe('same');
     expect(trackOrder('en', 'zh-Hans', 'fr', '')).toBe('missing');
+  });
+  it('shares settings reads, keeps the last good order and reports an invalid initial link only once', async () => {
+    const root = setup();
+    Object.assign(document.documentElement, { style: { setProperty: vi.fn() } });
+    vi.stubGlobal('innerHeight', 600);
+    const app = new App({ name: 'DuetSub', version: 'test' }, {});
+    vi.spyOn(app, 'getHostContext').mockReturnValue({ 'openai/deepLink': { url: '/bad-link' } });
+    const values = { topLanguage: 'zh', bottomLanguage: 'en', mode: 'bilingual', dockEnabled: true };
+    const tool = vi.spyOn(app, 'callServerTool').mockResolvedValue({
+      content: [], structuredContent: { values },
+    });
+    const locale = new UiLocale(() => {});
+    const view = mountLibrary(app, context, root as unknown as HTMLElement, locale, async () => true);
+    const connected = vi.spyOn(view.host, 'connected');
+    view.update(episode);
+    const [bar, status] = root.children;
+    const hint = bar.children.at(-1)!;
+    expect(hint.textContent).toBe('en / zh-Hans');
+    const reads = await Promise.all([view.refreshPreferences(), view.refreshPreferences()]);
+    expect(reads).toEqual([values, values]);
+    expect(status.textContent).toBe(locale.t('invalid'));
+    expect(connected).toHaveBeenCalledTimes(1);
+    expect(tool.mock.calls).toEqual([[{ name: 'settings.read', arguments: {} }]]);
+    expect(hint.textContent).toBe('zh-Hans / en');
+
+    view.disconnected();
+    await view.refreshPreferences();
+    expect(status.textContent).toBe(locale.t('unavailable'));
+
+    tool.mockRejectedValueOnce(new Error('private host error'));
+    expect(await view.refreshPreferences()).toBeUndefined();
+    expect(connected).toHaveBeenCalledTimes(3);
+    expect(status.textContent).toBe(locale.t('preferences'));
+    expect(hint.textContent).toBe('zh-Hans / en');
+    tool.mockResolvedValueOnce({
+      content: [], structuredContent: { values: { ...values, topLanguage: 42 } },
+    });
+    expect(await view.refreshPreferences()).toBeUndefined();
+    view.localize();
+    expect(hint.textContent).toBe('zh-Hans / en');
+    tool.mockResolvedValueOnce({
+      content: [], structuredContent: { values: { ...values, topLanguage: 'fr' } },
+    });
+    await view.refreshPreferences();
+    expect(connected).toHaveBeenCalledTimes(5);
+    expect(hint.textContent).toBe(locale.t('missing') + ' · en / zh-Hans');
+    expect(status.textContent).toBe('');
+    view.localize();
+    expect(status.textContent).toBe('');
+
+    view.dispose();
   });
   it('distinguishes repeated quotes with opaque links and times', () => {
     const state = new CompanionHub({ sessionFilePath: null }).getAgentHubState();

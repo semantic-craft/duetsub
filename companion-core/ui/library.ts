@@ -3,7 +3,7 @@ import type { SessionSnapshotMessage as Snapshot } from '../../src/companion/pro
 import type { Excerpt, SavedSearchItem } from '../server/excerpts';
 import { translate, type MessageKey, type UiLocale, type UiText } from './locale';
 import { createLinePicker } from './line-picker';
-import { formatTimestampMs } from './state';
+import { formatTimestampMs, SUBTITLE_DISPLAY_MODES } from './state';
 
 export interface HostView {
   label: MessageKey;
@@ -105,6 +105,10 @@ export function mountLibrary(
     question = '',
     busy = false;
   let prefs: Awaited<ReturnType<NonNullable<HostView['connected']>>>;
+  let refreshing: Promise<typeof prefs> | undefined;
+  let initialLinkHandled = false;
+  let replayingLink = false;
+  let disposed = false;
   let lastNotice: UiText | undefined;
   let reviewing = false;
   let refreshPanel: (() => void) | undefined;
@@ -140,8 +144,11 @@ export function mountLibrary(
   const { selected, picking } = picker;
   const host = factory(app, {
     locale,
-    notice,
+    notice(message) {
+      if (message !== 'invalid' || !replayingLink) notice(message);
+    },
     navigate: (id, lines) => {
+      if (replayingLink) return;
       void show(id, lines).catch((e) => notice(failureKey(e)));
     },
     remove: picker.remove,
@@ -351,6 +358,43 @@ export function mountLibrary(
       (order === 'missing' ? t('missing') + ' · ' : '') +
       (order === 'reverse' ? [bottomLang, topLang] : [topLang, bottomLang]).join(' / ');
   }
+  function connectHost() {
+    // Codex replays the initial link synchronously. Live navigation can arrive during the read.
+    replayingLink = initialLinkHandled;
+    try {
+      return host.connected?.();
+    } finally {
+      initialLinkHandled = true;
+      replayingLink = false;
+    }
+  }
+  async function readPreferences() {
+    let fresh: typeof prefs;
+    try {
+      fresh = await connectHost();
+    } catch {
+      if (!disposed) notice('preferences');
+      return;
+    }
+    if (disposed || !fresh) return;
+    if (
+      typeof fresh.topLanguage !== 'string' || typeof fresh.bottomLanguage !== 'string' ||
+      typeof fresh.dockEnabled !== 'boolean' || !SUBTITLE_DISPLAY_MODES.some(mode => mode === fresh.mode)
+    ) {
+      notice('preferences');
+      return;
+    }
+    prefs = fresh;
+    if (lastNotice === 'preferences') {
+      lastNotice = undefined;
+      status.textContent = '';
+    }
+    refreshHint();
+    return fresh;
+  }
+  function refreshPreferences() {
+    return refreshing ??= readPreferences().finally(() => { refreshing = undefined; });
+  }
   localize();
   render();
   return {
@@ -359,12 +403,11 @@ export function mountLibrary(
     selection: picker.selection,
     editSelection: picker.editSelection,
     previewSelection,
-    dispose: picker.dispose,
-    async connected() {
-      prefs = await host.connected?.();
-      refreshHint();
-      return prefs;
+    dispose() {
+      disposed = true;
+      picker.dispose();
     },
+    refreshPreferences,
     disconnected() {
       connect.hidden = false;
       notice('unavailable');

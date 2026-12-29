@@ -256,6 +256,41 @@ export class DuetSubPaneController {
 
   private selection?: ReturnType<typeof connectSelection>;
   private library?:ReturnType<typeof mountLibrary>
+  private hostReady = false;
+  private refreshingPreferences = false;
+  private preferencesPending = false;
+  private lastPreferences?: { mode: string; dockEnabled: boolean };
+
+  private readonly refreshPreferences = async (): Promise<void> => {
+    if (this.disposed || !this.hostReady || !this.library?.host.connected) return;
+    this.preferencesPending = true;
+    if (this.refreshingPreferences) return;
+    this.refreshingPreferences = true;
+    try {
+      // Batch synchronous events, then drain changes that arrive during each read.
+      await Promise.resolve();
+      while (this.preferencesPending && !this.disposed) {
+        this.preferencesPending = false;
+        const prefs = await this.library.refreshPreferences();
+        if (prefs && !this.disposed) this.applyPreferences(prefs);
+      }
+    } finally {
+      this.refreshingPreferences = false;
+    }
+  };
+
+  private applyPreferences({ mode, dockEnabled }: { mode: string; dockEnabled: boolean }) {
+    if (mode !== this.lastPreferences?.mode) this.setDisplayMode(mode);
+    if (dockEnabled !== this.lastPreferences?.dockEnabled) {
+      // Enabling docking still requires a user gesture to claim the slot.
+      this.dockEnabled = dockEnabled;
+      if (!dockEnabled) this.docking.release();
+      this.renderWatchMode();
+      this.reportPaneLayoutIfChanged();
+    }
+    this.lastPreferences = { mode, dockEnabled };
+  }
+
   async start(factory?:ViewFactory): Promise<void> {
     const standalone = parsePaneBootstrapPayload(
       globalThis.__DUETSUB_STANDALONE_BOOTSTRAP__,
@@ -296,16 +331,17 @@ export class DuetSubPaneController {
       this.locale.setHost(ctx.locale);
       applyHostTheme(ctx);
       this.library?.host.changed?.()
+      void this.refreshPreferences();
     };
 
     try {
       await this.app.connect();
+      if (this.disposed) return;
       this.locale.setHost(this.app.getHostContext()?.locale);
-      const preferences=await this.library?.connected()
-      if(preferences){
-        this.setDisplayMode(preferences.mode)
-        this.dockEnabled=preferences.dockEnabled
-      }
+      this.hostReady = true;
+      if (this.library?.host.connected) window.addEventListener('focus', this.refreshPreferences);
+      await this.refreshPreferences();
+      if (this.disposed) return;
       applyHostTheme(this.app.getHostContext());
     } catch {
       applyFallbackDocumentTheme();
@@ -327,6 +363,7 @@ export class DuetSubPaneController {
     this.stopAnimationLoop();
     this.stageResizeObserver.disconnect();
     this.shellResizeObserver.disconnect();
+    window.removeEventListener('focus', this.refreshPreferences);
     if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
       document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     }
@@ -1118,6 +1155,7 @@ export class DuetSubPaneController {
   }
 
   private readonly handleVisibilityChange = (): void => {
+    if (!document.hidden) void this.refreshPreferences();
     this.syncAnimationLoop()
     this.updateCursorVisuals(performance.now(),'auto',true)
     this.measurePaneGeometry();
