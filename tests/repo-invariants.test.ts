@@ -59,6 +59,17 @@ describe('repository invariants', () => {
   });
 
   describe('clean-room and licensing boundary', () => {
+    it('keeps plugin manifests consistent with the root No-Claude license', () => {
+      const license = readFileSync(resolve(ROOT, 'LICENSE'), 'utf8');
+      expect(license.split(/\r?\n/u, 1)[0]).toBe('Semantic Craft No-Claude License 1.0');
+
+      const reference = 'SEE LICENSE IN LICENSE';
+      const codex = readJson<{ license: string }>('codex-plugin/plugin.json');
+      const antigravity = readJson<{ license?: string }>('antigravity-plugin/plugin.json');
+      expect(codex.license, 'codex-plugin/plugin.json').toBe(reference);
+      expect([undefined, reference], 'antigravity-plugin/plugin.json').toContain(antigravity.license);
+    });
+
     it('keeps product sources free of references to research/proprietary and research/upstream', () => {
       const files = SOURCE_ROOTS.flatMap((dir) => collectFiles(resolve(ROOT, dir)));
       const violations: string[] = [];
