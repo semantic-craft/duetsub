@@ -12,10 +12,13 @@ export function shareCodex(factory: () => McpServer, stop: () => Promise<void>) 
   const bound = lstatSync(path);
   if (!bound.isSocket() || bound.uid !== process.getuid!()) throw Error('Unexpected local socket');
   function release() {
+    process.off('exit', release);
     const current = lstatSync(path, { throwIfNoEntry: false });
     if (current?.ino === bound.ino && current.dev === bound.dev) unlinkSync(path);
   }
   process.once('exit', release);
+  const ms = Number(process.env.DUETSUB_SHARED_IDLE_MS);
+  const idleMs = Number.isSafeInteger(ms) && ms > 0 && ms <= 2_147_483_647 ? ms : 15_000;
   let sessions = 0;
   let timer: NodeJS.Timeout;
   function idle() {
@@ -28,7 +31,7 @@ export function shareCodex(factory: () => McpServer, stop: () => Promise<void>) 
             void stop();
           });
         }
-      }, 1500);
+      }, idleMs);
   }
   const listener = createServer((socket) => {
     sessions++;

@@ -7,6 +7,7 @@ await mkdir(dist, { recursive: true });
 await build({
   entryPoints: [resolve(root, 'server/index.ts')],
   bundle: true,
+  minify: true,
   platform: 'node',
   target: 'node20',
   format: 'cjs',

@@ -1,4 +1,11 @@
 import { expect, it, onTestFinished, vi } from 'vitest';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { resolve } from 'node:path';
+import { createInterface } from 'node:readline';
+import { buildSync } from 'esbuild';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { CompanionHub } from '../../companion-core/server/hub';
@@ -11,6 +18,179 @@ import { cite, excerptDirectory, readCitation, saveExcerpt } from '../../compani
 import { episode, temporaryLibrary } from '../../companion-core/tests/excerpt-fixture';
 import { registerSettings } from '../server/settings';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+
+const stdio = resolve(import.meta.dirname, '../server/stdio.c');
+
+it.runIf(process.platform === 'darwin')('returns from serve with no live or zombie children', async () => {
+  const probe = await temporaryLibrary();
+  execFileSync('cc', ['-x', 'c', '-', '-o', probe], { input: `
+    #define main relay_main
+    #include "${stdio}"
+    #undef main
+    int main(void) {
+      char *args[] = { NULL, "/usr/bin/true", "", "" };
+      serve(STDOUT_FILENO, args);
+      return waitpid(-1, NULL, WNOHANG) == -1 && errno == ECHILD ? 0 : 1;
+    }
+  ` });
+  execFileSync(probe);
+});
+
+const handshake = '{"jsonrpc":"2.0","id":42,"method":"ping"}\n';
+
+const relayTest = it.extend('relay', { scope: 'file' }, ({}, { onCleanup }) => {
+  const buildDir = mkdtempSync(resolve(tmpdir(), 'duetsub-relay-'));
+  onCleanup(() => rmSync(buildDir, { recursive: true, force: true }));
+  const relay = resolve(buildDir, 'relay');
+  execFileSync('cc', ['-Wall', '-Wextra', '-Werror', '-x', 'c', '-', '-o', relay], { input: `
+    #include <errno.h>
+    #include <stdio.h>
+    #include <stdlib.h>
+    #include <sys/socket.h>
+    #include <unistd.h>
+    static int injected(int fd, const struct sockaddr *addr, socklen_t len) {
+      static int calls;
+      const char *failures = getenv("FAILURES");
+      if (!failures) return connect(fd, addr, len);
+      write(2, "+", 1);
+      if (++calls <= atoi(failures)) { errno = EAGAIN; return -1; }
+      return dup2(3, fd) < 0 ? -1 : 0;
+    }
+    static ssize_t traced(int fd, const char *buf, size_t len) {
+      ssize_t n = write(fd, buf, len);
+      if (fd > 2 && n > 0 && getenv("TRACE")) {
+        FILE *trace = fopen(getenv("TRACE"), "a");
+        fwrite(buf, 1, n, trace);
+        fclose(trace);
+      }
+      return n;
+    }
+    #define connect injected
+    #define write traced
+    #include "${stdio}"
+  ` });
+  buildSync({
+    platform: 'node', bundle: true, outfile: relay + '.cjs',
+    stdin: { resolveDir: import.meta.dirname, contents: `
+      import { shareCodex } from '../server/shared';
+      const fs = require('node:fs');
+      const { HOME, MODE } = process.env;
+      const marker = HOME + '.pid';
+      const first = !fs.existsSync(marker);
+      if (first) fs.writeFileSync(marker, String(process.pid));
+      if (first && MODE === 'idle') {
+        // Pause the real idle callback before unlink until a handshake is queued.
+        const unlink = fs.unlinkSync;
+        fs.unlinkSync = path => {
+          fs.writeFileSync(HOME + '.idle', '');
+          const wait = new Int32Array(new SharedArrayBuffer(4));
+          const limit = Date.now() + 2000;
+          while (!fs.existsSync(HOME + '.sent') && Date.now() < limit)
+            Atomics.wait(wait, 0, 0, 5);
+          unlink(path);
+        };
+      }
+      shareCodex(() => ({
+        async connect(transport) {
+          transport.onmessage = ({ id }) => {
+            if (first && MODE === 'exit') process.exit(0);
+            transport.send({ jsonrpc: '2.0', id, result: {
+              pid: process.pid, ppid: process.ppid,
+              probe: process.env.DUETSUB_NO_FAST_PROBE, heartbeat: process.env.DUETSUB_NO_LAZY_HEARTBEAT,
+            } });
+          };
+          await transport.start();
+        },
+        async close() {},
+      }), () => process.exit(0));
+    ` },
+  });
+  return relay;
+}).runIf(process.platform === 'darwin');
+
+function launch(relay: string, env: NodeJS.ProcessEnv) {
+  const child = spawn(relay, [process.execPath, relay + '.cjs', 'a'.repeat(24)], {
+    env: { DUETSUB_SHARED_IDLE_MS: '50', ...env },
+    stdio: env.FAILURES ? ['pipe', 'pipe', 'pipe', 'pipe'] : 'pipe',
+  });
+  onTestFinished(() => { if (child.exitCode === null) child.kill(); });
+  child.stdin.write(handshake);
+  return child;
+}
+
+relayTest('retries a transient connect once and stops after a second failure', async ({ relay }) => {
+  for (const failures of [1, 2]) {
+    const child = launch(relay, { HOME: relay, FAILURES: String(failures) });
+    let attempts = '', reply = '';
+    child.stderr.on('data', chunk => { attempts += chunk; });
+    child.stdout.on('data', chunk => { reply += chunk; child.stdin.end(); });
+    const peer = child.stdio[3] as import('node:stream').Duplex;
+    peer.pipe(peer);
+    expect((await once(child, 'close'))[0]).toBe(failures === 1 ? 0 : 1);
+    expect(attempts).toBe('++');
+    expect(reply).toBe(failures === 1 ? handshake : '');
+  }
+});
+
+async function sharedRelay(relay: string, mode: 'exit' | 'idle' | 'config') {
+  const home = await temporaryLibrary();
+  async function open(env = {}) {
+    const child = launch(relay, { HOME: home, MODE: mode, ...env });
+    const lines = createInterface({ input: child.stdout });
+    const exited = once(child, 'exit');
+    let error = '';
+    child.stderr.on('data', (chunk) => { error += chunk; });
+    const [line] = await Promise.race([once(lines, 'line'), once(child, 'close')]);
+    expect(typeof line, error).toBe('string');
+    const { id, result } = JSON.parse(line);
+    expect(id).toBe(42);
+    expect(result.ppid).not.toBe(child.pid);
+    return { result, async close() {
+      child.stdin.end();
+      expect((await exited)[0]).toBe(0);
+    } };
+  }
+  return { open, home };
+}
+
+const gone = (pid: number) => vi.waitFor(() => expect(() => process.kill(pid, 0)).toThrowError(/ESRCH/));
+
+relayTest('replays a lost handshake once after the shared listener exits', async ({ relay }) => {
+  const { open, home } = await sharedRelay(relay, 'exit');
+  const client = await open();
+  await gone(Number(readFileSync(home + '.pid', 'utf8')));
+  await client.close();
+  await gone(client.result.pid);
+});
+
+relayTest('replays a handshake queued during idle shutdown exactly once', async ({ relay }) => {
+  const { open, home } = await sharedRelay(relay, 'idle');
+  const first = await open();
+  await first.close();
+  await vi.waitFor(() => expect(existsSync(home + '.idle')).toBe(true));
+  const next = await open({ TRACE: home + '.sent' });
+  expect(readFileSync(home + '.sent', 'utf8')).toBe(handshake.repeat(2));
+  expect(next.result.pid).not.toBe(first.result.pid);
+  await next.close();
+  await Promise.all([gone(first.result.pid), gone(next.result.pid)]);
+});
+
+relayTest('isolates rollback settings while the original daemon stays live', async ({ relay }) => {
+  const { open } = await sharedRelay(relay, 'config');
+  const original = await open();
+  const probe = await open({ DUETSUB_NO_FAST_PROBE: '1' });
+  const heartbeat = await open({ DUETSUB_NO_LAZY_HEARTBEAT: '1' });
+  const again = await open();
+  expect(probe.result.probe).toBe('1');
+  expect(heartbeat.result.heartbeat).toBe('1');
+  expect(again.result.pid).toBe(original.result.pid);
+  const clients = [original, probe, heartbeat];
+  expect(new Set(clients.map(c => c.result.pid)).size).toBe(3);
+  await again.close();
+  await Promise.all(clients.map(c => c.close()));
+  await Promise.all(clients.map(c => gone(c.result.pid)));
+});
+
 async function connect(server: McpServer) {
   const client = new Client(
     { name: 'Codex', version: '1' },

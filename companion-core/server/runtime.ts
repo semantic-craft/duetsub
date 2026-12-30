@@ -53,6 +53,24 @@ function toEndpointCredentials(payload: PaneBootstrapPayload): CompanionEndpoint
   };
 }
 
+export async function startOrReuse(hub: CompanionHub, sessionFilePath: string | null, bindRetries = 10) {
+  let fast = bindRetries > 0 && sessionFilePath !== null && process.env.DUETSUB_NO_FAST_PROBE !== '1';
+  for (;;) {
+    try {
+      await hub.start(fast ? 0 : bindRetries);
+      return hub.getBootstrapPayload();
+    } catch (err) {
+      if (sessionFilePath === null || !isAddrInUseError(err)) throw err;
+      const probe = probeCompanionSession(sessionFilePath, hub.getBootstrapPayload().port);
+      const payload = fast ? await probe.catch(() => undefined) : await probe;
+      if (payload) return payload;
+      if (!fast) throw err;
+      // A primary may have bound the port but not published its session yet.
+      fast = false;
+    }
+  }
+}
+
 export async function runCompanion(
   adapter: import('./surfaces').HostIntegration,
   share?: (
@@ -65,21 +83,7 @@ export async function runCompanion(
     sessionFilePath,
     ensureOverlayApp: createMacOverlayLauncher({ runtimeDir: getRuntimeDir() }),
   });
-  const { port } = hub.getBootstrapPayload();
-
-  async function startOrReuse(bindRetries: number): Promise<PaneBootstrapPayload> {
-    try {
-      await hub.start(bindRetries);
-      return hub.getBootstrapPayload();
-    } catch (err) {
-      if (sessionFilePath === null || !isAddrInUseError(err)) throw err;
-      const payload = await probeCompanionSession(sessionFilePath, port);
-      if (payload === undefined) throw err;
-      return payload;
-    }
-  }
-
-  const initialPayload = await startOrReuse(10).catch(() => null);
+  const initialPayload = await startOrReuse(hub, sessionFilePath).catch(() => null);
   let cachedFollowerCredentials: CompanionEndpointCredentials | null =
     initialPayload && hub.getAddress() === null ? toEndpointCredentials(initialPayload) : null;
 
@@ -87,7 +91,7 @@ export async function runCompanion(
   function getBootstrapPayload(): Promise<PaneBootstrapPayload> | PaneBootstrapPayload {
     if (acquiring !== undefined) return acquiring;
     if (hub.getAddress() !== null) return hub.getBootstrapPayload();
-    acquiring = startOrReuse(0).finally(() => {
+    acquiring = startOrReuse(hub, sessionFilePath, 0).finally(() => {
       acquiring = undefined;
     });
     return acquiring;

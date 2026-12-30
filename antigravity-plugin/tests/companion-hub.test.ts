@@ -2,7 +2,7 @@ import {antigravity} from '../server/host'
 import { issueDesktopBootstrap } from '../../companion-core/server/docking';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { mkdtemp, readFile, rm, stat } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -40,12 +40,14 @@ import {
   CompanionHub,
   type CompanionHubOptions,
 } from '../../companion-core/server/hub';
-import { probeCompanionSession, resolveDefaultSessionFilePath } from '../../companion-core/server/session-file';
+import * as sessions from '../../companion-core/server/session-file';
+import { startOrReuse } from '../../companion-core/server/runtime';
 import {
   PANE_RESOURCE_URI,
   createCompanionMcpServer,
 } from '../../companion-core/server/mcp-server';
 
+const { probeCompanionSession, resolveDefaultSessionFilePath } = sessions;
 const VALID_EXTENSION_ORIGIN = `chrome-extension://${COMPANION_STABLE_EXTENSION_ID}`;
 
 function rawDataToText(data: RawData): string {
@@ -349,6 +351,10 @@ describe('CompanionHub and MCP App server', () => {
       close.mockRestore();
       terminate.mockRestore();
     }
+    const follower = new CompanionHub({ port, sessionFilePath });
+    hubs.push(follower);
+    expect(await startOrReuse(follower, sessionFilePath)).toEqual(hub.getBootstrapPayload());
+    expect(follower.getAddress()).toBeNull();
   });
 
   it('resolves the default path without enabling discovery for ordinary Hub instances', async () => {
@@ -391,6 +397,145 @@ describe('CompanionHub and MCP App server', () => {
     expect(JSON.parse(await readFile(sessionFilePath, 'utf8'))).toEqual(expected);
     await newer.hub.stop();
     await expect(stat(sessionFilePath)).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  it.each([
+    { mode: 'fast', times: [0] },
+    { mode: 'rollback', times: [1500] },
+    { mode: 'miss', times: [0, 1500] },
+    { mode: 'reject', times: [0, 1500] },
+  ])('probes on bind conflict at the expected times ($mode)', async ({ mode, times }) => {
+    const hub = new CompanionHub();
+    const primary = new CompanionHub().getBootstrapPayload();
+    const server = hub['httpServer'];
+    const bind = vi.spyOn(server, 'listen').mockImplementation(() => {
+      server.emit('error', Object.assign(new Error(), { code: 'EADDRINUSE' }));
+      return server;
+    });
+    const probes: number[] = [];
+    const probe = vi.spyOn(sessions, 'probeCompanionSession').mockImplementation(async () => {
+      probes.push(Date.now());
+      if (mode === 'reject' && probes.length === 1) throw new URIError();
+      return mode === 'miss' && probes.length === 1 ? undefined : primary;
+    });
+    vi.stubEnv('DUETSUB_NO_FAST_PROBE', mode === 'rollback' ? '1' : undefined);
+    vi.useFakeTimers({ now: 0 });
+    try {
+      const startup = startOrReuse(hub, 'session.json');
+      await vi.runAllTimersAsync();
+      expect(await startup).toBe(primary);
+      expect(probes).toEqual(times);
+      if (mode === 'fast') expect(bind).toHaveBeenCalledTimes(1);
+    } finally {
+      probe.mockRestore();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it('reports active rollback flags on each diagnostics read', () => {
+    const hub = new CompanionHub();
+    const fast = 'DUETSUB_NO_FAST_PROBE', lazy = 'DUETSUB_NO_LAZY_HEARTBEAT';
+    try {
+      vi.stubEnv(fast, '1');
+      vi.stubEnv(lazy, '1');
+      expect(hub.getDiagnostics().activeRollbacks).toEqual([fast, lazy]);
+      vi.stubEnv(fast, '0');
+      expect(hub.getDiagnostics().activeRollbacks).toEqual([lazy]);
+      vi.stubEnv(lazy, undefined);
+      expect(hub.getDiagnostics().activeRollbacks).toEqual([]);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
+  function heartbeatPeer(hub: CompanionHub) {
+    const ws = Object.assign(new EventEmitter(), {
+      readyState: WebSocket.OPEN, send: vi.fn(), ping: vi.fn(), terminate: vi.fn(),
+    });
+    hub['handleConnection'](ws as unknown as WebSocket, 'pane');
+    ws.send.mockClear();
+    return ws;
+  }
+
+  it.each([
+    ['protocol', undefined], ['application', undefined],
+    ['protocol', '1'], ['application', '1'],
+  ])('tolerates delayed and missed %s pongs (rollback=%s)', async (kind, rollback) => {
+    vi.stubEnv('DUETSUB_NO_LAZY_HEARTBEAT', rollback);
+    vi.useFakeTimers({ now: 0 });
+    const hub = new CompanionHub();
+    try {
+      const ws = heartbeatPeer(hub);
+      const protocol = kind === 'protocol';
+      const ping = protocol ? ws.ping : ws.send;
+      const other = protocol ? ws.send : ws.ping;
+      const reply = (index: number) => {
+        if (protocol) return ws.emit('pong');
+        const message = JSON.parse(ws.send.mock.calls[index][0]);
+        expect(message.type).toBe('ping');
+        ws.emit('message', Buffer.from(JSON.stringify({ ...message, type: 'pong' })));
+      };
+      vi.advanceTimersByTime(15_000);
+      expect(ping).toHaveBeenCalledOnce();
+      vi.advanceTimersByTime(20_000);
+      expect(ping).toHaveBeenCalledTimes(2);
+      reply(0); // First reply arrives at 35s, after the second ping.
+      vi.advanceTimersByTime(10_000);
+      expect(ping).toHaveBeenCalledTimes(3);
+      expect(other).toHaveBeenCalledTimes(rollback ? 3 : 2);
+      // Drop the 45s reply. The same channel must still get a retry at 60s.
+      vi.advanceTimersByTime(15_000);
+      expect(ping).toHaveBeenCalledTimes(4);
+      reply(3);
+      vi.advanceTimersByTime(15_000);
+      expect(ws.terminate).not.toHaveBeenCalled();
+      expect(ping).toHaveBeenCalledTimes(5);
+    } finally {
+      await hub.stop();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
+  });
+
+  it.each([undefined, '1'])('tracks one heartbeat across disconnects (rollback=%s)', async (rollback) => {
+    const hub = new CompanionHub();
+    const server = hub['httpServer'];
+    vi.spyOn(server, 'listen').mockImplementation(() => {
+      server.emit('listening');
+      return server;
+    });
+    vi.spyOn(server, 'address').mockReturnValue({ port: 1234, family: 'IPv4', address: '127.0.0.1' });
+    vi.stubEnv('DUETSUB_NO_LAZY_HEARTBEAT', rollback);
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      await hub.start();
+      expect(vi.getTimerCount()).toBe(rollback ? 1 : 0);
+      const a = heartbeatPeer(hub);
+      const b = heartbeatPeer(hub);
+      expect(vi.getTimerCount()).toBe(1);
+      a.emit('close');
+      vi.advanceTimersByTime(15_000);
+      expect(b.ping).toHaveBeenCalledTimes(1);
+      b.emit('pong');
+      vi.advanceTimersByTime(15_000);
+      expect(b.ping).toHaveBeenCalledTimes(2);
+      expect(b.send).toHaveBeenCalledTimes(rollback ? 2 : 1);
+      b.emit('close');
+      expect(vi.getTimerCount()).toBe(rollback ? 1 : 0);
+      const c = heartbeatPeer(hub);
+      expect(vi.getTimerCount()).toBe(1);
+      vi.advanceTimersByTime(45_000);
+      expect(c.terminate).toHaveBeenCalledOnce();
+      expect(vi.getTimerCount()).toBe(rollback ? 1 : 0);
+      vi.stubEnv('DUETSUB_NO_LAZY_HEARTBEAT', undefined);
+      vi.advanceTimersByTime(15_000);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      await hub.stop();
+      vi.useRealTimers();
+      vi.unstubAllEnvs();
+    }
   });
 
   it('keeps the startup bind retry timer referenced and binds after the occupied port is released', async () => {
@@ -513,6 +658,7 @@ describe('CompanionHub and MCP App server', () => {
     expect(initialTabList.activeTabId).toBeNull();
     const diagnostics = hub.getDiagnostics();
     expect(diagnostics).toEqual({
+      activeRollbacks: expect.any(Array),
       extensionConnections: 1,
       paneConnections: 1,
       trackedTabs: 0,

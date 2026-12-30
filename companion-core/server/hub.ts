@@ -103,6 +103,7 @@ export interface CompanionHubOptions {
 }
 
 export interface CompanionHubDiagnostics {
+  readonly activeRollbacks: readonly string[];
   readonly extensionConnections: number;
   readonly paneConnections: number;
   readonly trackedTabs: number;
@@ -117,6 +118,7 @@ export interface CompanionHubDiagnostics {
 interface Connection {
   readonly socket: WebSocket;
   missedPongs: number;
+  pongChannel?: 'protocol' | 'application';
 }
 
 interface ExtensionConnection extends Connection {
@@ -341,15 +343,12 @@ export class CompanionHub {
         throw err;
       }
     }
-    this.startHeartbeat();
+    this.updateHeartbeat();
     return this.buildAddress(this.boundPort);
   }
 
   async stop(): Promise<void> {
-    if (this.heartbeatTimer !== null) {
-      clearInterval(this.heartbeatTimer);
-      this.heartbeatTimer = null;
-    }
+    this.stopHeartbeat();
 
     for (const pending of [...this.pendingCommands.values()]) {
       this.releasePending(pending);
@@ -414,6 +413,9 @@ export class CompanionHub {
       if (connection.role === 'extension') extensionConnections += 1;
     }
     return Object.freeze({
+      activeRollbacks: Object.freeze(
+        ['DUETSUB_NO_FAST_PROBE', 'DUETSUB_NO_LAZY_HEARTBEAT'].filter(name => process.env[name] === '1'),
+      ),
       extensionConnections,
       paneConnections: this.connections.size - extensionConnections,
       trackedTabs: this.arbitratorState.tabs.size,
@@ -570,9 +572,11 @@ export class CompanionHub {
         : { role: 'pane', desktop: role === 'pane' ? undefined : role,
             socket: ws, missedPongs: 0, pendingIds: new Set() };
     this.connections.set(ws, connection);
+    if (this.connections.size === 1) this.updateHeartbeat();
 
     ws.on('error', () => undefined);
     ws.on('pong', () => {
+      connection.pongChannel = 'protocol';
       connection.missedPongs = 0;
     });
     ws.on('message', (data) => {
@@ -643,6 +647,7 @@ export class CompanionHub {
 
   private handleClose(connection: ClientConnection): void {
     if (!this.connections.delete(connection.socket)) return;
+    if (this.connections.size === 0) this.updateHeartbeat();
     if (connection.role === 'extension') {
       this.handleExtensionClose(connection);
     } else {
@@ -724,7 +729,10 @@ export class CompanionHub {
       });
       return;
     }
-    if (message.type === 'pong') return;
+    if (message.type === 'pong') {
+      connection.pongChannel = 'application';
+      return;
+    }
 
     if (connection.role === 'extension') {
       switch (message.type) {
@@ -1339,14 +1347,20 @@ export class CompanionHub {
     ws.send(serialized ?? JSON.stringify(message), () => undefined);
   }
 
-  private startHeartbeat(): void {
-    if (this.heartbeatIntervalMs <= 0) return;
+  private stopHeartbeat(): void {
+    if (this.heartbeatTimer !== null) clearInterval(this.heartbeatTimer);
+    this.heartbeatTimer = null;
+  }
+
+  private updateHeartbeat(): void {
+    if (this.connections.size === 0 && process.env.DUETSUB_NO_LAZY_HEARTBEAT !== '1') {
+      return this.stopHeartbeat();
+    }
+    if (this.heartbeatIntervalMs <= 0 || this.heartbeatTimer !== null) return;
     this.heartbeatTimer = setInterval(() => {
-      const ping: CompanionWireMessage = {
-        version: COMPANION_PROTOCOL_VERSION,
-        type: 'ping',
-        sentAtEpochMs: this.now(),
-      };
+      const rollback = process.env.DUETSUB_NO_LAZY_HEARTBEAT === '1';
+      if (!rollback && this.connections.size === 0) return this.stopHeartbeat();
+      const probeBoth = rollback || this.maxMissedPongs === 1;
       for (const connection of this.connections.values()) {
         const ws = connection.socket;
         if (ws.readyState !== WebSocket.OPEN) continue;
@@ -1356,9 +1370,13 @@ export class CompanionHub {
           ws.terminate();
           continue;
         }
+        // Probe both channels until a pong identifies one, and again on a miss.
+        const channel = probeBoth || connection.missedPongs > 0 ? undefined : connection.pongChannel;
         connection.missedPongs += 1;
-        ws.ping(undefined, undefined, () => undefined);
-        this.sendJson(ws, ping);
+        if (channel !== 'application') ws.ping(undefined, undefined, () => undefined);
+        if (channel !== 'protocol') {
+          this.sendJson(ws, { version: COMPANION_PROTOCOL_VERSION, type: 'ping', sentAtEpochMs: this.now() });
+        }
       }
     }, this.heartbeatIntervalMs);
     this.heartbeatTimer.unref?.();

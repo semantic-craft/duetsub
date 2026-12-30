@@ -80,6 +80,7 @@ it.runIf(process.platform === 'darwin')(
               HOME: home,
               DUETSUB_SESSION_FILE: file,
               DUETSUB_COMPANION_PORT: endpoint,
+              DUETSUB_SHARED_IDLE_MS: '100',
             },
             stderr: 'pipe',
           }),
